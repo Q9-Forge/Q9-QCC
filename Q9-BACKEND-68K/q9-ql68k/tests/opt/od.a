@@ -1,0 +1,37 @@
+*-------------------------------------------------------------------------------------------------
+* File:        opt/od.a
+*
+* Description: Golden-test input of ql68k: a SINGLE, self-contained psect -- oa.a is not suitable
+*              for that, it calls sub1 from ob.a and cannot be linked on its own.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-05| 0.10| Initial version                                                          | afoe
+* 26-11-30| 0.20| File header added                                                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+* A SINGLE, self-contained psect -- oa.a is not suitable for that,
+* it calls sub1 from ob.a and cannot be linked on its own.
+* Odd data sizes again: 6 bytes dc (byte + pointer, the assembler aligns
+* the pointer to a word boundary), 5 bytes ds. The entry point is
+* deliberately NOT at code offset 0 but at 4 -- only this shows whether
+* -x= aligns the start of the code or the entry point.
+         psect   od,$0101,$8000,1,100,dstart
+         nop
+         nop
+dstart   moveq   #1,d0
+         move.l  dptr(a6),d1
+         move.b  dklein(a6),d2
+         move.b  dbuf(a6),d3
+         rts
+         vsect
+dklein   dc.b    $77
+dptr     dc.l    dstart
+dbuf     ds.b    5
+         ends
+         ends

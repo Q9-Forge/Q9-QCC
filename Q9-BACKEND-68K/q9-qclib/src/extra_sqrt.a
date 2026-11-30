@@ -1,0 +1,32 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_sqrt.a
+*
+* Description: Compute a double-precision square root.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qsqrt,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    sqrt
+* Description: Compute a double-precision square root.
+* Parameter:   d0:d1: double value
+* Return:      d0:d1: square root
+*-------------------------------------------------------------------------------------------------
+sqrt:
+         move.l d1,-(a7)
+         move.l d0,-(a7)
+         fmove.d (a7)+,fp0
+         fsqrt.x fp0,fp0
+         fmove.d fp0,-(a7)
+         move.l (a7)+,d0
+         move.l (a7)+,d1
+         rts
+         ends

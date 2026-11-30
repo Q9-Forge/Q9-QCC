@@ -1,0 +1,103 @@
+# q9-qclib – C library of the Q9 tool chain
+
+`qclib` is the C runtime library for 68000 programs built with the Q9 tool
+chain (`qcpp` → `qcir` → `qir68k` → `qr68k` → `ql68k`). It provides the C89
+functions that the Q9 tools themselves need, the system call wrappers
+(`_os_*`), and the C startup module `q9_start.r`. The Q9 tools are linked
+against `qclib` only and run on a real 68030.
+
+## Build
+
+```sh
+make            # builds build/qclib.l and build/q9_start.r
+make clean
+```
+
+The Makefile expects the Q9 tools below `FORGE` (default `../../..`); the
+variables `QCPP`, `QCCP` (qcir), `QCCB` (qir68k) and `QR68` can be overridden.
+Each C file goes through `qcpp`, `qcir`, `qir68k -native -part` and `qr68k`;
+each assembly file is assembled with `qr68k`. Every source file becomes its
+own psect and its own ROF member, so the linker includes only what a program
+uses. `q9makefile` contains the same build for `qmake`.
+
+Linking a program:
+
+```sh
+ql68k -a build/q9_start.r prog.r -l=build/qclib.l -M=8K -O=prog
+```
+
+## Library format and member order
+
+`qclib.l` is a simple library: the ROF members are concatenated (`cat`). The
+linker scans such a library once, from front to back, so **a member must come
+before every member it depends on** (callers before providers). For example
+`printf.r` calls `tc_printf_a` and therefore precedes `printf_c.r`; `mem_c.r`
+precedes `q9call.r`, which provides `_os_srqmem`. The order is defined by the
+`ROFS` list in the Makefile (and the `cat` lines in `q9makefile`); `rdump -l`
+shows the order of a built library.
+
+## Startup code
+
+`startup/q9_start.a` is the process entry point. It clears the uninitialised
+data, splits the command line into `argc`/`argv` (`argv[0]` is the module
+name), provides an empty `envp`, calls the hooks `_iobinit`, `_utinit` and
+`_initarg`, then `main`, and finally `exit` with the result of `main`. See
+`startup/README.md` and the header of the source file.
+
+## Calling convention
+
+* Arguments 1 and 2 are passed in `d0` and `d1`; further arguments follow the
+  return address on the stack (`4(a7)`, `8(a7)`, …, ascending). The caller
+  removes its stack arguments. The result is returned in `d0`.
+* QCC names a function definition `tc_<name>`, while calls use the plain name,
+  and QCC's own definitions expect all arguments on the stack. Each public
+  function therefore has a small assembly adapter (`file.a`, `str.a`,
+  `printf.a`, `mem.a`, `ctype.a`, …): it stores `d1` in the return address slot
+  and pushes `d0` above it, so all arguments are contiguous, and calls the C
+  body with the address of this argument frame (`int qf_open(int *a)` reads
+  `a[0]`, `a[1]`, …). This also handles variadic functions such as `printf`,
+  which QCC cannot define.
+* A system call is `TRAP #0` followed by the service code word. On error the
+  carry flag is set and the error code is in `d1.w`; the `_os_*` wrappers in
+  `src/q9call.a` return it in `d0` (0 = success). The service codes are defined
+  in the source file itself, so qclib assembles without other source trees.
+* `int` and `long` are 32 bits; `char` is signed.
+
+## Supported functions
+
+| Area | Functions |
+|---|---|
+| stdio | `printf fprintf sprintf fopen fclose fread fwrite fgets fputs puts fputc putc putchar getchar getc fgetc ungetc ferror feof` (plus `clearerr`, `fflush`, `freopen` helpers) |
+| string/memory | `strlen strcmp strncmp strcpy strncpy strcat strchr strrchr strstr strtok strtol strtoul memset memcpy tolower toupper` |
+| ctype | `isalnum isalpha isdigit isxdigit isupper islower isspace isprint isgraph ispunct iscntrl` |
+| memory | `malloc calloc realloc free` |
+| process | `exit abort atexit strerror chown remove rename` |
+| system | `_os_open _os_create _os_close _os_read _os_write _os_seek _os_delete _os_dup _os_exit _os_fork _os_wait _os_load _os_link _os_unlink _os_srqmem _os_srtmem _os_chgdir _os_ticks _os_gs_* _os_ss_fd _os9_gs_free attach detach _getsys` and a few more |
+
+## Behaviour and limitations
+
+* **printf** supports `%d %i %u %x %c %s %f %%`, the length modifier `l`
+  (ignored, `int` and `long` are both 32 bits) and a precision for `%s`
+  (`%.5s`, `%.*s`). `%f` prints six fraction digits. Widths and other forms
+  are passed through unchanged instead of being dropped silently.
+* **FILE** handles are addresses of entries in a path table (16 open files).
+  `fopen` supports the modes `"r"` and `"w"` only; `"w"` deletes an existing
+  file first. A NULL `FILE*` writes to path 2, so `fprintf(stderr, …)` with an
+  unassigned `stderr` still reaches the error channel.
+* **I/O is unbuffered**, except `fgets`, which reads 1 KB blocks. Do not mix
+  `fgets` and `fread` on the same stream. Line ends are LF (`$0a`); `fgets`
+  converts CR to LF.
+* **Memory** comes from one arena: the largest free block minus a 2 MB
+  reserve, acquired on first use. The most recent block grows in place, so a
+  doubling buffer needs no copies. `free` releases nothing; the system
+  returns the arena at process exit.
+* **strtol** clamps on overflow but cannot set `errno = ERANGE`.
+* **getchar/getc/fgetc** read path 1 unbuffered with one byte of push-back;
+  the stream argument is ignored.
+* `strerror` knows only a few codes (0, end of file, out of memory).
+* `printf_c.r` needs QCC's runtime core (`tc_udiv_u32`, `tc_umod_u32`,
+  `tc_extcall_tmp`), which every QCC program brings along.
+
+---
+
+This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.

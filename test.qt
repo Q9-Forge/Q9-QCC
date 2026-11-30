@@ -1,0 +1,80 @@
+//-------------------------------------------------------------------------------------------------
+// File:        test.qt
+//
+// Description: Quant9 sample program: control flow, visibility, pointers, arrays, casting and
+//              dynamic classes.
+// Owner:       afoe
+// Version:     0.20
+//
+// This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+//
+// Edition History
+//---------+-----+--------------------------------------------------------------------------+------
+// Date    | Ver.| Description                                                              | By
+//---------+-----+--------------------------------------------------------------------------+------
+// 26-09-18| 0.10| Initial version                                                          | afoe
+// 26-11-29| 0.20| File header added, comments in English                                   | cla
+//---------+-----+--------------------------------------------------------------------------+------
+// Example of the Quant syntax with control flow, visibility, pointers, arrays, casting and dynamic classes
+import namespace IO.Console;
+
+namespace Math.Geometry {
+
+    interface Shape {
+        area(): int;
+    }
+
+    class Point implements Shape {
+        private x: int;
+        private y: int;
+
+        public constructor(x: int, y: int) {
+            this.x = x;
+            this.y = y;
+        }
+
+        public area(): int {
+            if (this.x < 0) {
+                return 0;
+            } else {
+                return this.x * this.y;
+            }
+        }
+    }
+}
+
+// Example of dynamic classes
+[@dynamic]
+class Config {
+    public id: int;
+}
+
+// Example of memory-mapped I/O, pointers, arrays and casting
+[& 0xFF0020] let UART_STATUS: int;
+
+function main(): int {
+    let p: Point = Point(10, 20);
+    let ptr: *Point = &p;
+    
+    // array declaration
+    let buffer: int[10];
+    
+    // dereference
+    let val: int = (*ptr).area();
+
+    // explicit type cast
+    let statusPtr: *int = (*int)0xFF0020;
+
+    // access to a memory-mapped register
+    if (UART_STATUS == 1) {
+        return 1;
+    }
+
+    // dynamic access
+    let c: Config = Config();
+    let key: int = 100;
+    c[key] = 500;
+    let dynamicVal: int = c[key];
+
+    return 0;
+}

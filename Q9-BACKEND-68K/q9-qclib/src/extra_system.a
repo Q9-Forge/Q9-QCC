@@ -1,0 +1,26 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_system.a
+*
+* Description: Report that command execution is unavailable.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qsystem,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    system
+* Description: Report that command execution is unavailable.
+* Parameter:   command: command string
+* Return:      d0: negative status
+*-------------------------------------------------------------------------------------------------
+system:
+         moveq #-1,d0
+         rts
+         ends

@@ -1,0 +1,17 @@
+#-------------------------------------------------------------------------------------------------
+# File:        leftrec.ebnf
+#
+# Description: Test detection of direct left recursion.
+# Owner:       Q9-Forge
+# Version:     0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-11-28| 0.10| Document grammar test and translate comments                             | codex
+#---------+-----+--------------------------------------------------------------------------+------
+# Direct left recursion: expr = expr ...
+expr = expr "+" "a" | "a" .

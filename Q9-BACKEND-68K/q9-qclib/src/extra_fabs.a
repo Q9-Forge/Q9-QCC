@@ -1,0 +1,26 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_fabs.a
+*
+* Description: Clear the sign bit of a double value.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qfabs,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    fabs
+* Description: Clear the sign bit of a double value.
+* Parameter:   d0:d1: double value
+* Return:      d0:d1: absolute value
+*-------------------------------------------------------------------------------------------------
+fabs:
+         andi.l #$7fffffff,d0
+         rts
+         ends

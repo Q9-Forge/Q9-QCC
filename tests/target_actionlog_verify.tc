@@ -1,0 +1,53 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        target_actionlog_verify.tc
+ *
+ * Description: Target regression: an action log grown with realloc calls a callback through a
+ *              function pointer stored in a struct array element; returns 0 if both arguments
+ *              arrive.
+ * Owner:       afoe / cla
+ * Version:     0.20
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-27| 0.10| Initial version                                                          | afoe
+ * 26-11-29| 0.20| File and function headers, renamed to target_*                           | cla
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+typedef void (*ActionFn)(const char*, const char*);
+typedef struct { ActionFn fn; const char* start; const char* end; } ActionLogEntry;
+
+extern char* realloc(char*, int);
+static int failed;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    check
+ * Description: Callback stored in the action log; records a failure if the arguments are wrong.
+ * Parameter:   const char* start                     first argument, expected "A"
+ *              const char* end                       second argument, expected "Z"
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void check(const char* start, const char* end) {
+ if (*start != 'A') failed = 1;
+ if (*end != 'Z') failed = 2;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the test case.
+ * Parameter:   none
+ * Return:      int                                   0 on success, otherwise the failure code
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+ ActionLogEntry* log;
+ log = (ActionLogEntry*)realloc(0, 1024 * sizeof(ActionLogEntry));
+ if (!log) return 3;
+ log[0].fn = check;
+ log[0].start = "A";
+ log[0].end = "Z";
+ log[0].fn(log[0].start, log[0].end);
+ return failed;
+}

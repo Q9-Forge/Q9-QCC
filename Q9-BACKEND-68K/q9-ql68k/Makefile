@@ -1,0 +1,41 @@
+#-------------------------------------------------------------------------------------------------
+# File:        Makefile
+#
+# Description: Host build of ql68k, the ROF linker of the Q9 tool chain.
+#                make        build the host version (build/ql68k)
+#                make test   golden-file regression test (needs ../q9-qr68k/build/qr68k)
+#                make clean  remove the build directory
+# Owner:       afoe / cla
+# Version:     0.20
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-09-04| 0.10| Initial version                                                          | afoe
+# 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+#---------+-----+--------------------------------------------------------------------------+------
+CC ?= cc
+# -std=c89 because ql68 must stay within the subset that QCC can read.
+CFLAGS ?= -std=c89 -Wall -Wextra -Wno-builtin-requires-header -O2
+
+all: build/ql68k
+
+build/ql68k: src/ql68.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ $<
+
+../q9-qr68k/build/qr68k:
+	$(MAKE) -C ../q9-qr68k
+
+# Assemble the test sources with qr68k, link them with a set of option combinations and compare
+# every module byte for byte with tests/expect/. "tests/golden.sh --update" regenerates them.
+test: build/ql68k ../q9-qr68k/build/qr68k
+	./tests/golden.sh
+
+clean:
+	rm -rf build
+
+.PHONY: all test clean

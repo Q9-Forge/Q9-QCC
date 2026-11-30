@@ -1,0 +1,71 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_perror.a
+*
+* Description: Write a prefix and fallback error message.
+* Owner:       Q9-Forge
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-23| 0.01| Use PC-relative addressing for static data                               | -
+* 26-11-28| 0.10| Document file and entry points                                           | codex
+* 26-11-30| 0.20| Internal labels prefixed with q9_                                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qperror,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    perror
+* Description: Write a prefix and fallback error message.
+* Parameter:   d0: prefix string
+* Return:      void: no return value
+*-------------------------------------------------------------------------------------------------
+perror:
+         movea.l d0,a0
+         lea q9_pe_buf(pc),a1
+         movea.l a1,a2
+         moveq #0,d2
+pe_copy
+         tst.l a0
+         beq pe_sep
+         move.b (a0)+,d1
+         beq pe_sep
+         cmpi.l #240,d2
+         bge pe_sep
+         move.b d1,(a1)+
+         addq.l #1,d2
+         bra pe_copy
+pe_sep
+         move.b #':',(a1)+
+         move.b #' ',(a1)+
+         move.b #'U',(a1)+
+         move.b #'n',(a1)+
+         move.b #'k',(a1)+
+         move.b #'n',(a1)+
+         move.b #'o',(a1)+
+         move.b #'w',(a1)+
+         move.b #'n',(a1)+
+         move.b #' ',(a1)+
+         move.b #'e',(a1)+
+         move.b #'r',(a1)+
+         move.b #'r',(a1)+
+         move.b #'o',(a1)+
+         move.b #'r',(a1)+
+         move.b #10,(a1)+
+         move.b #0,(a1)
+         addi.l #16,d2
+         lea q9_pe_count(pc),a1
+         move.l d2,(a1)
+         moveq #2,d0
+         move.l a2,d1
+         move.l a1,-(a7)
+         bsr _os_write
+         addq.l #4,a7
+         rts
+
+         align 4
+q9_pe_buf:   ds.b 256
+q9_pe_count: dc.l 0
+         ends

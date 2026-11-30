@@ -1,0 +1,40 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        fnptr_call.tc
+ *
+ * Description: Call a function through a pointer.
+ * Owner:       Q9-Forge
+ * Version:     0.10
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-11-26| 0.10| Document the example and its functions                                   | codex
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+typedef void (*ActionFn)(const char*, const char*);
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    mark
+ * Description: Accept the supplied range for the call example.
+ * Parameter:   const char *start                     first position
+ *              const char *end                       last position
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void mark(const char* start, const char* end) {
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the example.
+ * Parameter:   void                                  no parameters
+ * Return:      int                                   process exit status
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+    ActionFn f;
+    f = mark;
+    f("A", "Z");
+    return 0;
+}

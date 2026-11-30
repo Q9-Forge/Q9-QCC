@@ -1,0 +1,32 @@
+#-------------------------------------------------------------------------------------------------
+# File:        miniOberon.ebnf
+#
+# Description: Test a small statement and expression grammar.
+# Owner:       Q9-Forge
+# Version:     0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-11-28| 0.10| Document grammar test and translate comments                             | codex
+#---------+-----+--------------------------------------------------------------------------+------
+module = "VAR" {declItem} "BEGIN" stmts "END".
+declItem = declName ";".
+declName = ident.
+stmts = stmt {";" stmt}.
+stmt = target ":=" expr.
+target = ident.
+expr = simpleExpr.
+simpleExpr = term {addop term}.
+term = factor {mulop factor}.
+factor = varRef | number.
+varRef = ident.
+number = digit {digit}.
+addop = "+" | "-".
+mulop = "*" | "/".
+ident = identLetter {identLetter | digit}.
+identLetter = "a"~"z" | "A"~"Z".
+digit = "0"~"9".

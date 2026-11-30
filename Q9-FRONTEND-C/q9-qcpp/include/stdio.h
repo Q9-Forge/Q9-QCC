@@ -1,0 +1,91 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        stdio.h
+ *
+ * Description: Declare the standard input and output interfaces.
+ * Owner:       Q9-Forge
+ * Version:     0.10
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-11| 0.01| Introduce the existing interface header                                   | -
+ * 26-11-26| 0.10| Document the interface and update comments                                | codex
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+#ifndef Q9_STDIO_H
+#define Q9_STDIO_H
+
+#include <stddef.h>
+
+#define EOF (-1)
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+
+/* FILE is opaque to the compiler subset. */
+typedef int FILE;
+
+#ifdef __Q9_X86__
+/* x86 runtime owns the process-local standard path table. */
+extern FILE* q9_standard_stream(int);
+#define stdin  q9_standard_stream(0)
+#define stdout q9_standard_stream(1)
+#define stderr q9_standard_stream(2)
+#else
+/* These local stream pointers are placeholders for the bootstrap subset. */
+static FILE* stderr;
+static FILE* stdout;
+static FILE* stdin;
+
+#endif
+
+extern FILE* fopen(const char*, const char*);
+extern size_t fread(void*, size_t, size_t, FILE*);
+extern size_t fwrite(const void*, size_t, size_t, FILE*);
+extern int fclose(FILE*);
+extern int fprintf(FILE*, const char*, ...);
+extern int printf(const char*, ...);
+extern int puts(const char*);
+extern int fputc(int, FILE*);
+extern int fputs(const char*, FILE*);
+extern int sprintf(char*, const char*, ...);
+/* fgets is needed by the backend for IR input (one instruction per line), and
+   ferror checks the result after writing. */
+extern char* fgets(char*, int, FILE*);
+extern int ferror(FILE*);
+extern int feof(FILE*);
+extern void clearerr(FILE*);
+extern int fflush(FILE*);
+extern int getchar(void);
+extern int getc(FILE*);
+extern int fgetc(FILE*);
+extern FILE* freopen(const char*, const char*, FILE*);
+extern int ungetc(int, FILE*);
+extern FILE* tmpfile(void);
+extern char* tmpnam(char*);
+extern int fgetpos(FILE*, void*);
+extern int fsetpos(FILE*, const void*);
+extern int scanf(const char*, ...);
+extern int fscanf(FILE*, const char*, ...);
+extern int vprintf(const char*, int*);
+extern int vfprintf(FILE*, const char*, int*);
+extern int vsprintf(char*, const char*, int*);
+extern int putchar(int);
+extern int putc(int, FILE*);
+extern char* gets(char*);
+extern void setbuf(FILE*, char*);
+extern int setvbuf(FILE*, char*, int, size_t);
+extern int fseek(FILE*, long, int);
+extern long ftell(FILE*);
+extern void rewind(FILE*);
+extern int remove(const char*);
+extern int rename(const char*, const char*);
+extern void perror(const char*);
+
+/* C89 formatted input; implemented by the target runtime. */
+extern int sscanf(const char*, const char*, ...);
+
+#endif

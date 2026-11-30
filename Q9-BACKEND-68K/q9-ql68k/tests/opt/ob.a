@@ -1,0 +1,29 @@
+*-------------------------------------------------------------------------------------------------
+* File:        opt/ob.a
+*
+* Description: Golden-test input of ql68k: second psect, odd again: 3 bytes dc, 1 byte ds.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-05| 0.10| Initial version                                                          | afoe
+* 26-11-30| 0.20| File header added                                                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+* Second psect, odd again: 3 bytes dc, 1 byte ds.
+         psect   ob,0,0,0,0,0
+sub1:    moveq   #2,d0
+         move.b  bklein(a6),d1
+         move.l  bptr(a6),d2
+         move.b  bbuf(a6),d3
+         rts
+         vsect
+bklein   dc.b    $88
+bptr     dc.l    sub1
+bbuf     ds.b    1
+         ends
+         ends

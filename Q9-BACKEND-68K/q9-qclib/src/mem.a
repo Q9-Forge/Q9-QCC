@@ -1,0 +1,101 @@
+*-------------------------------------------------------------------------------------------------
+* File:        mem.a
+*
+* Description: ABI adapters for realloc, free, malloc and calloc; the C bodies are in mem.c.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-07| 0.10| Initial version                                                          | afoe
+* 26-09-11| 0.11| English source header                                                    | cla
+* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* Adapter scheme: on entry d0 holds argument 1, d1 argument 2 and further arguments follow the
+* return address on the stack. The adapter stores d1 in the return address slot and pushes d0 above
+* it, so all arguments are contiguous; the C body then takes a single "int *a" and reads a[0],
+* a[1], ... The return address is kept on the stack, not in a register. The caller removes its own
+* stack arguments as usual.
+
+         psect   qmem,0,0,0,0,0
+
+*-------------------------------------------------------------------------------------------------
+* Function:    realloc
+* Description: Allocate a block or grow an existing one in the qclib arena.
+* Parameter:   d0: block address or NULL; d1: new size in bytes
+* Return:      d0: block address, or NULL on failure
+*-------------------------------------------------------------------------------------------------
+realloc:
+         move.l  (a7),a1                 * save the return address
+         move.l  d1,(a7)                 * argument 2 into the return address slot
+         move.l  d0,-(a7)                * argument 1 above it
+         move.l  a1,-(a7)                * keep the return address
+         pea     4(a7)                   * &args
+         bsr     tc_qm_realloc
+         addq.l  #4,a7                   * drop &args
+         move.l  (a7)+,a1                * restore the return address
+         addq.l  #8,a7                   * drop arguments 1 and 2
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    free
+* Description: Release a block logically; the arena is returned at process exit.
+* Parameter:   d0: block address
+* Return:      none
+*-------------------------------------------------------------------------------------------------
+free:
+         move.l  (a7),a1
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qm_free
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #4,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    malloc
+* Description: Allocate a block from the qclib arena.
+* Parameter:   d0: size in bytes
+* Return:      d0: block address, or NULL on failure
+*-------------------------------------------------------------------------------------------------
+malloc:
+         move.l  (a7),a1
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qm_malloc
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #4,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    calloc
+* Description: Allocate a cleared array from the qclib arena.
+* Parameter:   d0: element count; d1: element size
+* Return:      d0: block address, or NULL on failure
+*-------------------------------------------------------------------------------------------------
+calloc:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qm_calloc
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+         ends

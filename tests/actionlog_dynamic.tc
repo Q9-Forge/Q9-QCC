@@ -1,0 +1,52 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        actionlog_dynamic.tc
+ *
+ * Description: Exercise indirect calls from dynamically allocated records.
+ * Owner:       Q9-Forge
+ * Version:     0.10
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-11-27| 0.10| Document test purpose and functions                                      | codex
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+typedef void (*ActionFn)(const char*, const char*);
+typedef struct {
+    ActionFn fn;
+    const char* start;
+    const char* end;
+} ActionLogEntry;
+
+extern char* realloc(char*, int);
+static ActionLogEntry* entries;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    noop
+ * Description: Accept the character range for the indirect call.
+ * Parameter:   const char *start                     first position
+ *              const char *end                       last position
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+static void noop(const char* start, const char* end) {
+    return;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the regression case.
+ * Parameter:   unspecified                           no parameters declared
+ * Return:      int                                   test result
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+    int n = 1024;
+    entries = (ActionLogEntry*)realloc((char*)entries, n * sizeof(ActionLogEntry));
+    entries[0].fn = noop;
+    entries[0].start = "A";
+    entries[0].end = "Z";
+    entries[0].fn(entries[0].start, entries[0].end);
+    return entries ? 0 : 1;
+}

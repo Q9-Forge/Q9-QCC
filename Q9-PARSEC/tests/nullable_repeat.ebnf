@@ -1,0 +1,18 @@
+#-------------------------------------------------------------------------------------------------
+# File:        nullable_repeat.ebnf
+#
+# Description: Test repetition whose body can accept empty input.
+# Owner:       Q9-Forge
+# Version:     0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-11-28| 0.10| Document grammar test and translate comments                             | codex
+#---------+-----+--------------------------------------------------------------------------+------
+# The repeated body can accept empty input; the parser must not loop.
+
+s = { [ "a" ] } .

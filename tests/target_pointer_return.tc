@@ -1,0 +1,41 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        target_pointer_return.tc
+ *
+ * Description: Target regression: a function returns a char* derived from its parameter; prints
+ *              'B'.
+ * Owner:       afoe / cla
+ * Version:     0.20
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-27| 0.10| Initial version                                                          | afoe
+ * 26-11-29| 0.20| File and function headers, renamed to target_*                           | cla
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    advance
+ * Description: Return the pointer to the next character.
+ * Parameter:   char* p                               current position
+ * Return:      char*                                 next character
+ *-------------------------------------------------------------------------------------------------*/
+char* advance(char* p) { return p + 1; }
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the test case.
+ * Parameter:   none
+ * Return:      int                                   no explicit return value
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+  char text[3];
+  char* q;
+  text[0] = 65;
+  text[1] = 66;
+  text[2] = 0;
+  q = advance(text);
+  putchar(*q);
+}

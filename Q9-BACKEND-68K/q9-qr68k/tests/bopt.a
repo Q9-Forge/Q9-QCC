@@ -1,0 +1,110 @@
+*-------------------------------------------------------------------------------------------------
+* File:        bopt.a
+*
+* Description: Golden-test input of qr68k: branch size selection with -b.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-03| 0.10| Initial version                                                          | afoe
+* 26-11-30| 0.20| File header added                                                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+* Branch size selection with -b. Only meaningful when assembled with -b:
+*   without -b the given sizes are kept,
+*   with -b they are chosen by the assembler.
+* With -b the assembler ignores the given size letter entirely --
+* "bra.w" to a near target becomes short, "beq.s" to a far one becomes
+* the word form -- and a target outside the module stays word form.
+         opt     l
+         psect   bopt,0,0,1,0,0
+zurueck  nop
+         bra     zurueck
+         bra.s   zurueck
+         bra.w   zurueck
+         bsr     zurueck
+         beq     zurueck
+         bne.s   zurueck
+         bcs.w   zurueck
+         bra     weit
+         beq     weit
+         bsr     fremd
+         beq     fremd
+         dbra    d0,zurueck
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+         nop
+weit     nop
+         rts
+         ends

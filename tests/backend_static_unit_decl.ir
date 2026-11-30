@@ -1,0 +1,25 @@
+#-------------------------------------------------------------------------------------------------
+# File:        backend_static_unit_decl.ir
+#
+# Description: Backend regression, part 2: its declarations must resolve to the same static
+#              labels that backend_static_unit.ir defines when both get -unit=demo.
+# Owner:       afoe / cla
+# Version:     0.20
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-11-20| 0.10| Initial version                                                          | afoe
+# 26-11-29| 0.20| File header added                                                        | cla
+#---------+-----+--------------------------------------------------------------------------+------
+# Second artificial part: its declarations must resolve to the same static
+# labels that backend_static_unit.ir defines when both receive -unit=demo.
+GLOBALDECL counter i 1
+FUNCDECL helper 0 1
+FUNC main 0
+CALL helper 0
+RET
+ENDFUNC

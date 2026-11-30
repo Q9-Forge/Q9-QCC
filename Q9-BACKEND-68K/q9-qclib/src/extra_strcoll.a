@@ -1,0 +1,35 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_strcoll.a
+*
+* Description: Compare strings using the bytewise locale.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qstrcoll,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    strcoll
+* Description: Compare strings using the bytewise locale.
+* Parameter:   d0, d1: string addresses
+* Return:      d0: signed comparison result
+*-------------------------------------------------------------------------------------------------
+strcoll:
+         move.l (a7),a1
+         move.l d1,(a7)
+         move.l d0,-(a7)
+         move.l a1,-(a7)
+         pea 4(a7)
+         bsr tc_qs_cmp
+         addq.l #4,a7
+         move.l (a7)+,a1
+         addq.l #8,a7
+         move.l a1,-(a7)
+         rts
+         ends

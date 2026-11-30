@@ -1,0 +1,236 @@
+*-------------------------------------------------------------------------------------------------
+* File:        ctype.a
+*
+* Description: ABI adapters for the ASCII ctype functions; the C bodies tc_<name> are in ctype.c.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-18| 0.10| Initial version                                                          | afoe
+* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* Adapter scheme: on entry d0 holds argument 1, d1 argument 2 and further arguments follow the
+* return address on the stack. The adapter stores d1 in the return address slot and pushes d0 above
+* it, so all arguments are contiguous; the C body then takes a single "int *a" and reads a[0],
+* a[1], ... The return address is kept on the stack, not in a register. The caller removes its own
+* stack arguments as usual.
+
+         psect   qctype,0,0,0,0,0
+
+*-------------------------------------------------------------------------------------------------
+* Function:    isalnum
+* Description: Test whether a character is a letter or digit (C body tc_isalnum).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+isalnum:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_isalnum
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    isalpha
+* Description: Test whether a character is a letter (C body tc_isalpha).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+isalpha:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_isalpha
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    isspace
+* Description: Test whether a character is white space (C body tc_isspace).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+isspace:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_isspace
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    isprint
+* Description: Test whether a character is a printable character including space (C body
+*              tc_isprint).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+isprint:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_isprint
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    isdigit
+* Description: Test whether a character is a decimal digit (C body tc_isdigit).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+isdigit:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_isdigit
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    isupper
+* Description: Test whether a character is an uppercase letter (C body tc_isupper).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+isupper:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_isupper
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    islower
+* Description: Test whether a character is a lowercase letter (C body tc_islower).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+islower:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_islower
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    isxdigit
+* Description: Test whether a character is a hexadecimal digit (C body tc_isxdigit).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+isxdigit:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_isxdigit
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    iscntrl
+* Description: Test whether a character is a control character (C body tc_iscntrl).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+iscntrl:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_iscntrl
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    isgraph
+* Description: Test whether a character is a printable character except space (C body tc_isgraph).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+isgraph:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_isgraph
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    ispunct
+* Description: Test whether a character is a punctuation character (C body tc_ispunct).
+* Parameter:   d0: character
+* Return:      d0: nonzero class mask if the class applies, else 0
+*-------------------------------------------------------------------------------------------------
+ispunct:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_ispunct
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+         ends

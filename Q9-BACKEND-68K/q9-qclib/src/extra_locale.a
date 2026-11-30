@@ -1,0 +1,45 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_locale.a
+*
+* Description: Provide minimal locale selection.
+* Owner:       Q9-Forge
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-23| 0.01| Use PC-relative addressing for static data                               | -
+* 26-11-28| 0.10| Document file and entry points                                           | codex
+* 26-11-30| 0.20| Internal labels prefixed with q9_                                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qlocale,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    setlocale
+* Description: Query or select the supported locale.
+* Parameter:   d0: category; d1: locale name or zero
+* Return:      d0: locale name address, or zero on failure
+*-------------------------------------------------------------------------------------------------
+setlocale:
+         tst.l d1
+         beq lc_c
+         movea.l d1,a0
+         move.b (a0),d0
+         beq lc_c
+         cmpi.b #'C',d0
+         bne lc_fail
+         tst.b 1(a0)
+         bne lc_fail
+lc_c
+         lea q9_lc_name(pc),a0
+         move.l a0,d0
+         rts
+lc_fail
+         moveq #0,d0
+         rts
+
+         align 4
+q9_lc_name:	dc.b "C",0
+         ends

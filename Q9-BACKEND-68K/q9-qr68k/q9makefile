@@ -1,0 +1,116 @@
+#-------------------------------------------------------------------------------------------------
+# File:        q9makefile
+#
+# Description: Q9 build system configurations of qr68k, the 68k assembler of the Q9 tool chain:
+#              host builds (macOS, Linux, Windows, Raspberry Pi) and the self-hosted build with
+#              QCC for the 68k target.
+# Owner:       afoe / cla
+# Version:     0.20
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-10-02| 0.10| Initial version                                                          | afoe
+# 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+#---------+-----+--------------------------------------------------------------------------+------
+[global]
+TOOLCHAIN_FILE = ../../Q9-Make/toolchains/qmake.conf
+
+[ACA]
+all: macCla
+macCla: mac
+mac: $(Q9SDK)/macOS/ARM64/CMDS/qr68k
+$(Q9SDK)/macOS/ARM64/CMDS/qr68k: src/qr68.c
+	mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(Q9SDK)/macOS/ARM64/CMDS/qr68k" src/qr68.c
+clean:
+	rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qr68k"
+
+[AQQ]
+all: macQCC
+macQCC: mac-qcpp-host xqcc $(HOST_OUTPUT_DIR)/qcc
+xqcc: $(Q9SDK)/Q9/68k/CMDS_XQCC/qr68k
+$(Q9SDK)/Q9/68k/CMDS_XQCC/qr68k: src/qr68.c $(TARGET_CC)
+	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qr68k" src/qr68.c
+$(HOST_OUTPUT_DIR)/qcc: ../../Q9-QCC/src/qcc.c
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcc" ../../Q9-QCC/src/qcc.c
+mac-qcpp-host: $(HOST_OUTPUT_DIR)/qcpp
+$(HOST_OUTPUT_DIR)/qcpp: ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -o "$(HOST_OUTPUT_DIR)/qcpp" ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+clean:
+	rm -f "$(Q9SDK)/Q9/68k/CMDS_XQCC/qr68k"
+
+[LQQ]
+all: linuxQCC
+linuxQCC: linux-qcpp-host xqcc $(HOST_OUTPUT_DIR)/qcc
+xqcc: $(Q9SDK)/Q9/68k/CMDS_XQCC/qr68k
+$(Q9SDK)/Q9/68k/CMDS_XQCC/qr68k: src/qr68.c $(TARGET_CC)
+	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qr68k" src/qr68.c
+$(HOST_OUTPUT_DIR)/qcc: ../../Q9-QCC/src/qcc.c
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcc" ../../Q9-QCC/src/qcc.c
+linux-qcpp-host: $(HOST_OUTPUT_DIR)/qcpp
+$(HOST_OUTPUT_DIR)/qcpp: ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -o "$(HOST_OUTPUT_DIR)/qcpp" ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+clean:
+	rm -f "$(Q9SDK)/Q9/68k/CMDS_XQCC/qr68k"
+
+[QQQ]
+all: q9QCC
+q9QCC: q9
+q9: /dd/CMDS_QCC/qr68k
+/dd/CMDS_QCC/qr68k: src/qr68.c
+	qcc --largedata --stack 512K -o /dd/CMDS_QCC/qr68k src/qr68.c
+clean:
+	rm -f /dd/CMDS_QCC/qr68k
+
+[ACI]
+all: macX64
+macX64: $(Q9SDK)/macOS/x86_64/CMDS/qr68k
+$(Q9SDK)/macOS/x86_64/CMDS/qr68k: src/qr68.c
+	mkdir -p "$(Q9SDK)/macOS/x86_64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -o "$(Q9SDK)/macOS/x86_64/CMDS/qr68k" src/qr68.c
+clean:
+	rm -f "$(Q9SDK)/macOS/x86_64/CMDS/qr68k"
+
+[LGL]
+all: linux
+linux: $(HOST_OUTPUT_DIR)/qr68k
+$(HOST_OUTPUT_DIR)/qr68k: src/qr68.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -o "$(HOST_OUTPUT_DIR)/qr68k" src/qr68.c
+clean:
+	rm -f "$(HOST_OUTPUT_DIR)/qr68k"
+
+[WCW]
+all: windows
+windows: $(HOST_OUTPUT_DIR)\qr68k.exe
+$(HOST_OUTPUT_DIR)\qr68k.exe: src/qr68.c
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(HOST_OUTPUT_DIR)\qr68k.exe" src\qr68.c
+clean:
+	if exist "$(HOST_OUTPUT_DIR)\qr68k.exe" del "$(HOST_OUTPUT_DIR)\qr68k.exe"
+
+[WQQ]
+all: windowsQCC
+windowsQCC: win-qcpp-host xqcc $(HOST_OUTPUT_DIR)\qcc.exe
+xqcc: $(TARGET_OUTPUT_DIR)\qr68k
+$(TARGET_OUTPUT_DIR)\qr68k: src/qr68.c $(TARGET_CC)
+	if not exist "$(TARGET_OUTPUT_DIR)" mkdir "$(TARGET_OUTPUT_DIR)"
+	set "PATH=$(HOST_OUTPUT_DIR);%PATH%" && "$(TARGET_CC)" --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)\qr68k" src\qr68.c
+win-qcpp-host: $(HOST_OUTPUT_DIR)\qcpp.exe
+$(HOST_OUTPUT_DIR)\qcpp.exe: ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -o "$(HOST_OUTPUT_DIR)\qcpp.exe" ..\..\Q9-FRONTEND-C\q9-qcpp\src\qcpp.c
+$(HOST_OUTPUT_DIR)\qcc.exe: ../../Q9-QCC/src/qcc.c
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)\qcc.exe" ..\..\Q9-QCC\src\qcc.c
+clean:
+	if exist "$(TARGET_OUTPUT_DIR)\qr68k" del "$(TARGET_OUTPUT_DIR)\qr68k"
+
+[R32]
+all: raspberry32
+raspberry32: $(HOST_OUTPUT_DIR)/qr68k
+$(HOST_OUTPUT_DIR)/qr68k: src/qr68.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(HOST_OUTPUT_DIR)/qr68k" src/qr68.c
+clean:
+	rm -f "$(HOST_OUTPUT_DIR)/qr68k"

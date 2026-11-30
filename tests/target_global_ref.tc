@@ -1,0 +1,28 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        target_global_ref.tc
+ *
+ * Description: Target regression: reading a global int.
+ * Owner:       afoe / cla
+ * Version:     0.20
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-27| 0.10| Initial version                                                          | afoe
+ * 26-11-29| 0.20| File and function headers, renamed to target_*                           | cla
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+int index;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the test case.
+ * Parameter:   none
+ * Return:      int                                   the value read
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+ return index;
+}

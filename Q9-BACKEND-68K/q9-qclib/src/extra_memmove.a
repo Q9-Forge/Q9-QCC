@@ -1,0 +1,47 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_memmove.a
+*
+* Description: Copy bytes safely when memory ranges overlap.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qmemmove,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    memmove
+* Description: Copy bytes safely when memory ranges overlap.
+* Parameter:   d0: destination; d1: source; 4(sp): byte count
+* Return:      d0: original destination
+*-------------------------------------------------------------------------------------------------
+memmove:
+         move.l d2,-(a7)
+         movea.l d0,a0
+         movea.l d1,a1
+         move.l 8(a7),d2
+         cmpa.l a1,a0
+         bls mm_forward
+         adda.l d2,a0
+         adda.l d2,a1
+mm_back
+         tst.l d2
+         beq mm_done
+         move.b -(a1),-(a0)
+         subq.l #1,d2
+         bra mm_back
+mm_forward
+         tst.l d2
+         beq mm_done
+         move.b (a1)+,(a0)+
+         subq.l #1,d2
+         bra mm_forward
+mm_done
+         move.l (a7)+,d2
+         rts
+         ends

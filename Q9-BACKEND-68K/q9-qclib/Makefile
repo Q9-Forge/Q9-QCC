@@ -1,0 +1,80 @@
+#-------------------------------------------------------------------------------------------------
+# File:        Makefile
+#
+# Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
+#              q9_start.r.
+# Owner:       afoe / cla
+# Version:     0.20
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-09-05| 0.10| Initial version                                                          | afoe
+# 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+#---------+-----+--------------------------------------------------------------------------+------
+#
+#   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
+#   make test   golden-file regression test (library members and linked test programs)
+#   make clean
+#
+# Member order is part of the library build. The linker scans a simple
+# library once, so callers precede their providers. printf.r calls
+# tc_printf_a and therefore precedes printf_c.r.
+
+QCC   ?= $(abspath ../..)
+QR68  ?= $(QCC)/Q9-BACKEND-68K/q9-qr68k/build/qr68k
+QCPP  ?= $(QCC)/Q9-FRONTEND-C/q9-qcpp/build/qcpp
+QCCP  ?= $(QCC)/Q9-FRONTEND-C/q9-qcir/build/qcir
+QCCB  ?= $(QCC)/Q9-BACKEND-68K/q9-qir68k/build/qir68k
+
+# This list is the linker scan order. Keep leaf modules last: q9call.r
+# has no dependencies, and mem_c.r must precede its _os_srqmem provider.
+ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a))) \
+       build/extra_bsearch_c.r \
+       build/extra_qsort_c.r \
+       build/extra_chown_c.r \
+       build/printf.r build/printf_c.r build/file.r build/file_c.r \
+       build/extra_file_c.r \
+       build/str.r build/str_c.r build/ctype.r build/ctype_c.r \
+       build/mem.r build/mem_c.r \
+       build/iob.r build/q9call.r
+
+all: build/qclib.l build/q9_start.r
+
+build/qclib.l: $(ROFS)
+	cat $(ROFS) > $@
+	@echo "  $@: $$(wc -c < $@ | tr -d ' ') Byte"
+
+# Build each library C module through qcpp, qcc, the backend in -part mode
+# and qr68. Each source becomes a separate psect and ROF member.
+build/%_c.r: src/%.c | build
+	$(QCPP) -I$(QCC)/Q9-FRONTEND-C/q9-qcpp/include -I$(QCC)/Q9DEFS/include $< build/$*.i
+	$(QCCP) "@build/$*.i" > build/$*.ir 2> build/$*.err
+	@test "$$(tail -1 build/$*.ir)" = OK || { head -5 build/$*.err; exit 1; }
+	$(QCCB) build/$*.ir build/$*.s68 -native -part
+	$(QR68) build/$*.s68 -o=$@
+
+build/%.r: src/%.a | build
+	$(QR68) $< -o=$@
+
+# The startup source resolves q9sys.d from the current directory, so copy
+# both files into build/ before assembling it.
+build/q9_start.r: startup/q9_start.a $(QCC)/Q9DEFS/q9sys.d | build
+	cp startup/q9_start.a $(QCC)/Q9DEFS/q9sys.d build/
+	cd build && $(abspath $(QR68)) q9_start.a -o=q9_start.r
+
+build:
+	mkdir -p build
+
+# Rebuild the library with a fixed object date and link every tests/*.c with qcc -o; compare
+# all results byte for byte with tests/expect/. "tests/golden.sh --update" regenerates them.
+test: all
+	./tests/golden.sh
+
+clean:
+	rm -rf build
+
+.PHONY: all test clean

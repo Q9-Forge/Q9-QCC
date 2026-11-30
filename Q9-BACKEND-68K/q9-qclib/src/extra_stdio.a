@@ -1,0 +1,60 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_stdio.a
+*
+* Description: Provide unbuffered stream control placeholders.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry points                                           | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qextra_stdio,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    setbuf
+* Description: Accept a buffering request without changing buffering.
+* Parameter:   d0, d1: stream and buffer
+* Return:      void: no return value
+*-------------------------------------------------------------------------------------------------
+setbuf:
+         rts
+*-------------------------------------------------------------------------------------------------
+* Function:    setvbuf
+* Description: Accept a buffering request without changing buffering.
+* Parameter:   d0, d1, stack: stream and buffering parameters
+* Return:      d0: zero
+*-------------------------------------------------------------------------------------------------
+setvbuf:
+         moveq #0,d0
+         rts
+*-------------------------------------------------------------------------------------------------
+* Function:    fseek
+* Description: Report that seeking is unavailable.
+* Parameter:   d0, d1, stack: seek parameters
+* Return:      d0: -1
+*-------------------------------------------------------------------------------------------------
+fseek:
+         moveq #-1,d0
+         rts
+*-------------------------------------------------------------------------------------------------
+* Function:    ftell
+* Description: Report that stream position is unavailable.
+* Parameter:   d0: stream
+* Return:      d0: -1
+*-------------------------------------------------------------------------------------------------
+ftell:
+         moveq #-1,d0
+         rts
+*-------------------------------------------------------------------------------------------------
+* Function:    rewind
+* Description: Accept a rewind request without changing position.
+* Parameter:   d0: stream
+* Return:      void: no return value
+*-------------------------------------------------------------------------------------------------
+rewind:
+         rts
+         ends

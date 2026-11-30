@@ -1,0 +1,32 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        target_target_ptr_index_field.tc
+ *
+ * Description: Target regression: storing into a struct field through a global pointer with a
+ *              global index.
+ * Owner:       afoe / cla
+ * Version:     0.20
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-27| 0.10| Initial version                                                          | afoe
+ * 26-11-29| 0.20| File and function headers, renamed to target_*                           | cla
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+typedef struct { int value; } Entry;
+Entry* entries;
+int index;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the test case.
+ * Parameter:   none
+ * Return:      int                                   0 on success
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+  entries[index].value = 7;
+  return 0;
+}

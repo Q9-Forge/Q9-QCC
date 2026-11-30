@@ -1,0 +1,31 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        realloc_pointer.tc
+ *
+ * Description: Bootstrap probe: realloc provides dynamic storage; returns 0 if the allocation
+ *              succeeds.
+ * Owner:       afoe / cla
+ * Version:     0.20
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-27| 0.10| Initial version                                                          | afoe
+ * 26-11-29| 0.20| File and function headers, renamed to target_*                           | cla
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+extern char* realloc(char*, int);
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the test case.
+ * Parameter:   none
+ * Return:      int                                   0 if the allocation succeeded
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+    char* values;
+    values = realloc(0, 4096);
+    return values ? 0 : 1;
+}

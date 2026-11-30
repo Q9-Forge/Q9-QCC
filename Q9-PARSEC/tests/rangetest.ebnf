@@ -1,0 +1,18 @@
+#-------------------------------------------------------------------------------------------------
+# File:        rangetest.ebnf
+#
+# Description: Test identifier and digit character ranges.
+# Owner:       Q9-Forge
+# Version:     0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-11-28| 0.10| Document grammar test and translate comments                             | codex
+#---------+-----+--------------------------------------------------------------------------+------
+ident = <letter> { letter | digit } .
+letter = "a"~"z" | "A"~"Z" .
+digit = "0"~"9" .

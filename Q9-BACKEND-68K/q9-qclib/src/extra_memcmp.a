@@ -1,0 +1,43 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_memcmp.a
+*
+* Description: Compare memory ranges as unsigned bytes.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qmemcmp,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    memcmp
+* Description: Compare memory ranges as unsigned bytes.
+* Parameter:   d0: first range; d1: second range; 4(sp): byte count
+* Return:      d0: signed comparison result
+*-------------------------------------------------------------------------------------------------
+memcmp:
+         move.l d2,-(a7)
+         movea.l d0,a0
+         movea.l d1,a1
+         move.l 8(a7),d2
+         moveq #0,d0
+mc_loop
+         tst.l d2
+         beq mc_done
+         moveq #0,d0
+         moveq #0,d1
+         move.b (a0)+,d0
+         move.b (a1)+,d1
+         sub.l d1,d0
+         bne mc_done
+         subq.l #1,d2
+         bra mc_loop
+mc_done
+         move.l (a7)+,d2
+         rts
+         ends

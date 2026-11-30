@@ -1,0 +1,60 @@
+# q9-qclib (x86)
+
+C library for the Q9 x86 target, built with QCC (`--target Q9-x86`).
+
+> **Status: 🔴 red: experimental, not buildable as delivered.** The portable part compiles and
+> its tests pass under QEMU. The system service layer has never run on a target system, and
+> three assembler sources are still missing (see [Open items](#open-items)).
+
+## Contents
+
+| File | Content |
+|---|---|
+| `src/ctype.c` | ASCII character classification |
+| `src/string.c` | `mem*`, `str*`, `bzero`/`bcopy`/`bcmp` |
+| `src/stdlib.c` | `strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs` |
+| `src/memory.c` | 64 KiB arena heap: `malloc`, `free`, `calloc`, `realloc` |
+| `src/file.c` | unbuffered streams (16 slots, standard paths 0/1/2, pushback, positioning) |
+| `src/format.c` | `printf` core for integers and strings (no floating point, no `%n`) |
+| `src/search.c` | `qsort`, `bsearch` |
+| `src/calendar.c` | `gmtime`, `localtime` (UTC), `mktime` on a signed 32-bit `time_t` |
+| `src/inet.c` | byte order, `inet_addr`, `inet_ntoa` |
+| `src/xdr.c` | XDR memory streams (RFC 4506) for the RPC tools |
+| `src/*_native.c` | system service layer: path, file descriptor, process, time, module and memory services |
+| `src/q9_x86_svc.h` | service codes, block sizes, status codes and error numbers of the service layer |
+
+The public headers come from `Q9-FRONTEND-C/q9-qcpp/include` and `Q9DEFS/include`.
+
+## Build
+
+```sh
+make                    # build/qclib.r: portable part
+make runtime-candidate  # build/qclib-native-candidate.r: plus the service layer
+```
+
+`qclib.r` is a concatenation of relocatable PSECTs for the `qlx86` linker. An indexed library
+format for x86 does not exist yet.
+
+## Tests
+
+```sh
+python3 tests/run_backend_semantics.py             # code generator
+python3 tests/run_backend_semantics.py --clib      # C library integration
+python3 tests/run_backend_semantics.py --syscalls  # service wrappers against a mock
+cc -std=c89 -fno-builtin -Wall -Wextra -Werror src/file.c tests/stream_adapter.c -o /tmp/q9-stream-check
+/tmp/q9-stream-check
+```
+
+The Python runs build with QCC, QRX86 and QLX86 and boot the result under QEMU in a small
+multiboot frame. They check the generated code, not a target system.
+
+## Open items
+
+- `src/format_adapters.sx86`, `src/q9_trap.sx86` and `tests/external_pair.sx86` are missing, so
+  `make` and the QEMU tests cannot run as delivered.
+- The headers `module.h`, `process.h`, `setsys.h`, `sg_codes.h`, `UNIX/stat.h`, `RPC/rpc.h`,
+  `SPF/BSD/netdb.h` and `SPF/BSD/netinet/in.h` are not yet in `Q9DEFS/include`.
+- Service layer: the parameter block layouts are unconfirmed. They need a test on a real target
+  system before use.
+- Missing: start-up code, process-separated data addressing, loader relocation, append mode,
+  floating point in `printf`, time zones, sockets and the RPC transport.

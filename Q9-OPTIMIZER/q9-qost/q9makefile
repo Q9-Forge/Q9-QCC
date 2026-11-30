@@ -1,0 +1,137 @@
+#-------------------------------------------------------------------------------------------------
+# File:        q9makefile
+#
+# Description: Build the stack IR optimizer for supported toolchain profiles.
+# Owner:       Q9-Forge
+# Version:     0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-11-26| 0.10| Document build file and edition history                                  | codex
+#---------+-----+--------------------------------------------------------------------------+------
+# QCC IR optimizer builds.
+[global]
+TOOLCHAIN_FILE = ../../Q9-Make/toolchains/qmake.conf
+
+[ACA]
+all: macCla
+macCla: mac
+mac: $(Q9SDK)/macOS/ARM64/CMDS/qost
+$(Q9SDK)/macOS/ARM64/CMDS/qost: src/qost.c
+	mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Werror -o "$(Q9SDK)/macOS/ARM64/CMDS/qost" src/qost.c
+test: macCla
+	make test
+clean:
+	rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qost"
+
+[ACI]
+all: macX64
+macX64: $(Q9SDK)/macOS/x86_64/CMDS/qost
+$(Q9SDK)/macOS/x86_64/CMDS/qost: src/qost.c
+	mkdir -p "$(Q9SDK)/macOS/x86_64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -Werror -o "$(Q9SDK)/macOS/x86_64/CMDS/qost" src/qost.c
+clean:
+	rm -f "$(Q9SDK)/macOS/x86_64/CMDS/qost"
+
+[LGL]
+all: linux
+linux: $(HOST_OUTPUT_DIR)/qost
+$(HOST_OUTPUT_DIR)/qost: src/qost.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Werror -o "$(HOST_OUTPUT_DIR)/qost" src/qost.c
+clean:
+	rm -f "$(HOST_OUTPUT_DIR)/qost"
+
+[AXQ]
+all: macXCC
+macXCC: mac-qcpp-host xcc
+mac-qcpp-host: $(HOST_OUTPUT_DIR)/qcpp
+$(HOST_OUTPUT_DIR)/qcpp: ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -o "$(HOST_OUTPUT_DIR)/qcpp" ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+xcc: $(Q9SDK)/Q9/68k/CMDS_XCC/qost
+$(Q9SDK)/Q9/68k/CMDS_XCC/qost: src/qost.c ../../tools/build_xcc_sdk.sh
+	bash ../../tools/build_xcc_sdk.sh qost
+clean:
+	rm -f "$(Q9SDK)/Q9/68k/CMDS_XCC/qost"
+
+[AQQ]
+all: macQCC
+macQCC: mac-qcpp-host xqcc $(HOST_OUTPUT_DIR)/qcc
+xqcc: $(Q9SDK)/Q9/68k/CMDS_XQCC/qost
+$(Q9SDK)/Q9/68k/CMDS_XQCC/qost: src/qost.c $(TARGET_CC)
+	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qost" src/qost.c
+$(HOST_OUTPUT_DIR)/qcc: ../../Q9-QCC/src/qcc.c
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcc" ../../Q9-QCC/src/qcc.c
+mac-qcpp-host: $(HOST_OUTPUT_DIR)/qcpp
+$(HOST_OUTPUT_DIR)/qcpp: ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -o "$(HOST_OUTPUT_DIR)/qcpp" ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+clean:
+	rm -f "$(Q9SDK)/Q9/68k/CMDS_XQCC/qost"
+
+[LQQ]
+all: linuxQCC
+linuxQCC: linux-qcpp-host xqcc $(HOST_OUTPUT_DIR)/qcc
+xqcc: $(Q9SDK)/Q9/68k/CMDS_XQCC/qost
+$(Q9SDK)/Q9/68k/CMDS_XQCC/qost: src/qost.c $(TARGET_CC)
+	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qost" src/qost.c
+$(HOST_OUTPUT_DIR)/qcc: ../../Q9-QCC/src/qcc.c
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcc" ../../Q9-QCC/src/qcc.c
+linux-qcpp-host: $(HOST_OUTPUT_DIR)/qcpp
+$(HOST_OUTPUT_DIR)/qcpp: ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -o "$(HOST_OUTPUT_DIR)/qcpp" ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+clean:
+	rm -f "$(Q9SDK)/Q9/68k/CMDS_XQCC/qost"
+
+[QQQ]
+all: q9QCC
+q9QCC: q9
+q9: /dd/CMDS_QCC/qost
+/dd/CMDS_QCC/qost: src/qost.c
+	qcc --largedata --stack 512K -o /dd/CMDS_QCC/qost src/qost.c
+clean:
+	rm -f /dd/CMDS_QCC/qost
+
+[WCW]
+all: windows
+windows: $(HOST_OUTPUT_DIR)\qost.exe
+$(HOST_OUTPUT_DIR)\qost.exe: src/qost.c
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Werror -o "$(HOST_OUTPUT_DIR)\qost.exe" src\qost.c
+clean:
+	if exist "$(HOST_OUTPUT_DIR)\qost.exe" del "$(HOST_OUTPUT_DIR)\qost.exe"
+
+[WQQ]
+all: windowsQCC
+windowsQCC: win-qcpp-host xqcc $(HOST_OUTPUT_DIR)\qcc.exe
+xqcc: $(TARGET_OUTPUT_DIR)\qost
+$(TARGET_OUTPUT_DIR)\qost: src/qost.c $(TARGET_CC)
+	if not exist "$(TARGET_OUTPUT_DIR)" mkdir "$(TARGET_OUTPUT_DIR)"
+	set "PATH=$(HOST_OUTPUT_DIR);%PATH%" && "$(TARGET_CC)" --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)\qost" src\qost.c
+win-qcpp-host: $(HOST_OUTPUT_DIR)\qcpp.exe
+$(HOST_OUTPUT_DIR)\qcpp.exe: ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -o "$(HOST_OUTPUT_DIR)\qcpp.exe" ..\..\Q9-FRONTEND-C\q9-qcpp\src\qcpp.c
+$(HOST_OUTPUT_DIR)\qcc.exe: ../../Q9-QCC/src/qcc.c
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)\qcc.exe" ..\..\Q9-QCC\src\qcc.c
+clean:
+	if exist "$(TARGET_OUTPUT_DIR)\qost" del "$(TARGET_OUTPUT_DIR)\qost"
+
+[WXQ]
+all: windowsXCC
+windowsXCC: xcc
+xcc: $(TARGET_OUTPUT_DIR)\qost
+$(TARGET_OUTPUT_DIR)\qost: src/qost.c ../../tools/build_xcc_win.cmd
+	..\..\tools\build_xcc_win.cmd qost "$(TARGET_OUTPUT_DIR)" "%CD%\src\qost.c" "-olM=512K"
+clean:
+	if exist "$(TARGET_OUTPUT_DIR)\qost" del "$(TARGET_OUTPUT_DIR)\qost"
+
+[R32]
+all: raspberry32
+raspberry32: $(HOST_OUTPUT_DIR)/qost
+$(HOST_OUTPUT_DIR)/qost: src/qost.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qost" src/qost.c
+clean:
+	rm -f "$(HOST_OUTPUT_DIR)/qost"

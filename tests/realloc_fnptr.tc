@@ -1,0 +1,30 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        realloc_fnptr.tc
+ *
+ * Description: Exercise a conversion from allocated storage to a function pointer.
+ * Owner:       Q9-Forge
+ * Version:     0.10
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-11-27| 0.10| Document test purpose and functions                                      | codex
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+typedef void (*ActionFn)(const char*, const char*);
+extern char* realloc(char*, int);
+static ActionFn action;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the regression case.
+ * Parameter:   unspecified                           no parameters declared
+ * Return:      int                                   test result
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+    action = (ActionFn)realloc(0, 4096);
+    return action ? 0 : 1;
+}

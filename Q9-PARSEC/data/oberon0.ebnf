@@ -1,0 +1,54 @@
+#-------------------------------------------------------------------------------------------------
+# File:        oberon0.ebnf
+#
+# Description: Oberon-0 grammar in EBNF (example grammar of the parser generator).
+# Owner:       afoe / cla
+# Version:     0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 20-04-28| 0.01| Initial grammar                                                          | afoe
+# 26-07-19| 0.02| Completely defined                                                       | afoe
+# 26-11-29| 0.10| Header layout as in all files, comments in English                       | cla
+#---------+-----+--------------------------------------------------------------------------+------
+# Oberon-0 grammar in EBNF
+#---------------------------------------------------------------------------------------------------------------------------------------------------
+Module				=	"MODULE" ident ";" Declarations ["BEGIN" StatementSequence] "END" ident.
+Declarations		=	["CONST" {ident "=" expression ";"}] ["TYPE" {ident "=" type ";"}] ["VAR" {IdentList ":" type ";"}]	{ProcedureDeclaration}.
+ProcedureDeclaration=	ProcedureHeading ";" ProcedureBody ident.  // dgjkhsdjklghdjklfgh dflkgh djklfgh sdjklfgh
+ProcedureBody		=	Declarations ["BEGIN" StatementSequence] "END".
+ProcedureHeading	=	"PROCEDURE" ident [FormalParameters].
+FormalParameters	=	"(" [FPSection {";" FPSection}] ")".
+FPSection			=	["VAR"] IdentList ":" type.
+type				=	ident | ArrayType | RecordType.
+RecordType			=	"RECORD" FieldList {";" FieldList} "END".
+FieldList			=	[IdentList ":" type].
+ArrayType			=	"ARRAY" expression "OF" type.
+IdentList			=	ident {"," ident}.
+StatementSequence	=	statement {";" statement}.
+statement			=	[assignment | ProcedureCall | ifStatement | WhileStatement | RepeatStatement].
+RepeatStatement		=	"REPEAT" StatementSequence "UNTIL" expression.
+WhileStatement		=	"WHILE" expression "DO" StatementSequence "END".
+ifStatement			=	"IF" expression "THEN" StatementSequence {"ELSIF" expression "THEN" StatementSequence} ["ELSE" StatementSequence] "END".
+ProcedureCall		=	ident ActualParameters. 
+ActualParameters	=	"(" [expression] {"," expression} ")".
+assignment			=	ident selector ":=" expression.
+# relations: longer literals ("<=", ">=") BEFORE the shorter ones ("<", ">") -- with
+# ordered choice (code generation/backtracking) "<" would win otherwise and leave the "="
+expression			=	SimpleExpression [("=" | "#" | "<=" | "<" | ">=" | ">") SimpleExpression].
+SimpleExpression	=	["+" | "-"] term {("+" | "-" | "OR") term }.
+term				=	Factor {("*" | "DIV" | "MOD" | "&") Factor}.
+Factor				=	ident selector | integer | "(" expression ")" | "~" Factor.
+selector			=	{"." ident | "[" expression "]" }.
+integer				=	digit {digit}.
+ident				=	identLetter {identLetter | digit}.
+identLetter			=	lowerLetter | upperLetter | "_".
+letter				=	lowerLetter | upperLetter.
+digit				=	"0"~"9".
+hexDigit			=   digit | "A"~"F".
+lowerLetter 		= 	"a"~"z".
+upperLetter 		= 	"A"~"Z".

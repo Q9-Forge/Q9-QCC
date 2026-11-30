@@ -1,0 +1,1222 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        qcc.ebnf
+ *
+ * Description: EBNF grammar of the QCC C frontend (C89 subset plus the #defos/#defmodul
+ *              directives and the modul calling-convention prefix). Parsec turns it, together
+ *              with qcc.lextab, into the generated parser qcc_p.c.
+ * Owner:       afoe / cla
+ * Version:     0.30
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-07-24| 0.10| Initial version of the C subset grammar                                  | afoe
+ * 26-11-29| 0.20| File header added, all comments in English                               | cla
+ * 26-11-30| 0.30| ++/-- in the for init, "* const" declarators, static local array lists  | cla
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+/* Declarations and functions in any order (the C rule). Previously these
+   were TWO separate repetitions -- first all declarations, then all
+   functions -- which made a forward declaration BETWEEN global variables
+   ("static void fatal(const char* msg);" in the middle of the declaration
+   block, as in the C backend source) unparsable.
+   funcdef comes LAST: for "static void fatal(...)" plainGlobalDecl fails only
+   at the "(" after the name, and the ordered choice correctly falls back to
+   this alternative. */
+program   = { globalDecl | structDecl | unionDecl | typedefDecl | enumDecl | externDecl | funcdef | defosDecl | defmodulEntryDecl | defmodulDecl } .
+
+/* Module definition (see docs/SYSTEM_INTERFACE.md sections 2/3). This step
+   covers only NAME/EDITION/STACK/ATTR and TYPE PROG/SYSTEM/NOOS -- pure
+   registration as with defosDecl, no MODHEADER IR emission yet. TYPE
+   DRIVER/MANAGER/TRAPHANDLER (with a variable entry list, needs DISPATCHTAB)
+   comes separately in phase 4, as does ORG/ALIGN (phase 6) -- deliberately
+   not part of this rule, so a #DEFMODUL with one of these subcommands still
+   fails with FAIL, like any other subcommand that is not wired up yet. */
+defmodulDecl    = "#defmodul" ( defmodulName | defmodulEdition | defmodulStack | defmodulAttr | defmodulType | defmodulNotImpl | defmodulUnknown ) .
+
+/* The dispatch entry is deliberately a directive of its own with exactly
+   two mandatory identifiers: the scannerless grammar knows no line
+   boundaries, so no optional or repeated identifier list may appear here.
+   The form is identical for DRIVER, MANAGER and TRAPHANDLER and is turned
+   into DISPATCHTAB later, depending on the module type. */
+defmodulEntryDecl = "#defmodul" "ENTRY" ident defmodulEntryTarget .
+defmodulEntryTarget = ident | defmodulNumber .
+
+defmodulName    = "NAME" defmodulNameArg .
+defmodulNameArg = ident .
+
+/* A number rule of its OWN instead of the existing "number" -- number
+   already carries "ACTION AFTER number CALL tc_number" for real expressions
+   (emits PUSH <value>). A directive argument is not an expression; that
+   would produce unwanted IR code (measured: before the fix,
+   "#defmodul EDITION 55" emitted a PUSH 55 in the middle of the IR stream).
+   hexNumber/decNumber/integerSuffix themselves carry NO ACTION. */
+defmodulNumber = ( hexNumber | decNumber ) [ integerSuffix ] .
+
+defmodulEdition    = "EDITION" defmodulEditionArg .
+defmodulEditionArg = defmodulNumber .
+
+defmodulStack    = "STACK" defmodulStackArg .
+defmodulStackArg = defmodulNumber .
+
+defmodulAttr    = "ATTR" defmodulAttrArg .
+defmodulAttrArg = defmodulNumber .
+
+/* defmodulTypeKw is a rule of its own ONLY so that it can carry an ACTION
+   of its own (a literal alone carries no ACTION, same pattern as
+   funcBodyOpen/blockOpen) -- the rule fires BEFORE PROG/SYSTEM/NOOS.
+   IMPORTANT (measured, not just assumed): the entry name is deliberately
+   NOT optional here, unlike in the original specification ("PROG [entry]").
+   This grammar knows no line boundaries -- ws() treats line breaks like
+   ordinary white space. An optional entry would, for "#DEFMODUL TYPE PROG"
+   (without a name) followed by "int main(void)...", GREEDILY swallow the
+   next real token "int" as the supposed entry name -- the rest of the file
+   then fails with FAIL for no visible reason. Reproduced and verified before
+   this fix. The "default main if omitted" rule of the specification must be
+   solved where the defaults are applied later (MODHEADER emission), not
+   here at grammar level. This will also affect the dispatch entry lists of
+   phase 4 (DRIVER/MANAGER/TRAPHANDLER), and more strongly there (a repeated
+   list instead of a single optional value). */
+defmodulType      = defmodulTypeKw ( defmodulTypeProg | defmodulTypeSystem | defmodulTypeNoos | defmodulTypeDriver | defmodulTypeManager | defmodulTypeTraphandler ) .
+defmodulTypeKw    = "TYPE" .
+defmodulTypeProg  = "PROG" defmodulEntryArg .
+defmodulTypeSystem = "SYSTEM" .
+defmodulTypeNoos  = ( "NOOS" | "BAREMETAL" ) defmodulEntryArg .
+defmodulTypeDriver = "DRIVER" ident .
+defmodulTypeManager = "MANAGER" ident .
+defmodulTypeTraphandler = "TRAPHANDLER" ident .
+defmodulEntryArg  = ident .
+
+/* IR validation (2026-09-22): two catch-all rules that MUST be tried in
+   the program alternation after defmodulDecl, in this order (ordered choice
+   -- first the known subcommands above, then "known but not implemented
+   yet", last "really unknown"). Without these rules a #DEFMODUL with a wrong
+   subcommand fails only with the generic FAIL of the whole file, without a
+   diagnostic (measured with "TYPE PROG" without an entry name, see test case
+   17e in Q9-PARSEC/runtests.sh) -- these two rules make the character-stream
+   parser able to diagnose at this one spot: they match successfully
+   themselves (so the whole file no longer FAILs) and their ACTION then
+   reports SEMERR on purpose (actionErrors++) instead of a hard parser
+   error. */
+defmodulNotImpl   = ( "ORG" | "ALIGN" ) defmodulNumber .
+defmodulUnknown   = ident .
+
+/* Target operating system directive (see docs/SYSTEM_INTERFACE.md
+   section 2). An extension of Q9-QCC's own, not a C89 standard construct --
+   therefore "#defos" is a literal of its own instead of a real preprocessor
+   directive (same approach as #asm).
+   First step: registration only (the ACTION stores the name), no IR
+   emission yet -- that follows together with #defmodul in a later step.
+   No terminator needed; ws() treats the line break like ordinary white
+   space, exactly as qcpp already does when passing it through. */
+defosDecl = "#defos" defosArg .
+defosArg  = ident .
+
+/* Calling convention prefix for functions (phase 5, see
+   docs/SYSTEM_INTERFACE.md section 4). Four conventions plus a system call
+   declaration, all under the single keyword "modul", to avoid name space
+   collisions with ordinary identifiers (e.g. a normal function
+   "int driver();" stays untouched).
+   The keyword comes after static/extern (if present), before the return
+   type. */
+modulKw = "modul" moduleKind .
+moduleKind = modulConvention | modulSyscall .
+modulConvention = "driver" | "interrupt" | "trap" | "naked" .
+
+modulSyscall = "syscall" "(" defmodulNumber "," syscallArchetype ")" .
+syscallArchetype = "CALL_D" | "CALL_DA" | "CALL_FORK" .
+
+/* Declaration of a function NOT defined in QCC (e.g. a function of the
+   target C library such as strcmp/printf/malloc) -- no body, only the
+   signature. Parameters need no name (only types for the call check).
+   "..." marks a variadic function (like printf) -- see tc_call/CALLEXT for
+   the calling convention of the target C library (1st/2nd argument in
+   d0/d1, the rest on the stack; for variadic calls EVERYTHING on the
+   stack). Requires at least one named parameter before "...", as in real
+   ISO C. */
+externDecl      = "extern" type pointerDecl externName externParams ";" .
+externName      = ident .
+/* "(void)" needs the same two-alternative form as funcParams (see there)
+   -- an alternation whose second branch starts with an optional group does
+   not backtrack: if only "void" stood here against externParamList, the
+   first alternative would swallow the "void" in "extern int f(void* p);".
+   voidParams is deliberately REUSED (the same NTS as for funcParams), its
+   action is empty anyway -- no parameters simply means: the action of
+   externParam never fires. */
+externParams    = voidParams | externRealParams .
+externRealParams = "(" externParamList ")" .
+externParamList = [ externParam { "," externParam } [ "," ellipsisTok ] ] .
+/* The optional parameter name is ONLY parsed and discarded (purely
+   documentary, as in real C prototypes "int strcmp(const char *a,
+   const char *b);") -- only the types count for the call check. "const" is
+   purely documentary as well: an extern declaration has no QCC body in
+   which a write check could apply. */
+externParam     = [ constKw ] [ volatileKw ] type pointerDecl [ ident ] .
+ellipsisTok     = "..." .
+
+/* EXPLICIT VALUES (C89 3.5.2.2): "enum E { A = 5, B };" -- B is then 6.
+   The constants themselves are evaluated from the RAW TEXT as before
+   (tc_enumdecl); the grammar only has to be able to read the form. */
+enumDecl  = "enum" ident "{" enumItem { "," enumItem } "}" ";" .
+enumItem  = ident [ "=" enumValue ] .
+enumValue = globalNeg | globalNumber .
+
+structDecl  = "struct" structName structTail .
+/* SEPARATE FORWARD DECLARATION (2026-09-16): "struct N;" without a body
+   is valid C89 and failed SILENTLY. It only announces the NAME -- exactly
+   what tc_structbegin already does (tcStructPredeclare, since the
+   self-referential structs). A pointer to the incomplete type only needs
+   the pointer size, so the empty entry is enough.
+   structTail is shared with unionDecl: the body syntax is the same, only
+   the layout differs. structBodyOpen exists so that tc_structend can tell
+   an empty BODY ("struct S { };", invalid in C) from a forward declaration
+   -- without the marker both would look the same. */
+structTail  = structBodyOpen structField { structField } "}" ";" | ";" .
+structBodyOpen = "{" .
+/* UNION (2026-09-15). The same field syntax as a struct -- the
+   difference lies solely in the LAYOUT (all fields at offset 0, size equal
+   to the largest field), and tcRegisterStruct decides that. That is why a
+   union is also REGISTERED as a struct: it inherits all the existing
+   machinery -- field access, "->", whole copies, parameters, return values,
+   arrays -- instead of building it a second time. */
+unionDecl   = "union" unionName structTail .
+unionName   = ident .
+structName  = ident .
+/* Pointer fields in a struct (2026-07-25, self-hosting L2): scalar
+   pointers (e.g. "char* text;" or "struct Node* next;"). A struct VALUE as a
+   field stays excluded; a pointer to one, however, is a normal pointer and
+   needs neither the layout nor a recursive embedding. For the layout see
+   tcRegisterStruct: pointer fields are ALWAYS reserved with 8 bytes of
+   size/alignment (not 4 as in the 68k backend itself), so that the same
+   byte layout computed by the frontend stays valid for BOTH architectures
+   (68k pointers are 4 bytes, ARM64 pointers 8 bytes -- otherwise a single
+   IR offset would have to differ depending on the target architecture).
+   The 68k backend uses only the first 4 bytes of this 8-byte slot
+   (identical to the layout of a local pointer variable). */
+/* Several fields of the same type on one line ("int nargs, first,
+   last;"). The action is attached to structDeclarator, NOT to structField:
+   it must fire once PER field, not once per line. tc_structfield searches
+   the name backwards in its span and takes the type from tcCurrentType --
+   both work unchanged when the span covers only the declarator instead of
+   the whole line. */
+/* Until 2026-09-07 fieldConstKw was an ACTIONLESS copy of constKw (like
+   retConstKw in funcHead): a "const" on the field type was parsed and
+   DISCARDED. The reason was right -- a reference to constKw itself would
+   trigger tc_const, whose tcPendingConst is consumed only by the next
+   parameter or local and would wrongly force constness there.
+   The CONSEQUENCE was not: "struct P { const char *cp; }" with
+   "p.cp[0] = ..." went through SILENTLY, and so did "const int n" with
+   "s.n = 1", while both are correctly reported for a VARIABLE.
+   Now fieldConstKw has an action of its OWN with a flag of its OWN that
+   only affects fields: tc_fieldconst sets it, the declarators of the line
+   consume it ("const int a, b;" hits both), and tc_fieldconstend clears it
+   after the whole structField line. tcPendingConst stays untouched. */
+structField = [ fieldConstKw ] [ volatileKw ] type structDeclarator { "," structDeclarator } ";" .
+fieldConstKw = "const" .
+/* Second dimension ("char args[6][64];"). An access "x.args[i]" then
+   yields the POINTER to row i (base + i*row length), not an element -- see
+   tcStructFieldRowLen. Real 2D accesses "x.args[i][j]" are deliberately NOT
+   implemented (they do not occur in the bootstrap target) and are
+   diagnosed instead of being computed silently wrong. */
+/* ADDENDUM 2026-09-09 -- pointer bug fix: until now pointerDecl stood
+   BEFORE the whole declarator list (once for the entire line), not per
+   declarator. "char *a, *b;" therefore failed silently ("*" after the
+   comma matched no rule), and a mixed "char* a, b;" would (had it been
+   parsed at all) wrongly have made BOTH pointers -- in real C, with several
+   declarators per line, each star is ITS OWN and not a shared property of
+   the type. Now per declarator, see tc_pointerdecl (data/qcc.lextab) for
+   the matching action change (the pointer level is set anew per call, not
+   added up). */
+/* The bit width is READ so that it can be rejected: without it in the
+   grammar, "unsigned a:3;" aborts in the parser -- FAIL without a message
+   and without a line number, the most expensive kind of limit. Bit fields
+   are NOT implemented: they need bit packing in the layout AND masked
+   access at every field access, and they are rare in the C code this
+   compiler targets -- the ratio does not justify the rework. */
+structDeclarator = pointerDecl fieldName [ bitFieldWidth ] [ arraySize [ arraySizeN ] ] .
+bitFieldWidth = ":" globalNumber .
+fieldName   = ident .
+
+/* ADDENDUM 2026-09-09 -- the same multiple-declarator fix as for
+   varDecl/structField/plainGlobalDecl (see above): "typedef struct modhcom
+   mh_com, *Mh_com;" (a real-world system header) failed silently because
+   typedefTargetName allowed only ONE name. For this, pointerDecl moves OUT
+   of typedefType into the new typedefDeclarator -- each declarator with ITS
+   OWN pointer level, as everywhere else. */
+typedefDecl = "typedef" typedefType typedefDeclarator { "," typedefDeclarator } ";"
+            | fnPtrTypedef .
+typedefDeclarator = pointerDecl typedefTargetName .
+
+/* Function pointer typedef:
+   "typedef void (*ActionFn)(const char*, const char*);"
+   Comes as the SECOND alternative so that the existing case stays the fast
+   path unchanged -- for a function pointer it fails at typedefTargetName
+   (a "(" stands there instead of an identifier) and the ordered choice
+   falls back to this one.
+   externParamList is deliberately REUSED instead of rebuilt: the rule
+   already parses exactly what is needed (types with optional "const" and
+   optional parameter name), and its action tc_externparam collects the
+   types in the shared buffer that tc_fnptrbegin resets beforehand
+   (declarations do not nest). */
+fnPtrTypedef = "typedef" type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrName ")" fnPtrParams ";" .
+/* The same (void) trap as in externDecl -- and the same solution:
+   voidParams/externRealParams are already exactly what is needed. */
+fnPtrParams  = voidParams | externRealParams .
+fnPtrOpen    = "(" .
+fnPtrName    = ident .
+/* pointerDecl is NO longer here (see the ADDENDUM at typedefDecl above)
+   but in typedefDeclarator -- otherwise a pointer level would be counted
+   here AND there at the same time. */
+typedefType = anonStructType | anonUnionType | anonEnumType | type .
+/* "typedef enum { A, B } Flags;" -- also with a tag, which, as with the
+   struct, is PARSED AND DISCARDED (enumTagName has no action): the typedef
+   target name serves as the internal name. An enum is an int in QCC; the
+   action sets the type accordingly and enters the constants. */
+anonEnumType = "enum" [ enumTagName ] anonEnumOpen enumItem { "," enumItem } "}" .
+enumTagName  = ident .
+anonEnumOpen = "{" .
+/* Optional struct tag in a typedef ("typedef struct TCType { ... }
+   TCType;"). structTagName has NO ACTION: the tag is parsed and discarded;
+   the FIRST typedef target name serves as the internal tag as before (see
+   tc_anonstructbegin/tc_typedeftarget). Therefore "struct TCType" can NOT be
+   used as a type name of its own -- the bootstrap target uses only the
+   typedef name anyway. */
+anonStructType = "struct" [ structTagName ] anonStructOpen structField { structField } "}" .
+structTagName = ident .
+anonStructOpen = "{" .
+/* Anonymous union types need the same construction path as anonymous
+   structs; only tc_anonunionbegin sets the shared layout flag to union. */
+anonUnionType = "union" [ unionTagName ] anonUnionOpen structField { structField } "}" .
+unionTagName = ident .
+anonUnionOpen = "{" .
+typedefTargetName = ident .
+
+/* Any number of further dimensions (2026-07-24) ONLY for
+   globalDecl/localDecl (not for structField/paramArray -- see the comment
+   at localDecl further down for the scope of this version). arraySizeN
+   repeats any number of times (TC_MAXDIMS in qcc.lextab limits the number
+   actually supported at translation time, not a grammar limit). */
+/* Multi-file translation (2026-07-25): externGlobalDecl declares a
+   global variable WITHOUT allocating storage ("defined in another QCC
+   file") -- no conflict with the existing extern for FUNCTIONS (that stays
+   specific to the target C library ABI, see externDecl above): global
+   variables had NO extern meaning at all so far. No backtracking needed,
+   since "extern" is an unambiguous first token. */
+globalDecl       = externGlobalDecl | plainGlobalDecl .
+externGlobalDecl = "extern" type pointerDecl globalName ";" .
+/* Several declarators per line ("static TCType a[512], b[512][64];").
+   tc_globalend splits them itself from the raw text -- see there. */
+/* ADDENDUM 2026-09-09 -- the same pointer bug fix as for
+   varDeclarator/structDeclarator: pointerDecl belongs BEFORE each single
+   declarator. Unlike there, NO action of its own is attached to
+   globalDeclarator here -- tc_globalend (at plainGlobalDecl) re-reads the
+   whole line from the raw text anyway (see there, tcGlobalOne); the action
+   at pointerDecl still fires for every occurrence (tcCurrentType.pointers
+   is maintained along the way but never read for globals -- harmless).
+   Without this grammar change "char *a, *b;" would already have been a
+   parse error here, BEFORE tc_globalend ever got its turn. */
+plainGlobalDecl  = [ staticKw ] [ constKw ] [ volatileKw ] type globalDeclarator { "," globalDeclarator } ";" .
+globalDeclarator = pointerDecl globalName [ arraySize { arraySizeN } ] [ "=" globalInit ] .
+constKw   = "const" .
+/* volatileKw deliberately has NO action -- and here, unlike the former
+   fieldConstKw (2026-09-07), that is not a silent bug but verified to be
+   right. C requires of volatile that EVERY access actually happens and none
+   is optimized away or merged. QCC already fulfils this in two places:
+     1. The code generator keeps NO values in registers across statement
+        boundaries -- every read and write access goes through memory.
+     2. The peephole optimizer folds only traffic on the EVALUATION STACK
+        (A7, "push X / pop X"), i.e. the compiler's own intermediate values.
+        It neither merges nor removes variable accesses.
+   So there is nothing to suppress. This is NOT an assumption: the suite
+   checks in the generated ASSEMBLER that two consecutive accesses to a
+   volatile variable also produce two memory accesses, with AND without
+   -peephole. Whoever extends the optimizer with a pattern that touches
+   variable accesses must exclude volatile there -- and the test then
+   fails. */
+volatileKw = "volatile" .
+staticKw  = "static" .
+/* globalStringInit (2026-07-24): string literal as an array initializer
+   (char msg[6] = "hello";). A duplicated, ACTIONLESS copy of stringLit
+   WITHOUT an ACTION of its own -- a direct reference to stringLit would
+   irrevocably trigger its ACTION too (tc_string: anonymous GARRAY constant
+   + type stack push), which in the global context (tc_globalend reads the
+   WHOLE declaration as raw text anyway, as with numbers/bools) would only
+   produce unused garbage. tc_globalend recognizes/decodes the literal
+   itself by scanning the raw text (see there), just as for
+   globalNumber/globalBool. */
+globalInit = globalValue | initList | globalStringInit .
+globalStringInit = "\042" { character } "\042" .
+/* Array size as a constant expression ("char buf[64 + 40];") -- common
+   in C and used 16 times in the bootstrap target. The expression is
+   evaluated by tcConstArrayLen from the raw text (the declaration actions
+   read the size there anyway, not via the value stack). */
+/* Size specification optional: "char wsSet[] = \"...\";" derives the
+   length from the initializer (string length + null byte). */
+arraySize  = "[" [ constSize ] "]" .
+arraySizeN = "[" constSize "]" .
+constSize  = globalNumber { constSizeOp globalNumber } .
+constSizeOp = "+" | "-" | "*" .
+/* HEX, SUFFIXES AND FLOATING POINT IN THE GLOBAL INITIALIZER
+   (2026-09-16): like initNumber, globalNumber read only decimal digits --
+   "int g = 0x10;" therefore failed SILENTLY, although the same number is
+   read in every expression. globalFloat is a DELIBERATELY ACTIONLESS copy
+   of floatLit: in a data definition there is no evaluation stack onto
+   which tc_floatlit could put a PUSHD. The form only has to be READ here
+   so that tcGlobalOne can report it instead of aborting silently. */
+globalValue = globalFloat | globalNumber | globalNeg | globalBool .
+globalFloat = digit { digit } floatTail .
+globalBool  = "true" | "false" .
+globalNeg   = "-" ( globalFloat | globalNumber ) .
+globalNumber = ( hexNumber | decNumber ) [ integerSuffix ] .
+
+/* Multi-file translation (2026-07-25): instead of an ALWAYS present body,
+   funcdef now allows either a real body (funcBody) OR a pure prototype
+   declaration without a body (protoEnd) = "defined in another QCC file",
+   normal internal bsr/bl calling convention. Deliberately NOT using the
+   existing extern keyword for this -- that is hard-wired to the CALLEXT
+   semantics of the target C library (see externDecl above).
+   No backtracking needed: funcHead is followed by either "{" or ";",
+   disjoint -- a classic LL(1) alternation. */
+funcdef       = funcHead ( funcBody | protoEnd ) .
+funcBody      = funcBodyOpen { statement } "}" .
+funcBodyOpen  = "{" .
+protoEnd      = ";" .
+/* "f(void)" is the explicit EMPTY parameter list in C. The parentheses
+   deliberately belong INTO both alternatives: if only "void" stood there
+   against the parameter list, the first alternative would swallow the
+   "void" in "f(void* p)" and the parser would not come back -- the optional
+   group in the second branch prevents backtracking at this point. This way,
+   instead, it is the same pattern as call/varRef in factor: two real NTS
+   alternatives, the first of which fails as a WHOLE (at ")") and is
+   cleanly discarded. No action needed -- no parameters simply means:
+   tc_param never fires. */
+/* retConstKw is an ACTIONLESS copy of constKw: a "const" on the return
+   type ("static const char* f(...)") is parsed and discarded. A reference
+   to constKw itself would trigger its action tc_const, which sets
+   tcPendingConst -- the flag is consumed only by the next parameter or
+   local and would wrongly force constness there. Return constness has no
+   meaning in QCC anyway. */
+funcHead  = [ staticKw ] [ modulKw ] [ retConstKw ] type pointerDecl defName funcParams .
+retConstKw = "const" .
+/* K&R definitions (C89 6.7.1, "old" form):  int f(a, b) int a; char *b; { }
+   A third alternative NEXT TO voidParams/normalParams -- i.e. exactly where
+   resetting between alternatives is already proven to work (see above).
+   The DECLARATIONS deliberately belong INTO krParams as well: this way the
+   decision "K&R or ANSI" is made entirely within ONE alternative, and the
+   generator never has to go back beyond an alternative already chosen.
+   Order: krParams MUST come before normalParams. If it came after,
+   normalParams would already have taken "a" as a type name for "f(a, b)"
+   and tc_type would report "unknown type name" BEFORE krParams gets its
+   turn -- the same trap as with the unary plus (see posFactor).
+   The other way round, krParams first is harmless: for "f(int a)" krName
+   does match "int", but the very next token (")" or ",") does not fit,
+   krParams fails as a whole and normalParams takes over. The krName action
+   has written to the buffer by then -- without consequences, because
+   tc_kropen zeroes the counter on EVERY new attempt and only tc_krend
+   reads it.
+   At least ONE declaration is mandatory (krDecl { krDecl }, not
+   { krDecl }). Otherwise "f(x) { }" with a typedef type x would wrongly pass
+   as K&R with an implicit-int parameter. The price: K&R WITH implicit int
+   ("f(x) { }" without any declaration) stays unparsed -- that does not
+   occur in the measured code base. */
+funcParams = voidParams | krParams | normalParams .
+krParams   = krOpen krName { "," krName } ")" krDecl { krDecl } .
+krOpen     = "(" .
+krName     = ident .
+/* Built step by step like varDecl/varDeclarator -- this way
+   tc_pointerdecl sets the pointer level per declarator anew from
+   tcBasePointers, and "char *a, b;" enters b correctly WITHOUT a star. */
+krDecl     = [ registerKw ] [ constKw ] type krDeclarator { "," krDeclarator } ";" .
+krDeclarator = pointerDecl krDeclName [ krArray ] .
+krDeclName = ident .
+krArray    = "[" "]" .
+voidParams = "(" "void" ")" .
+normalParams = "(" paramList ")" .
+/* VARIADIC FUNCTION DEFINITION OF ITS OWN (2026-09-23): "int f(int a, ...)
+   { ... }" -- unlike externDecl (which has known "..." for a long time), a
+   real QCC body gets a call path via bsr/CALL here, not the CALLEXT ABI of
+   the target C library. A token of its own, funcEllipsis, instead of the
+   ellipsisTok already present in externParamList: its action sets
+   tcExternIsVariadic, a state that applies ONLY to the extern registration
+   -- reusing it would have confused the real function body path with the
+   external one.
+   At least ONE named parameter before "..." is mandatory, as in real C89
+   and as in externParamList. */
+paramList = [ param { "," param } [ "," funcEllipsis ] ] .
+funcEllipsis = "..." .
+/* Function pointer AS A PARAMETER: "int f(int (*fp)(int))". Comes as the
+   FIRST alternative -- otherwise the ordinary branch fails at the pointer
+   parenthesis without reporting anything useful.
+   The two parameter lists nest here, but that works fine: the OUTER one
+   collects via tc_param into tcLocalTypes (from which tc_funcend builds the
+   call signature), the INNER one via tc_externparam into
+   tcExternBuildParamTypes. Two separate buffers, no overlap. */
+param     = fnPtrParam | ptrArrayParam | [ registerKw ] [ constKw ] [ volatileKw ] type pointerDecl [ paramDecl ] .
+/* Pointer to array AS A PARAMETER (2026-09-17): "int f(int (*p)[3])" --
+   the same form as for a local variable (ptrArrayDecl), only without the
+   const/register/volatile prefix (fnPtrParam lacks it for the same reason).
+   MUST come before the simple form, otherwise the pointer parenthesis fails
+   there without a useful message -- exactly the reason why fnPtrParam
+   already comes first (see the comment there). Shares the prefix
+   "type ( *" with fnPtrParam; the two differ only AFTER the name (")"
+   followed by "(" for fnPtrParam, by "[" here) -- on failure the generator
+   tries the next alternative, and the action log cleanly rolls back
+   fnPtrParam's own actions (tc_fnptrbegin). */
+ptrArrayParam = type "(" "*" fnPtrParamName ")" arraySizeN { arraySizeN } .
+/* The parameter name is OPTIONAL (2026-09-16). "int f(int);" is the usual
+   notation in header files and until then failed SILENTLY -- exit 1,
+   "FAIL", not a word on stderr. The action is attached to paramDecl, i.e.
+   to the NAME; without it the action did not fire and the parameter was
+   missing from the signature. Therefore there is an additional final action
+   at param (tc_paramend) that adds a nameless parameter with an empty name.
+   An empty name is never found by tcLookupLocal -- exactly right: such a
+   parameter cannot be referred to anyway. */
+fnPtrParam = type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrParamName ")" fnPtrParams .
+fnPtrParamName = ident .
+paramDecl = paramName [ paramArray ] .
+/* Multi-dimensional array as a PARAMETER (2026-09-17): "int f(int m[2][3])".
+   The FIRST dimension is meaningless in C (the parameter is a pointer
+   anyway) and may therefore be left empty -- "int m[][3]" is the same
+   declaration. The FOLLOWING dimensions, however, are mandatory and carry
+   the row length from which the index computation i*rowlength+j results;
+   exactly this is where the first attempt on 2026-09-16 failed (the indices
+   were not combined and the access computed SILENTLY wrong). */
+paramArray = "[" [ constSize ] "]" { paramArrayN } .
+/* A rule of its own instead of arraySizeN: there the size is MANDATORY,
+   and "int m[2][]" would be a silent parse error. Here the bracket is also
+   parsed when empty so that tc_param can REPORT it -- from the second
+   dimension on, the index computation strictly needs the row length. */
+paramArrayN = "[" [ constSize ] "]" .
+
+/* blockOpen (2026-08-20): a rule of its own for the opening brace, so that
+   an ACTION can fire when ENTERING the block -- the same pattern as
+   funcBodyOpen (a literal "{" carries no ACTION). Needed for real block
+   scopes of local variables: without an entry hook tcLookupLocal could not
+   tell a variable of the same name declared in an EARLIER, already closed
+   block from the current one (see tc_blockopen/tc_blockend). */
+block     = blockOpen { statement } "}" .
+blockOpen = "{" .
+
+statement = labelStmt
+          | unlabeledStmt .
+
+/* Everything EXCEPT labelStmt. Reason: caseBody is "{ unlabeledStmt }",
+   so it must not recognize a label -- otherwise the repetition would
+   swallow the "default:" of the switch as a label ("labelStmt = ident ':'"
+   matches it) and defaultGroup would never get its turn. The EBNF dialect
+   has no except/negation operator (ISO 14977's "-" is deliberately not
+   implemented, see the head comment in Q9-PARSEC/src/parsec.cpp), so
+   "ident except keyword" cannot be expressed directly -- hence this split.
+   DELIBERATE, DOCUMENTED LIMIT: a label directly at the level of a
+   case/default body is therefore not possible. In a nested block inside the
+   body it is ("{ next: ... }"), because block uses statement again. The
+   case does not occur in the bootstrap target data/qcc_p.c (counted: 0
+   labels inside switch bodies). */
+unlabeledStmt = ifStmt
+          | whileStmt
+          | forStmt
+          | doStmt
+          | switchStmt
+          | breakStmt
+          | continueStmt
+          | gotoStmt
+          | returnStmt
+          | block
+          | emptyStmt
+          | voidCastStmt
+          | vaStmt
+          | callStmt
+          | incDecStmt
+          | assignStmt
+          | fnPtrVarDecl
+          | staticVarDecl
+          | varDecl .
+/* FUNCTION POINTER AS A VARIABLE: "int (*fp)(int);" -- until 2026-09-15
+   this was only possible by way of a typedef. The same form as
+   fnPtrTypedef, only without the "typedef" in front, and it comes BEFORE
+   varDecl: varDecl would fail at the pointer parenthesis and the error
+   would come without a line number.
+   The signature is registered as for the typedef; the variable itself is
+   created by the same routine as every other local (tc_local), so that slot
+   allocation, const handling and call checking apply unchanged. */
+fnPtrVarDecl = type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrVarName ")" fnPtrParams ";" .
+fnPtrVarName = ident .
+
+/* "static" local variables: a constant initializer (globalValue, the same
+   side-effect-free rule as for global variables -- no pass through the
+   normal expr grammar, hence no runtime emission for it either, see
+   tc_staticlocal) OR, since 2026-07-24, any runtime expression
+   (staticRuntimeInit = expr). staticInit is an ORDERED alternation:
+   "static int x = 5;" matches globalValue completely (fast path, unchanged
+   since forever) AND is accepted directly by the grammar as a whole (";"
+   follows); only when this attempt fails (e.g. "static int x = 5+3;" -- 5
+   alone fits, but then "+" follows instead of ";") does the generator
+   backtrack to staticRuntimeInit (the same backtracking principle as
+   "call before varRef" in factor). The runtime expression is re-evaluated
+   on EVERY function call (a deliberate simplification -- for an initializer
+   with side effects, e.g. a function call, this deviates from real ISO C,
+   which evaluates the expression only ONCE), but it is actually written to
+   the static variable only on the FIRST call (run-once guard with a hidden
+   bool flag global, see tc_staticruntimeinit/tc_staticlocal) -- so the
+   value once set is kept across all subsequent calls, i.e. it matches the
+   OBSERVABLE behavior (persistence) as long as the expression itself has no
+   side effects. */
+/* ARRAY AS A STATIC LOCAL (2026-09-16): "static int a[4];" in a function
+   matched no rule at all and therefore failed SILENTLY -- found because the
+   floating-point converter needed exactly such a buffer. The length
+   specification refers to initNumber, which already is the actionless
+   number; a rule of its own would be a third number rule in the language
+   core and thus the next source of silent deviations. */
+/* INITIALIZER LIST ON A STATIC LOCAL (2026-11-30): "static int a[2] =
+   {1, 2};" and "static const char* const src[4] = { "a1", ... };" failed
+   SILENTLY (initList was no alternative of staticInit). initList is
+   actionless and is read as RAW TEXT -- tc_staticlocal hands the whole
+   declaration to tcGlobalOne, the same routine as for a global array, so
+   the values become GINIT/GINITADDR data of the hidden global: correct
+   from the start, no run-once guard needed. initList comes before
+   staticRuntimeInit; the two cannot collide anyway ("{" starts no expr).
+   The dimension may now be left open ("static int a[] = {1,2,3};"), the
+   length then comes from the list (tcGlobalOne). */
+staticVarDecl   = staticKw [ constKw ] [ volatileKw ] type pointerDecl staticLocalName [ staticArrayDim ] [ "=" staticInit ] ";" .
+staticLocalName = ident .
+staticArrayDim  = "[" [ initNumber ] "]" .
+staticInit      = globalValue | initList | staticRuntimeInit .
+staticRuntimeInit = expr .
+
+switchStmt   = switchKw "(" switchCond ")" "{" { caseGroup } [ defaultGroup ] switchClose .
+switchKw     = "switch" .
+switchCond   = expr .
+switchClose  = "}" .
+caseGroup    = caseLabelRun caseBody .
+caseLabelRun = caseLabel { caseLabel } .
+caseLabel    = "case" caseValue ":" .
+caseValue    = ident | caseNeg | caseNumber | caseChar .
+caseChar     = "\047" charLitBody "\047" .
+caseNeg      = "-" caseNumber .
+caseNumber   = ( hexNumber | decNumber ) [ integerSuffix ] .
+caseBody     = { unlabeledStmt } .
+defaultGroup = defaultLabel caseBody .
+defaultLabel = "default" ":" .
+
+/* Several declarators in one statement ("int i, k;"). As in C, an
+   initializer, if any, belongs to the LAST declarator ("int slot,
+   global = -1;") -- exactly this results automatically here, because
+   varInit is assigned to the most recently created local slot. */
+/* Each declarator may have an initializer of its OWN ("int round = 0,
+   square = 0;") -- that is the C rule; the previous version allowed it only
+   for the last one. varDeclarator bundles name and initializer so that the
+   repetition captures both together. */
+/* ADDENDUM 2026-09-09 -- the same pointer bug fix as for
+   structDeclarator above: pointerDecl belongs BEFORE each single
+   declarator, not once before the whole list ("char *a, *b;" was a silent
+   parse error). */
+varDecl   = [ registerKw ] [ constKw ] [ volatileKw ] type varDeclarator { "," varDeclarator } ";" .
+/* "register" (2026-09-16) is only a HINT to the translator in C89 and
+   may be ignored without consequences -- exactly what happens here.
+   Previously the declaration failed silently. */
+registerKw = "register" .
+varDeclarator = ptrArrayDecl | plainVarDeclarator .
+/* Pointer to array (2026-09-17), e.g. "int (*p)[3];": an alternative of
+   its OWN instead of an extension of localDecl -- the parenthesis changes
+   the binding ("(*p)[3]" = pointer to an array of 3 ints, while "*p[3]"
+   without parentheses would be an array of 3 pointers, see
+   pointerDecl/localDecl further down). Only ONE star (no "pointer to
+   pointer to array" in this version). Reuses arraySizeN (size MANDATORY)
+   for the row lengths -- the same rule that paramArrayN already uses. */
+plainVarDeclarator = pointerDecl localDecl [ "=" varInit ] .
+ptrArrayDecl = "(" "*" localName ")" arraySizeN { arraySizeN } .
+/* Multi-dimensional arrays (2026-07-24: any number of dimensions,
+   originally only 2D): ONLY for local/global variables, deliberately NOT
+   for struct fields (structField keeps [ arraySize ] single-level -- a
+   multi-dimensional struct field is thus a clean parse error instead of a
+   silently mis-cut field, see tc_structfield) and NOT for parameters
+   (paramArray stays "[" "]"). Layout: size = dim1*dim2*...*dimN (row by
+   row, "row-major" as in real C), dim2..dimN are needed for indexing (see
+   tc_localdecl/tc_globalend/tc_varref/tc_target, TC_MAXDIMS limits N at
+   translation time) -- NO initializer with nested braces in this version
+   (flat initializers `{1,2,3,4,5,6}` still work). */
+localDecl = localName [ arraySize { arraySizeN } ] .
+/* arrayStringInit (2026-07-24, string literals as array initializers,
+   char msg[6] = "hello";): MUST be tried before expr, otherwise expr (via
+   factor/stringLit) would consume the literal first. Deliberately
+   references stringLit DIRECTLY (unlike globalStringInit) -- its ACTION
+   tc_string (anonymous GARRAY constant + char* address on the stack) is
+   needed for the SCALAR case (char* p = "..";) anyway; tc_arrayinitstring
+   only discards the address with DROP when the target really is an
+   array. */
+varInit   = arrayStringInit | expr | initList .
+arrayStringInit = stringLit .
+initList  = "{" [ initValue { "," initValue } ] "}" .
+/* initString is a DELIBERATELY ACTIONLESS copy of stringLit -- unlike
+   fieldConstKw (2026-09-07), this is right here and not the beginning of a
+   silent bug: an initializer list is NOT evaluated through actions but as
+   RAW TEXT by tc_globalend/tcGlobalOne (tcInitList). A reference to
+   stringLit would trigger tc_string and put an ADDRG on the STACK -- but in
+   a data definition there is no stack; the address belongs into the data
+   as GINITADDR. So the grammar only has to be able to READ the form
+   here. */
+/* initList as initValue: "{{1,2},{3,4}}". This is indirect recursion via
+   the terminal "{" -- not left recursion; the recursive descent copes with
+   it. The list is evaluated as RAW TEXT anyway (tcInitList); the grammar
+   only has to be able to read the form. The row length is taken into
+   account there, and too deep a nesting is reported. */
+initValue = initFloat | initNumber | initNeg | initBool | initString | initList .
+initString = "\042" { character } "\042" .
+initBool  = "true" | "false" .
+initNeg   = "-" ( initFloat | initNumber ) .
+/* Like globalFloat, a DELIBERATELY ACTIONLESS copy: a list is not
+   evaluated through actions but read as raw text by tcInitList. The form
+   only has to be READABLE here so that "double t[3] = {1.0, 2.0};" gets a
+   message instead of silently failing in the parser -- the case is not
+   implemented yet (see tcGlobalOne). */
+initFloat = digit { digit } floatTail .
+/* HEX AND SUFFIXES IN INITIALIZERS (2026-09-16): initNumber read only
+   decimal digits -- "unsigned long t[] = { 0x7FF00000UL };" therefore
+   failed SILENTLY, although the same number is read in every expression.
+   The rule now refers to the same actionless building blocks as number;
+   the list is still evaluated as raw text in tcInitList, which must know
+   both forms as well. */
+initNumber = ( hexNumber | decNumber ) [ integerSuffix ] .
+/* Chained assignment "a = b = 0;". Comes as the FIRST alternative; for a
+   simple assignment it fails at the second target and the ordered choice
+   falls back. This is safe because actions are not executed immediately
+   but logged and discarded on rollback (actionLog, see data/qcc_p.c). */
+assignStmt = chainAssign | target assignop expr ";" .
+chainAssign = target assignop target assignop expr ";" .
+assignop   = "=" | "+=" | "-=" | "*=" | "/=" | "%="
+           | "<<=" | ">>=" | "&=" | "^=" | "|=" .
+callStmt  = call ";" | indirectCall ";" .
+
+/* va_start/va_arg/va_end (2026-09-23, C89 4.8 "Variable arguments"):
+   special forms of their OWN instead of normal function calls -- the second
+   argument of va_start is the NAME of the last named parameter (its SLOT is
+   needed, not its value; a normal call would evaluate and push it instead),
+   and va_arg needs a TYPE NAME as the third token, not an expression. ap is
+   kept internally as a SLOT INDEX (see tc_vastart/tc_vaargend) -- for the
+   user va_list still stays opaque (C89 3.7); they never see this value
+   directly.
+   va_end is deliberately a pure no-op (no cleanup needed in the simplified
+   model of this compiler) -- still kept as a form of its own so that
+   "va_end(ap);" stays syntactically valid AND ap is recognized as used (no
+   side issue of the "unused variable" kind). */
+vaStmt      = vaStartCall ";" | vaEndCall ";" .
+vaStartCall = "va_start" "(" vaApRef "," vaLastName ")" .
+vaEndCall   = "va_end" "(" vaApRef ")" .
+vaApRef     = ident .
+vaLastName  = ident .
+/* vaArgExpr appears in factor AND castOperand -- unlike posFactor there is
+   NO ambiguity with castExpr here ("va_arg" is a fixed keyword, not an
+   identifier that could be read as a type name), so no corner-case
+   restriction is needed as there. */
+vaArgExpr   = "va_arg" "(" vaApRef "," type pointerDecl ")" .
+
+/* "(void)expression;" -- evaluates and discards. In C the usual way to
+   silence a deliberately unused parameter; qcc_p.c uses it for exactly that
+   ("(void)start; (void)end;"). No other statement starts with "(", so its
+   place in the alternation is uncritical. */
+/* Empty statement. In C a label must be followed by a statement; the
+   generated parser data/qcc_p.c therefore writes "L19: ;" everywhere. */
+emptyStmt = ";" .
+
+voidCastStmt = voidCastOpen expr ";" .
+voidCastOpen = "(" "void" ")" .
+returnStmt = "return" [ retVal ] ";" .
+retVal    = expr .
+
+ifStmt    = ifKw "(" ifCond ")" thenPart [ elseKw elsePart ] .
+ifKw      = "if" .
+elseKw    = "else" .
+ifCond    = expr .
+thenPart  = statement .
+elsePart  = statement .
+
+whileStmt = whileKw "(" whileCond ")" whileBody .
+whileKw   = "while" .
+whileCond = expr .
+whileBody = statement .
+
+forStmt   = forKw "(" [ forInit ] forSep1 [ forCond ] forSep2 [ forStep ] forClose forBody .
+forKw     = "for" .
+forSep1   = ";" .
+forSep2   = ";" .
+forClose  = ")" .
+/* COMMA IN THE for HEAD (2026-09-15): "for (i = 0, j = n; ...; i++, j--)".
+   Unlike in a general expression, the comma HERE is unambiguously the
+   operator -- between "(" and ";" or ";" and ")" there is no argument or
+   initializer list that would bring its own comma (see the comment at
+   commaExpr, which is restricted to the parenthesized form for exactly
+   this reason). The action is attached to the ITEMS, not to the list:
+   otherwise tc_assign/tc_forstep would run once for both expressions.
+   The order comes out right by itself -- the step is emitted in place and
+   moved to the right spot by a jump (tc_forsep2). */
+/* ++/-- IN THE for INIT (2026-11-30): "for (sm++; sm < n; sm++)" failed
+   SILENTLY, because forInitItem knew only the assignment while forStepItem
+   already allowed the increment forms. forInitItem now has the same three
+   alternatives and therefore also the same action (tc_forstep: assignment
+   via tc_assign, otherwise the value of ++/-- is dropped). The init is
+   emitted once in place before the condition label, as before. */
+forInit   = forInitItem { forComma forInitItem } .
+forInitItem = target assignop expr | postIncDec | preIncDec .
+forComma  = "," .
+forCond   = expr .
+forStep   = forStepItem { forComma forStepItem } .
+forStepItem = target assignop expr | postIncDec | preIncDec .
+forBody   = statement .
+
+doStmt    = doKw doBody doWhileTok "(" doCond ")" doClose .
+doKw      = "do" .
+doWhileTok = "while" .
+doCond    = expr .
+doClose   = ";" .
+doBody    = statement .
+
+breakStmt    = "break" ";" .
+continueStmt = "continue" ";" .
+
+/* goto + labels. Both actions are deliberately attached to the COMPLETE
+   rule, not to a sub-rule for the bare name: labelStmt starts with an ident
+   and is therefore tried first for EVERY ident statement ("foo();",
+   "x = 1;") and rolled back afterwards. An action at a name sub-rule would
+   fire speculatively in exactly these cases; at the whole rule it fires
+   only when the statement has been recognized completely. The action takes
+   the identifier itself from the recognized text range (tcIdentFromSpan).
+   That is also why labelStmt comes BEFORE callStmt/assignStmt in the
+   alternation -- the ordered choice tries it first, and backtracking
+   catches the failed attempts. */
+gotoStmt  = "goto" ident ";" .
+labelStmt = ident ":" .
+
+expr       = conditionalExpr .
+conditionalExpr = orExpr [ qmark conditionalTrue colon conditionalFalse ] .
+/* Rules of their own for the parentheses of a parenthesized expression,
+   so that the DEFERRED operators around them can be saved (see
+   tc_parenbegin). Without this, the first INNER factor applies a still
+   pending "*" of the ENCLOSING expression -- "x * (a + b)" thus computed
+   (x*a)+b. */
+parenOpen  = "(" .
+parenClose = ")" .
+/* COMMA OPERATOR (2026-08-11), deliberately ONLY inside a parenthesized
+   expression. In C the grammar distinguishes "expression" (with comma) from
+   "assignment-expression" (without); argument lists and initializers use
+   the latter. Rebuilding this separation here would have touched every
+   rule that uses expr -- and misreading a comma in argList or initList as
+   an operator would be a silent bug. The parenthesized form is unambiguous
+   (argList/initList have their own commas in their own rules) and covers
+   the need: "return p == e ? (*value = v, 1) : 0;".
+   commaAssign comes BEFORE commaValue, because otherwise the ordered choice
+   would accept the subexpression "*p" of "*p = 1" as commaValue and the
+   assignment would no longer be reachable. The failed attempt is free of
+   side effects: actions run only on replay, and a discarded parse path is
+   rolled back from the action log. */
+commaExpr   = commaItem { commaTok commaItem } .
+commaTok    = "," .
+commaItem   = commaAssign | commaValue .
+commaAssign = target assignop expr .
+commaValue  = expr .
+qmark      = "?" .
+conditionalTrue = expr .
+colon      = ":" .
+conditionalFalse = conditionalExpr .
+orExpr     = andExpr [ orop orExpr ] .
+orop       = "||" .
+andExpr    = bitOrExpr [ andop andExpr ] .
+andop      = "&&" .
+bitOrExpr  = bitXorExpr [ bitorop bitOrExpr ] .
+bitorop    = "|" .
+bitXorExpr = bitAndExpr [ bitxorop bitXorExpr ] .
+bitxorop   = "^" .
+bitAndExpr = comparison [ bitandop bitAndExpr ] .
+bitandop   = "&" .
+comparison = shiftExpr [ relop shiftExpr ] .
+shiftExpr  = addExpr { shiftop shiftRhs } .
+shiftRhs   = addExpr .
+shiftop    = "<<" | ">>" .
+relop     = "<=" | ">=" | "==" | "!=" | "<" | ">" .
+addExpr   = term { addop term } .
+addop     = "+" | "-" .
+term      = factor { mulop factor } .
+mulop     = "*" | "/" | "%" .
+/* vaArgExpr comes FIRST, BEFORE call -- otherwise "va_arg(ap,int)"
+   already matches syntactically as an ORDINARY function call (funcName "("
+   argList ")"; "int" in it would simply be an identifier for the grammar,
+   since there is no exclusion operator for reserved words here -- the same
+   cause as the typedefRef/castExpr problem at posFactor), and the generator
+   would then NEVER come back to this alternative. Unlike posFactor, simply
+   MOVING IT FORWARD is enough here, because "va_arg" itself is a fixed
+   keyword -- no side effect on other forms as there (see the comment at
+   posFactor below). */
+factor    = sizeofExpr
+          | vaArgExpr
+          | castExpr
+          | preIncDec
+          | postIncDec
+          | parenOpen commaExpr parenClose [ postfixIndex ]
+          | call [ postfixIndex ] [ callMember ]
+          | indirectCall
+          | boolLit
+          | addressRef
+          | derefRef
+          | varRef
+          | charLit
+          | floatLit
+          | number
+          | stringLit [ postfixIndex ]
+          | posFactor
+          | negFactor .
+
+/* Direct indexing without an intermediate variable (2026-07-24):
+   "func()[i]" and "hello"[i]" may now be indexed DIRECTLY, without first
+   writing the return value into a pointer variable. postfixIndex is
+   deliberately ONLY a wrapper rule around the already existing index rule
+   (NO bracket syntax of its own, NO new bracket handling) -- this way
+   indexOpen/tc_callname (saves/resets tcPendingAdd/tcPendingMul) and the
+   existing ACTION AFTER index CALL tc_arg (checks the index type, restores
+   tcPendingAdd/tcPendingMul) fire EXACTLY as for "arr[i]"; only the new
+   ACTION AFTER postfixIndex CALL tc_postfixindex is added. Deliberately NOT
+   part of this version: chained postfix indexing (more than one bracket
+   pair directly in a row, e.g. "f()[0][1]"), indexing as an assignment
+   target (foo()[0] = 5;), indexing on "(" expr ")". */
+postfixIndex = index .
+
+/* String literal (2026-07-24): creates an anonymous global constant char
+   array at translation time (GARRAY/GINIT, see tc_string) and yields its
+   address as a value of type char* -- exactly the same IR opcodes as an
+   initialized global char array, no new opcode and no backend change
+   needed (as with 2D arrays). Model for the grammar: data/oberon07.ebnf
+   ("\042" is the EBNF tool's octal escape for a literal quotation mark, see
+   src/parsec.cpp). character covers the printable ASCII range WITHOUT the
+   quotation mark itself (0x20-0x21, 0x23-0x7E) -- escape sequences such as
+   \n are recognized via the "\" also contained in the range and decoded in
+   tc_string, not in the grammar. Deliberately NOT part of this version:
+   string literals as array initializers (char msg[6] = "hello";) and string
+   concatenation/comparison as operators of their own. */
+/* SEVERAL LITERALS IN A ROW are ONE string (C89 3.1.4). The action stays
+   at stringLit and thus gets the span over ALL parts; tcDecodeStringLit
+   concatenates them. stringPiece deliberately carries no action of its own
+   -- there is nothing to do per part. */
+stringLit = stringPiece { stringSep stringPiece } .
+stringPiece = "\042" { character } "\042" .
+/* stringLit is in the TOKEN list, and TOKEN rules skip NO white space --
+   therefore the space between two literals must be stated explicitly
+   here. It may be empty ("ab""cd" is valid C), and it also includes line
+   breaks: the very case this is about is a long message text over several
+   lines. */
+stringSep = { stringSpace } .
+stringSpace = "\040" | "\011" | "\015" | "\012" .
+
+/* Character literal 'x'. As in real C it has the type int (not char) --
+   this makes comparisons with int variables work without conversion,
+   exactly the pattern in data/qcc_p.c ("c >= '0' && c <= '9'" with int c).
+   The character classes are spelled-out ranges because the EBNF dialect
+   has no exclusion operator: 0x20-0x26, 0x28-0x5B and 0x5D-0x7E leave out
+   exactly the single quote (0x27) and the backslash (0x5C), which may both
+   appear only in escape form. The supported escapes are those used in
+   practice -- \n \t \r \0 and the backslash itself. */
+charLit       = "\047" charLitBody "\047" .
+charLitBody   = charLitEscape | charLitPlain .
+charLitEscape = "\134" charLitEscChar .
+charLitEscChar = octEscape | hexEscape | "n" | "t" | "r" | "a" | "b" | "f" | "v" | "\047" | "\042" | "?" | "\134" .
+octEscape = ("0"~"7") [ ("0"~"7") [ ("0"~"7") ] ] .
+hexEscape = ("x" | "X") ("0"~"9" | "a"~"f" | "A"~"F") [ ("0"~"9" | "a"~"f" | "A"~"F") ] .
+charLitPlain  = " "~"&" | "("~"[" | "]"~"~" .
+/* strEscape comes FIRST so that a backslash together with the following
+   character is consumed as a UNIT -- otherwise the "\\\"" ends the literal
+   prematurely. tcDecodeStringLit has long been able to decode it; only the
+   grammar never got that far before. */
+character = strEscape | " "~"!" | "#"~"~" .
+strEscape = "\134" strEscChar .
+strEscChar = " "~"~" .
+negFactor = ( "-" | "!" | "~" ) factor .
+/* UNARY PLUS (2026-09-23): "i = +5;" was attempted on 2026-09-16 and
+   reverted, because naively adding "+" to factor turns "(x)+1" (x not a
+   type) into a CAST -- castExpr comes BEFORE parenOpen in factor, and a cast
+   to an arbitrary identifier "x" ALWAYS matches syntactically (typedefRef =
+   ident lets every name through), regardless of whether x really is a type.
+   As soon as "+1" is a valid castOperand, castExpr wins with the LONGER
+   syntactic coverage over parenOpen and the generator never backtracks to
+   the parenthesis alternative -- that is not a question of the action ORDER
+   (actions are replayed via actionLogReplay only after parsing anyway) but
+   a REAL syntactic ambiguity: both readings are grammatically valid, only
+   one makes sense semantically, and the grammar has no exclusion operator
+   to express "ident that is NOT a type".
+   SOLUTION WITHOUT TOUCHING THE GENERATOR: posFactor (the new "+") is added
+   ONLY to the general factor alternative, NOT to castOperand -- castOperand
+   instead gets a copy of its OWN of the old factor list (without
+   posFactor). This way "(x)+1" still does NOT match as castOperand (neither
+   the positive factor nor the old negFactor cases cover a leading "+"), so
+   castExpr fails at the operand and the generator falls back to parenOpen
+   as before -- "x + 1" stays correct. This costs one corner case that has
+   ALWAYS existed for the minus as well and has always been accepted there
+   (comment above): a REAL cast to a type KEYWORD with a unary plus directly
+   following as the operand, e.g. "(int)+5", no longer parses as a cast
+   (castOperand would no longer let "+5" through) -- a rare construct that
+   can always be rewritten with double parentheses ("(int)(+5)"). In value,
+   "+x" is a no-op anyway; only the type is widened to int as with "-x"
+   (char/short -> int), see tc_pos. */
+posFactor = "+" factor .
+addressRef = "&" ident [ index ] [ member { member } ] .
+
+sizeofExpr = "sizeof" ( "(" sizeofArg ")" | sizeofVarName ) .
+/* "sizeof x" WITHOUT parentheses (2026-09-16) is valid in C89 and failed
+   silently. Only the variable form -- "sizeof int" without parentheses
+   does not exist in C; a type name always needs them. */
+sizeofArg  = sizeofType | sizeofVarName | sizeofStringLit .
+/* REAL BUG FOUND + FIXED (2026-09-01, measured): sizeofType used to go
+   through the full type rule `type`, which ends in `typedefRef = ident`.
+   The TYPE BRANCH thus matched EVERY IDENTIFIER and always won the ordered
+   choice -- sizeofVarName/tc_sizeofvar was never reached. Consequence:
+   sizeof(v) reported "unknown type name 'v'" (twice, because tc_sizeof calls
+   tc_type itself once more) and returned the default 4; for
+   `char line[80]` thus 4 instead of 80. Therefore only sizeofBaseType is
+   here now -- the type forms that start with a keyword. The bare
+   identifier goes to sizeofVarName, which resolves variable AND typedef
+   names; sizeof(ActionLogEntry) thus stays possible (the bootstrap needs
+   exactly that). */
+sizeofType = sizeofBaseType pointerDecl .
+/* ADDENDUM 2026-09-09 -- "short" added (see type/unsignedInt further
+   down): the same extension, so that sizeof(short)/sizeof(unsigned short)
+   do not bypass this separate copy of the type list.
+   ADDENDUM 2026-09-23 -- longLongType added, BEFORE "long" (the same
+   ordering necessity as in the main "type" rule: the ordered choice would
+   otherwise take "long" alone and leave the second "long" unprocessed).
+   WITHOUT this branch sizeof(long long) failed completely, while
+   "(long long)x" as a cast already went through the full "type" rule --
+   two independent copies of the same type list, the same class of error as
+   when double was added ("the type text is read in several places"). */
+sizeofBaseType = "unsigned" unsignedInt | "int" | longLongType | "long" | "char" | "short" | "bool" | "double" | "float" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" .
+sizeofVarName = { "*" } ident .
+/* sizeof on a string literal is a constant char array size including the
+   terminating null byte. A rule of its own carrying an action instead of
+   stringLit: its action would needlessly emit a global array in the sizeof
+   context. */
+sizeofStringLit = stringPiece { stringSep stringPiece } .
+
+castExpr   = "(" castType ")" castOperand .
+/* A cast uses the same type grammar as a declaration. This makes typedef
+   names and any number of pointer stars possible, e.g. (ActionFn*)p. */
+castType   = { castQualKw } type pointerDecl .
+/* castQualKw: an ACTIONLESS "const" or "volatile" in a cast, e.g.
+   "(volatile unsigned char *)addr". Hardware accesses (drivers) need the
+   volatile cast; as with volatileKw the semantics are deliberately empty
+   (no difference in code generation). */
+castQualKw = "const" | "volatile" .
+/* castOperand is DELIBERATELY a separate copy of the old factor list, NOT
+   a reference to factor itself -- see the detailed reasoning in the
+   posFactor comment above (negFactor). If factor is later extended by
+   another form that must not stand as a cast operand after a real type
+   name in parentheses, it does NOT automatically belong here as well, but
+   only after a deliberate check as for posFactor. */
+castOperand = sizeofExpr
+          | vaArgExpr
+          | castExpr
+          | preIncDec
+          | postIncDec
+          | parenOpen commaExpr parenClose
+          | call [ postfixIndex ] [ callMember ]
+          | indirectCall
+          | boolLit
+          | addressRef
+          | derefRef
+          | varRef
+          | charLit
+          | floatLit
+          | number
+          | stringLit [ postfixIndex ]
+          | negFactor .
+
+/* "(*p)++" -- increment THROUGH a pointer. An alternative of its own,
+   because the operand here is not a bare identifier. The actions recognize
+   the form by the leading "(" of their span. */
+/* "a[i]++" -- increment of an array element. The index expression may be
+   evaluated only ONCE (side effects!); when the action fires, its value is
+   already on the stack and is reused there via DUP/SWAP instead of being
+   recomputed. */
+/* "x.field++" and "p->field++". member covers both notations. */
+preIncDec  = incdecOp derefIncTarget | incdecOp memberIncTarget | incdecOp indexIncTarget | incdecOp ident .
+postIncDec = derefIncTarget incdecOp | memberIncTarget incdecOp | indexIncTarget incdecOp | ident incdecOp .
+/* Includes both x.field and x.field[i].  The latter is needed for normal
+   C89 idioms such as vm->state[i]++ (and is not the same as x[i].field). */
+memberIncTarget = ident member [ index ] .
+indexIncTarget = ident index .
+derefIncTarget = "(" "*" ident ")" .
+incdecOp   = "++" | "--" .
+incDecStmt = preIncDec ";" | postIncDec ";" .
+derefRef  = "*" factor .
+call      = funcName "(" argList ")" .
+/* Member access on the value of a direct call, e.g. get()->field or
+   make().field. The call is completed first by tc_call; this way its return
+   type is already on the type stack when tc_callmember checks the field
+   access and computes the address. */
+callMember = member [ index ] .
+/* Call through a function pointer expression, e.g.
+   "actionLog[i].fn(a, b)". varRef already covers "ident [index...]
+   [.member]" and puts the pointer on the stack as a value; indCallOpen then
+   takes it over as the callee (see tc_indcallbegin). A bare name does NOT
+   end up here -- the preceding call rule catches it. */
+indirectCall = varRef indCallOpen argList ")" .
+indCallOpen  = "(" .
+argList   = [ arg { "," arg } ] .
+arg       = expr .
+
+target    = directTarget | indirectTarget .
+/* A repeated index reference to the same rule covers "arr[i][j][k]..."
+   (any number of CONSECUTIVE, not nested bracket pairs) -- no grammar or
+   action addition needed, ACTION AFTER index simply fires once per bracket
+   pair (the tcIndexDepth bookkeeping is already stack-based, see
+   tc_callname/tc_arg). The actual merge into a flat index happens in
+   tc_target/tc_varref (by counting the top-level "[" occurrences in the raw
+   text, TC_MAXDIMS limits N).
+   Direct p.field[i] indexing of array fields (2026-07-24): member gets an
+   optional index attachment of its own (NOT a second nested one -- array
+   fields in a struct are deliberately single-level like arraySize, see
+   structField). The ACTION AFTER index CALL tc_arg fires for this index
+   EXACTLY as for "arr[i]" (saves/restores tcPendingAdd/tcPendingMul, checks
+   the index type) -- tc_varref/tc_target detect by a raw text scan (first
+   character after the field name == '[') whether an index follows, and then
+   append a second IPADD+LOADIND (reading) or IPADD (writing) to the already
+   present field address IPADD -- at this point the stack already holds
+   [index value, field address] (field address pushed last, since
+   tc_varref/tc_target fire only at the END of the whole rule), exactly the
+   same order as for the existing IPADD call for the field address itself
+   -- no new opcode, no backend change. */
+/* arr[i].field (2026-07-25, self-hosting L2): an ARRAY of structs,
+   addressed by a runtime index, THEN a field access -- needs the index
+   chain AND the member attachment ONE AFTER THE OTHER (not just as
+   alternatives as before). Chained indexing AFTER the field
+   (arr[i].field[j]) stays deliberately excluded (as with p.field[i], see
+   member above) -- tc_varref/tc_target diagnose it explicitly. New IR
+   opcode IPADDN (see tools/qccvm.py): scales a pointer by a RUNTIME byte
+   size (here: tcStructByteSizeK of the element struct), while the existing
+   IPADD knows only fixed type tag sizes (i/c/p) -- but the element size of
+   a struct array is arbitrary. */
+/* member gets "{ index }" added (2026-09-07): NOT to support chained
+   indexing, but to be able to REPORT it. Previously the grammar did not
+   accept "s.t[i][j]" at all, and a parse abort has no message -- for a 2D
+   field in a struct ("char t[4][8]") the most natural access form was thus
+   a silent FAIL. Now the grammar reads it and tc_varref/tc_target reject it
+   by name. */
+directTarget = ident [ index { index } ] [ member [ index { index } ] { member [ index { index } ] } ] .
+/* Read the chain on the TARGET side as well (2026-09-16): "p->n->v = 7".
+   Without it the parser aborted silently, while the reading side has long
+   been able to handle the chain -- a half state would be more confusing
+   than none at all. */
+indirectTarget = "*" factor .
+varRef    = ident [ index { index } ] [ member [ index { index } ] { member [ index { index } ] } ] .
+/* CHAINED MEMBER ACCESSES (2026-09-16): "p->n->v" and "a.b->c" failed
+   SILENTLY until then -- the rule allowed only ONE member, and the parser
+   aborted with "FAIL" without a word. That hits precisely the idiom for
+   which linked lists are built.
+   The repetition here lets the form be READ; it is not emitted (yet) --
+   tc_varref reports it instead, with the hint to use an intermediate
+   variable. That is deliberately the small step: tc_varref is the most
+   branched routine of the frontend and itself warns at this spot against
+   silently letting combinations through without code generation. */
+index     = indexOpen expr "]" .
+indexOpen = "[" .
+/* "->" is only shorthand in C: "p->f" == "(*p).f". The actions tell the
+   two forms apart themselves from the raw text (tcNameEnd now also stops at
+   "-"); the grammar only has to allow them. */
+member    = "." fieldName | "->" fieldName .
+defName   = ident .
+paramName = ident .
+localName = ident .
+globalName = ident .
+funcName  = ident .
+/* On the 68k target "long" is identical to "int" (both 32 bits) and is
+   mapped that way in tc_type -- a type of its own would be meaningless
+   without 64-bit arithmetic. Comes BEFORE typedefRef so that it does not
+   count as a typedef name.
+   ADDENDUM 2026-09-09 -- "short" is a REAL 16-bit base type (system headers
+   need it: they define 16-bit integer types as "unsigned short" and have
+   many plain "short" struct fields). Unlike long/int it is NOT mapped onto
+   an existing type -- the 68k code generator really lays out short as 2
+   bytes (see tcTypeTag/qcc_backend_c.cpp). */
+/* longLongType comes BEFORE "long", otherwise the ordered choice takes the
+   first "long" and the second one becomes the variable name -- the
+   declaration then aborts silently. So the form is only READ in order to be
+   able to report it; it is not implemented: 64-bit arithmetic on the 68k
+   needs helper routines for multiplication and division and is a project
+   of its own, not a corner case. */
+/* "va_list" (2026-09-23, see the head comment at funcEllipsis):
+   internally ONE PLAIN INT -- no base type/storage tag of its own needed,
+   because its value is NEVER touched outside va_start/va_arg/va_end (opaque
+   to the user, as C89 3.7 requires). Comes BEFORE typedefRef so that it
+   does not count as a typedef name (the same pattern as longLongType before
+   "long"). */
+type      = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType | longDoubleType | "long" | "short" | "char" | "bool" | "double" | "float" | "va_list" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" | typedefRef .
+/* "signed" (2026-09-16): failed SILENTLY. It shares unsignedInt with
+   "unsigned" -- the rule describes the following words
+   (char/short/int/long), not the sign; only the action tells them apart. A
+   copy of its own would have cost a rule, and parsec has a fixed MAX_RULES
+   which this grammar is close to.
+   "long double" (2026-09-16): C89 allows long double to have the same
+   precision as double -- exactly how it is treated here. The rule must come
+   BEFORE the bare "long", otherwise that swallows the type. */
+longDoubleType = "long" "double" .
+longLongType = "long" "long" .
+unionTypeRef = ident .
+structTypeRef = ident .
+enumTypeRef = ident .
+typedefRef = ident .
+/* QUALIFIED POINTER DECLARATORS (2026-11-30): "char * const p",
+   "static const char* const g[4]", "char * const * pp" failed SILENTLY.
+   ptrQualKw is ACTIONLESS (like castQualKw): the qualifier binds to the
+   pointer itself, not to the pointee, so it must NOT set tcPendingConst
+   (that would mark the POINTEE const, see tc_const). It is only read and
+   ignored for code generation -- for a correct program the semantics are
+   unchanged. The raw-text readers (tcGlobalOne, tc_externglobaldecl,
+   tc_globalend) skip it via tcSkipPtrQual. Deliberately NOT in the
+   function pointer forms ("(*name)") -- those use pointerStar directly. */
+pointerDecl = { pointerStar { ptrQualKw } } .
+pointerStar = "*" .
+ptrQualKw   = "const" | "volatile" .
+/* "unsigned char" is mapped onto QCC's char: the 68k code generator loads
+   a char zero-extended anyway ("moveq #0,d0 / move.b"), so QCC's char
+   already behaves as unsigned. "unsigned long" analogous to unsigned int.
+   "unsigned short" (2026-09-09) likewise: short is already loaded
+   zero-extended (the same decision as for char), so there is no second
+   short base type to choose here at all. */
+unsignedInt = "int" | "char" | "long" | "short" .
+boolLit   = "true" | "false" .
+
+ident     = letter { letter | digit } .
+/* Hex numbers ("0x20"). The hex form comes FIRST, otherwise the decimal
+   alternative would swallow the leading "0" alone and leave the "x"
+   dangling. number is a LEXER TOKEN, so the rule also determines how far
+   the lexer reads. */
+/* Integer suffixes are part of the C token, not a separate identifier.  Keep
+   them in the number rule so forms such as 42UL and 0x10L are accepted. */
+number    = ( hexNumber | decNumber ) [ integerSuffix ] .
+integerSuffix = "u" "l" | "U" "L" | "l" "u" | "L" "U" | "u" | "U" | "l" | "L" .
+hexNumber = "0" hexMark hexDigit { hexDigit } .
+hexMark   = "x" | "X" .
+hexDigit  = digit | "a"~"f" | "A"~"F" .
+decNumber = digit { digit } .
+/* FLOATING-POINT LITERAL (2026-09-16): is READ in order to be able to
+   report it, and comes BEFORE number -- otherwise the number ends at the
+   dot and the rest matches no rule, i.e. a silent abort.
+   It is not implemented yet: the conversion decimal -> IEEE-754 has to
+   happen somewhere in the chain (a conventional compiler stores ready-made
+   hex word pairs, "dc.l 0x3ff80000,0x0" for 1.5), but qcpp, qcc, the
+   backend and qr68 are all written in the QCC subset without floating
+   point. It therefore needs integer arithmetic and is a building block of
+   its own -- see docs/FLOAT_PLAN_de.md. */
+floatLit  = digit { digit } floatTail .
+/* EXPONENT NOTATION (2026-09-16). "1e2" failed SILENTLY until then, and at
+   a spot that cannot be seen from the grammar: the LEXER forms tokens (see
+   [LEXER] in qcc.lextab), and "e2" became an ident token that the parser
+   can no longer look into. "1e-2" has therefore always worked -- the minus
+   separates the tokens. Only "TOKEN floatLit" (before number) makes the
+   lexer form the whole literal as ONE token.
+   floatTail/floatDotTail/floatExp carry no action and are shared by
+   globalFloat and initFloat instead of being copied -- parsec has a fixed
+   MAX_RULES (256) and the grammar is close below it. */
+floatTail = floatDotTail | floatExp .
+floatDotTail = "." { digit } [ floatExp ] .
+floatExp  = ( "e" | "E" ) [ floatExpSign ] digit { digit } .
+floatExpSign = "+" | "-" .
+letter    = "a"~"z" | "A"~"Z" | "_" .
+digit     = "0"~"9" .

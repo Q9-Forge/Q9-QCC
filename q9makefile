@@ -1,0 +1,169 @@
+#-------------------------------------------------------------------------------------------------
+# File:        q9makefile
+#
+# Description: qmake build of the whole QCC tool chain: one section per host configuration
+#              (macOS, Linux, Windows, Raspberry Pi, RISC-V) with its sub-directories; the macOS
+#              section builds and stages the host tools and cross-compiles the 68k tools with
+#              QCC. Invoke from the repository root.
+# Owner:       afoe / cla
+# Version:     0.40
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-09-29| 0.10| Initial version                                                          | afoe
+# 26-10-03| 0.20| Linux sections (LGL, LQQ)                                                | afoe
+# 26-11-26| 0.30| x86 tool chain in the Linux and Windows sections                         | afoe
+# 26-11-30| 0.40| Migration: English, neutral wording, headers; targets of the excluded    | cla
+#         |     | vendor scripts removed                                                   |
+#---------+-----+--------------------------------------------------------------------------+------
+[global]
+TOOLCHAIN_FILE = Q9-Make/toolchains/qmake.conf
+
+help:
+	echo "\nqmake: Q9-QCC - Q9 C compiler toolchain"
+	echo "  macCla  build the toolchain on macOS with clang"
+	echo "  macX64  cross-build Intel macOS tools with clang"
+	echo "  macXCC  build Q9/68K tools on macOS with XCC"
+	echo "  macQCC  build Q9/68K tools on macOS with QCC"
+	echo "  q9QCC   build Q9/68K tools on Q9 with QCC"
+	echo "  q9CC    reserved for the native CC configuration"
+	echo "  all     build all tools for available configurations"
+	echo "  test    run available component test suites"
+	echo "  clean   clean all builds\n"
+
+[ACA]
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-BACKEND-ARM64 Q9-OPTIMIZER Q9-QCC
+all:
+macCla:
+clean:
+
+qmake: Q9-Make/src/qmake.c Q9-Make/src/platform_posix.c Q9-Make/src/platform.h
+	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) -std=c89 -O2 -Wall -Wextra -IQ9-Make/src -o "$(Q9SDK)/macOS/ARM64/CMDS/qmake" Q9-Make/src/qmake.c Q9-Make/src/platform_posix.c
+
+qcc: Q9-QCC/src/qcc.c
+	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(Q9SDK)/macOS/ARM64/CMDS/qcc" Q9-QCC/src/qcc.c
+
+qcpp: Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(Q9SDK)/macOS/ARM64/CMDS/qcpp" Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+
+qcir: Q9-FRONTEND-C/q9-qcir/data/qcc_p.c
+	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(Q9SDK)/macOS/ARM64/CMDS/qcir" Q9-FRONTEND-C/q9-qcir/data/qcc_p.c
+
+qir68k: Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_c.cpp Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_peephole.c
+	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) -x c -std=c11 -O2 -Wall -Wextra -o "$(Q9SDK)/macOS/ARM64/CMDS/qir68k" Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_c.cpp
+
+qo68k: Q9-BACKEND-68K/q9-qo68k/src/main.c Q9-BACKEND-68K/q9-qo68k/src/qo68.c
+	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(Q9SDK)/macOS/ARM64/CMDS/qo68k" Q9-BACKEND-68K/q9-qo68k/src/main.c
+
+qost: Q9-OPTIMIZER/q9-qost/src/qost.c
+	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Werror -o "$(Q9SDK)/macOS/ARM64/CMDS/qost" Q9-OPTIMIZER/q9-qost/src/qost.c
+
+qr68k: Q9-BACKEND-68K/q9-qr68k/src/qr68.c
+	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(Q9SDK)/macOS/ARM64/CMDS/qr68k" Q9-BACKEND-68K/q9-qr68k/src/qr68.c
+
+ql68k: Q9-BACKEND-68K/q9-ql68k/src/ql68.c
+	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(Q9SDK)/macOS/ARM64/CMDS/ql68k" Q9-BACKEND-68K/q9-ql68k/src/ql68.c
+
+sdk-support: Q9-QCC/config/qcc-macos-sdk.conf Q9-QCC/tools/stage_macos_sdk.sh
+	Q9SDK="$(Q9SDK)" ./Q9-QCC/tools/stage_macos_sdk.sh
+
+qcc-qcpp: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
+	Q9SDK="$(Q9SDK)" "$(Q9SDK)/macOS/ARM64/CMDS/qcc" --largedata --stack 512K -o "$(Q9SDK)/Q9/68k/CMDS_QCC/qcpp" Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
+
+qcc-qost: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
+	Q9SDK="$(Q9SDK)" "$(Q9SDK)/macOS/ARM64/CMDS/qcc" -o "$(Q9SDK)/Q9/68k/CMDS_QCC/qost" Q9-OPTIMIZER/q9-qost/src/qost.c
+
+qcc-qcir: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
+	Q9SDK="$(Q9SDK)" "$(Q9SDK)/macOS/ARM64/CMDS/qcc" --largedata --stack 512K -o "$(Q9SDK)/Q9/68k/CMDS_QCC/qcir" Q9-FRONTEND-C/q9-qcir/data/qcc_p.c
+
+qcc-qir68k: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
+	Q9SDK="$(Q9SDK)" "$(Q9SDK)/macOS/ARM64/CMDS/qcc" --largedata --stack 512K -o "$(Q9SDK)/Q9/68k/CMDS_QCC/qir68k" Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_c.cpp
+
+qcc-qo68k: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
+	Q9SDK="$(Q9SDK)" "$(Q9SDK)/macOS/ARM64/CMDS/qcc" --largedata --stack 512K -o "$(Q9SDK)/Q9/68k/CMDS_QCC/qo68k" Q9-BACKEND-68K/q9-qo68k/src/main.c
+
+qcc-ql68k: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
+	Q9SDK="$(Q9SDK)" "$(Q9SDK)/macOS/ARM64/CMDS/qcc" --largedata --stack 512K -o "$(Q9SDK)/Q9/68k/CMDS_QCC/ql68k" Q9-BACKEND-68K/q9-ql68k/src/ql68.c
+
+qcc-qr68k: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
+	Q9SDK="$(Q9SDK)" "$(Q9SDK)/macOS/ARM64/CMDS/qcc" --largedata --stack 512K -o "$(Q9SDK)/Q9/68k/CMDS_QCC/qr68k" Q9-BACKEND-68K/q9-qr68k/src/qr68.c
+
+all-qcc: qcc-qcpp qcc-qcir qcc-qir68k qcc-qo68k qcc-qost qcc-ql68k qcc-qr68k
+
+[ACI]
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+all: macX64
+macX64:
+clean:
+
+
+[LGL]
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-BACKEND-x86 Q9-OPTIMIZER Q9-QCC
+all: linux
+linux:
+clean:
+
+[LQQ]
+SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+all: linuxQCC
+linuxQCC:
+clean:
+
+[RGR]
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-ARM64 Q9-OPTIMIZER Q9-QCC
+all: raspberry64
+raspberry64:
+clean:
+
+[R32]
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+all: raspberry32
+raspberry32:
+clean:
+
+[LVR]
+SUBDIRS = Q9-BACKEND-riscv
+all: riscv32
+riscv32:
+clean:
+
+
+[AXQ]
+SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+all:
+macXCC:
+clean:
+
+[AQQ]
+SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+all:
+macQCC:
+clean:
+
+[QQQ]
+SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+all:
+q9QCC:
+clean:
+
+[WCW]
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-BACKEND-x86 Q9-OPTIMIZER Q9-QCC
+all: windows
+windows:
+clean:
+
+[WQQ]
+SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+all: windowsQCC
+windowsQCC:
+clean:
+
+[WXQ]
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+all: windowsXCC
+windowsXCC:
+clean:

@@ -1,0 +1,2328 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        codegen.tc
+ *
+ * Description: QCC port of src/codegen.cpp (AST construction and code generation of the EBNF
+ *              translator), compiled by QCC itself for the self-hosted parser generator.
+ * Owner:       afoe / cla
+ * Version:     0.20
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-07-25| 0.10| Initial version: complete port of codegen.cpp                            | afoe
+ * 26-11-29| 0.20| Header layout as in all files, comments and generated texts in English   | cla
+ *         |     | Generated C parsers carry the Q9-Forge repository line                   |
+ *---------+-----+--------------------------------------------------------------------------+------
+ *
+ * Grammar restriction: the QCC grammar ("program = { globalDecl | structDecl | typedefDecl |
+ * enumDecl | externDecl } { funcdef } .") does not allow declarations and functions to be
+ * mixed. All global declarations must precede all function definitions, otherwise parsing
+ * fails with a bare "FAIL". This file therefore strictly keeps "all declarations first, then
+ * all functions", unlike the C++ original, which groups globals and helpers by topic.
+ *
+ * Constants of the original -- QCC has no preprocessor, so they are written as literal
+ * numbers everywhere (array sizes need a number literal; sizeof() works only on a plain
+ * variable, not on general expressions such as "sizeof(nodes[id].text)"):
+ *   AST_MAX_NODES  = 8192   AST_MAX_RULES = 512   AST_TEXT_LEN = 40 (buffer 41)
+ *   AST_STACK_MAX  = 256    GEN_NAME_LEN  = 64
+ */
+
+/* ===========================================================================
+   PART 1: declarations (extern/enum/struct/global) -- must completely precede
+   PART 2 (functions), see the comment above.
+=========================================================================== */
+
+extern void* malloc(int size);
+extern void* realloc(void* p, int size);
+extern void free(void* p);
+extern int strcmp(char* a, char* b);
+extern int strncmp(char* a, char* b, int n);
+extern int strlen(char* s);
+extern char* strchr(char* s, int c);
+extern char* strrchr(char* s, int c);
+extern char* strstr(char* hay, char* needle);
+extern void* memcpy(void* dst, void* src, int n);
+extern int isalpha(int c);
+extern int isalnum(int c);
+extern int isprint(int c);
+extern int printf(char* fmt, ...);
+/* The C backend (genNodeC/genParserC) needs real file output. FILE* is kept
+   as "void*" -- QCC has no FILE struct type, but the call only needs an
+   opaque pointer that the C library interprets itself. The target C library
+   has no snprintf, so sprintf is used without a length limit (harmless here:
+   every call writes short, fixed formats into large enough buffers). */
+extern void* fopen(char* path, char* mode);
+extern int fclose(void* fp);
+extern int fprintf(void* fp, char* fmt, ...);
+extern int fputc(int c, void* fp);
+extern int sprintf(char* buf, char* fmt, ...);
+extern char* strcat(char* dst, char* src);	/* 68k backend: building psectName in genParser68kTo */
+
+enum AstKind { AST_SEQ, AST_ALT, AST_OPT, AST_REP, AST_TS, AST_RNG, AST_NTS };
+
+struct AstNode {
+	int kind;
+	char text[41];		/* AST_TEXT_LEN + 1 */
+	char lo;
+	char hi;
+	int firstChild;
+	int nextSib;
+};
+
+struct AstRule {
+	char name[41];		/* AST_TEXT_LEN + 1 */
+	int root;
+};
+
+struct ActionRoutine {
+	char name[64];		/* GEN_NAME_LEN */
+	char* text;			/* malloc'd, exakt strlen(text)+1 gross */
+};
+
+/* AST_MAX_NODES restored to the original capacity 8192 (2026-07-25). It was
+   temporarily reduced to 64 because of a real 68000 PC-relative addressing
+   limit (see emitLeaGlobal() in qcc_backend_c.cpp); the "-largedata" compiler
+   switch now solves that with an indirection table of absolute, linker-resolved
+   addresses. This file must therefore be compiled with
+   "qcc_backend -native -largedata" whenever it is to produce 68k code. */
+struct AstNode nodes[8192];		/* AST_MAX_NODES */
+int nodeCnt;
+struct AstRule rules[512];		/* AST_MAX_RULES (2026-09-16: 256 -> 512, s. codegen.cpp) */
+int ruleCnt;
+int astStack[256];			/* AST_STACK_MAX */
+int astDepth;
+int astOverflow;
+
+int labelCnt;
+
+/* LEXER configuration (scannerless, modelled on src/codegen.cpp) -- original
+   constants as literals: LEX_MAX_ROOTS=32 LEX_WS_MAX=32 LEX_LC_MAX=8
+   LEX_MARKERS_MAX=4.
+
+   Deviations from the C++ original caused by QCC (all purely mechanical, no
+   change of behavior):
+   1. QCC has no character literals ("'x'") -- numeric ASCII codes are used
+      everywhere: 34='"' 92='\' 116='t' 114='r' 110='n' 35='#' 32=' ' 9=tab
+      61='=' 10=LF 13=CR.
+   2. QCC rejects PARTIAL indexing of a multi-dimensional array (needed to use
+      e.g. "lexRoots[i]" as char*) -- hence FLAT 1D arrays here
+      (lexRootsFlat[32*41] instead of lexRoots[32][41]) with a manual offset
+      "&flat[i*41]" through addressRef instead of a second dimension.
+   3. lexUnquoteAt had a "const char** nextOut" output parameter in the
+      original -- simplified to a global lexUnquoteNext (avoid multiple return
+      values through pointer-to-pointer).
+   4. QCC string literals do not support an escaped quote ("\"..." breaks
+      parsing -- the "character" rule of the grammar excludes the quote, even
+      directly after a backslash). Diagnostic texts are therefore phrased
+      without quotes instead of extending the grammar. */
+char lexWs[33];                  /* LEX_WS_MAX + 1 */
+int lexWsLen;
+int lexActive;
+char lexLineCommentFlat[36];     /* LEX_MARKERS_MAX * (LEX_LC_MAX + 1) */
+int lexLineCommentLen[4];
+int lexLineCommentCnt;
+char lexBlockOnFlat[36];
+int lexBlockOnLen[4];
+char lexBlockOffFlat[36];
+int lexBlockOffLen[4];
+int lexBlockNested[4];
+int lexBlockCnt;
+char lexRootsFlat[1312];         /* LEX_MAX_ROOTS * (AST_TEXT_LEN + 1) */
+int lexRootCnt;
+int ruleIsLexical[512];          /* AST_MAX_RULES */
+char* lexUnquoteNext;
+
+/* CODEGEN configuration ([CODEGEN] block of the work file). */
+int cgenNative;
+char cgenPsect[64];               /* GEN_NAME_LEN */
+char cgenStart[64];               /* GEN_NAME_LEN */
+
+/* ACTIONS configuration ([USER-CODE] block, see PARSEC_ARCHITECTURE.md section 5).
+   ACTION_ROUTINE_INITIAL_CAP = 8 (original constant, as a literal in
+   pushRoutineC/pushRoutine68k). ruleActionCall[AST_MAX_RULES][GEN_NAME_LEN]
+   is a 2D array in the original -- flat again here (see PART 1 above, same
+   reason as for lexLineComment/lexBlockOn/lexRoots). */
+char ruleActionCallFlat[32768];   /* AST_MAX_RULES * GEN_NAME_LEN = 512 * 64 */
+struct ActionRoutine* routinesC;
+int routinesCCnt;
+int routinesCCap;
+struct ActionRoutine* routines68k;
+int routines68kCnt;
+int routines68kCap;
+/* lineBuf/collectBuf: growing buffers, static beyond the call (the capacity
+   is kept and reused by the next call). */
+char* lineBuf;
+int lineBufCap;
+char* collectBuf;
+int collectBufCap;
+
+/* AST validation: ruleNullable[AST_MAX_RULES] is a LOCAL array with a zero
+   initializer ("= { 0 }") in validateAstForCodegen in the original -- here a
+   GLOBAL array cleared by a loop (same pattern as ruleIsLexical and
+   computeLexicalSet), avoiding initializers of local int arrays. */
+int ruleNullableArr[512];         /* AST_MAX_RULES */
+
+/* ===========================================================================
+   PART 2: functions
+=========================================================================== */
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    astReset
+ * Description: Discard all AST nodes, rules and stack entries before a new grammar is parsed.
+ * Parameter:   none
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void astReset() {
+	nodeCnt = 0;
+	ruleCnt = 0;
+	astDepth = 0;
+	astOverflow = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    astMark
+ * Description: Return the current AST stack depth; used as the start mark of a group.
+ * Parameter:   none
+ * Return:      int                                   stack depth
+ *-------------------------------------------------------------------------------------------------*/
+int astMark() {
+	return astDepth;
+}
+
+/* strncpy_s(dst, dstSize, src, maxlen) in the original copies up to maxlen
+   characters and ALWAYS terminates (unlike plain strncpy). Rebuilt as a byte
+   copy loop -- QCC has no strncpy_s and sizeof() works only on plain
+   variables, not on a structure field such as "nodes[id].text". */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcCopyBounded
+ * Description: Copy at most maxlen characters and always terminate the destination; replacement
+ *              for strncpy_s of the original.
+ * Parameter:   char* dst                             destination
+ *              char* src                             source
+ *              int maxlen                            maximum number of characters
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tcCopyBounded(char* dst, char* src, int maxlen) {
+	int i;
+	i = 0;
+	while (i < maxlen && src[i] != 0) { dst[i] = src[i]; i = i + 1; }
+	dst[i] = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    newNode
+ * Description: Allocate a new AST node. When AST_MAX_NODES is exhausted the last node is reused
+ *              as a sink and code generation is later refused.
+ * Parameter:   int kind                              node kind (AstKind)
+ * Return:      int                                   node index
+ *-------------------------------------------------------------------------------------------------*/
+int newNode(int kind) {
+	int id;
+	char* txt;
+	if (nodeCnt >= 8192) {			/* AST_MAX_NODES (original: 8192) */
+		if (astOverflow == 0) { printf("CODEGEN: AST_MAX_NODES (8192) exhausted -- raise the limit in codegen.tc.\n"); }
+		astOverflow = 1;
+		return 8191;				/* the last node becomes a sink; code generation is refused */
+	}
+	id = nodeCnt;
+	nodes[id].kind = kind;
+	txt = nodes[id].text;		/* arr[i].field[j] is not supported directly */
+	txt[0] = 0;
+	nodes[id].lo = 0;
+	nodes[id].hi = 0;
+	nodes[id].firstChild = -1;
+	nodes[id].nextSib = -1;
+	nodeCnt = nodeCnt + 1;
+	return id;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    pushNode
+ * Description: Push a node index onto the AST construction stack; an overflow marks the AST as
+ *              unusable.
+ * Parameter:   int id                                node index
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void pushNode(int id) {
+	if (astDepth < 256) {			/* AST_STACK_MAX */
+		astStack[astDepth] = id;
+		astDepth = astDepth + 1;
+	} else {
+		if (astOverflow == 0) { printf("CODEGEN: AST_STACK_MAX (256) exhausted -- raise the limit in codegen.tc.\n"); }
+		astOverflow = 1;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    astPushTS
+ * Description: Push a terminal-symbol node with its raw literal text.
+ * Parameter:   char* text                            literal text without quotes
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void astPushTS(char* text) {
+	int id;
+	char* dst;
+	id = newNode(AST_TS);
+	dst = nodes[id].text;
+	tcCopyBounded(dst, text, 40);	/* AST_TEXT_LEN */
+	pushNode(id);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    astPushRNG
+ * Description: Push a character-range node "lo"~"hi".
+ * Parameter:   char lo                               first character
+ *              char hi                               last character
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void astPushRNG(char lo, char hi) {
+	int id;
+	id = newNode(AST_RNG);
+	nodes[id].lo = lo;
+	nodes[id].hi = hi;
+	pushNode(id);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    astPushNTS
+ * Description: Push a non-terminal reference node.
+ * Parameter:   char* name                            rule name
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void astPushNTS(char* name) {
+	int id;
+	char* dst;
+	id = newNode(AST_NTS);
+	dst = nodes[id].text;
+	tcCopyBounded(dst, name, 40);	/* AST_TEXT_LEN */
+	pushNode(id);
+}
+
+/* Group Stack[mark..] into one node of kind 'kind'. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    groupAs
+ * Description: Group Stack[mark..] into one node of the given kind. A range with a single node
+ *              stays unchanged to avoid unary groups; an empty range becomes an empty sequence
+ *              (epsilon), as needed for rules such as "empty = .".
+ * Parameter:   int kind                              AST_SEQ or AST_ALT
+ *              int mark                              start mark from astMark()
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void groupAs(int kind, int mark) {
+	int id;
+	int i;
+	int prev;
+
+	if (mark < 0) { return; }
+	if (mark > astDepth) { return; }
+	if (astDepth - mark == 1) { return; }
+	if (astDepth - mark == 0) { kind = AST_SEQ; }
+	id = newNode(kind);
+	prev = -1;
+	i = mark;
+	while (i < astDepth) {
+		if (prev < 0) {
+			nodes[id].firstChild = astStack[i];
+		} else {
+			nodes[prev].nextSib = astStack[i];
+		}
+		prev = astStack[i];
+		i = i + 1;
+	}
+	astDepth = mark;
+	pushNode(id);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    astGroupSeq
+ * Description: Group Stack[mark..] into a sequence node.
+ * Parameter:   int mark                              start mark from astMark()
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void astGroupSeq(int mark) {
+	groupAs(AST_SEQ, mark);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    astGroupAlt
+ * Description: Group Stack[mark..] into an alternative node.
+ * Parameter:   int mark                              start mark from astMark()
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void astGroupAlt(int mark) {
+	groupAs(AST_ALT, mark);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    wrapAs
+ * Description: Wrap the top stack node into a new node of the given kind.
+ * Parameter:   int kind                              AST_OPT or AST_REP
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void wrapAs(int kind) {
+	int id;
+	if (astDepth < 1) { return; }
+	id = newNode(kind);
+	nodes[id].firstChild = astStack[astDepth - 1];
+	astStack[astDepth - 1] = id;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    astWrapOpt
+ * Description: Wrap the top stack node into an option [ ... ].
+ * Parameter:   none
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void astWrapOpt() {
+	wrapAs(AST_OPT);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    astWrapRep
+ * Description: Wrap the top stack node into a repetition { ... }.
+ * Parameter:   none
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void astWrapRep() {
+	wrapAs(AST_REP);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    astFinishRule
+ * Description: Close the current rule: the remaining stack becomes its root (an empty stack an
+ *              empty sequence) and the stack is reset for the next rule.
+ * Parameter:   char* name                            rule name
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void astFinishRule(char* name) {
+	char* dst;
+	if (ruleCnt >= 512) {			/* AST_MAX_RULES */
+		if (astOverflow == 0) { printf("CODEGEN: AST_MAX_RULES (512) exhausted at rule '%s' -- raise the limit in codegen.tc.\n", name); }
+		astOverflow = 1;
+		return;
+	}
+	dst = rules[ruleCnt].name;
+	tcCopyBounded(dst, name, 40);	/* AST_TEXT_LEN */
+	if (astDepth >= 1) {
+		astDepth = astDepth - 1;
+		rules[ruleCnt].root = astStack[astDepth];
+	} else {
+		rules[ruleCnt].root = newNode(AST_SEQ);	/* empty rule (epsilon) */
+	}
+	ruleCnt = ruleCnt + 1;
+	astDepth = 0;
+}
+
+/* ---------------------------------------------------------------------------
+   Helpers shared by both backends
+--------------------------------------------------------------------------- */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    sanitizeName
+ * Description: Make a rule name usable as C and assembler identifier: '$' becomes '_'.
+ *              validateAstForCodegen() checks for collisions before emission.
+ * Parameter:   char* in                              rule name
+ *              char* out                             receives the identifier (GEN_NAME_LEN bytes)
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void sanitizeName(char* in, char* out) {
+	int i;
+	i = 0;
+	while (in[i] != 0 && i < 63) {			/* GEN_NAME_LEN - 1 */
+		if (in[i] == 36) { out[i] = 95; } else { out[i] = in[i]; }	/* '$' -> '_' */
+		i = i + 1;
+	}
+	out[i] = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    newLabel
+ * Description: Return a new unique label number for generated code.
+ * Parameter:   none
+ * Return:      int                                   label number
+ *-------------------------------------------------------------------------------------------------*/
+int newLabel() {
+	int l;
+	l = labelCnt;
+	labelCnt = labelCnt + 1;
+	return l;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    ruleIndexByName
+ * Description: Find a rule of the AST by name.
+ * Parameter:   char* name                            rule name
+ * Return:      int                                   rule index, -1 if unknown
+ *-------------------------------------------------------------------------------------------------*/
+int ruleIndexByName(char* name) {
+	int r;
+	for (r = 0; r < ruleCnt; r += 1) {
+		if (strcmp(rules[r].name, name) == 0) { return r; }
+	}
+	return -1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    lexAnyBlockNested
+ * Description: Check whether any configured block comment is NESTED.
+ * Parameter:   none
+ * Return:      int                                   1 if at least one block comment nests
+ *-------------------------------------------------------------------------------------------------*/
+int lexAnyBlockNested() {
+	int j;
+	for (j = 0; j < lexBlockCnt; j += 1) {
+		if (lexBlockNested[j] != 0) { return 1; }
+	}
+	return 0;
+}
+
+/* Extract a "..." string starting at the first quote in start (decoding the
+   escapes \t \r \n \\ and \"). Returns the length or -1; the position after
+   the closing quote is then in lexUnquoteNext (see PART 1). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    lexUnquoteAt
+ * Description: Extract the "..." string starting at or after start and decode the escapes \t \r
+ *              \n \\ \".
+ * Parameter:   char* start                           text to scan
+ *              char* out                             receives the decoded string
+ *              int outMax                            size of out
+ * Return:      int                                   string length, -1 if there is no complete string
+ *-------------------------------------------------------------------------------------------------*/
+int lexUnquoteAt(char* start, char* out, int outMax) {
+	char* q1;
+	char* q2;
+	int n;
+	q1 = strchr(start, 34);
+	if (q1 == 0) { return -1; }
+	q2 = q1 + 1;
+	while (*q2 != 0 && !(*q2 == 34 && q2[-1] != 92)) { q2 = q2 + 1; }
+	if (*q2 != 34) { return -1; }
+	lexUnquoteNext = q2 + 1;
+	q1 = q1 + 1;
+	n = 0;
+	while (q1 < q2 && n < outMax - 1) {
+		if (*q1 == 92 && q1 + 1 < q2) {
+			q1 = q1 + 1;
+			if (*q1 == 116) { out[n] = 9; }
+			else if (*q1 == 114) { out[n] = 13; }
+			else if (*q1 == 110) { out[n] = 10; }
+			else { out[n] = *q1; }
+			n = n + 1;
+		} else {
+			out[n] = *q1;
+			n = n + 1;
+		}
+		q1 = q1 + 1;
+	}
+	out[n] = 0;
+	return n;
+}
+
+/* Extract the content between the first and last quote of a configuration
+   line and decode the same escapes. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    lexUnquote
+ * Description: Extract the content between the first and last '"' of a configuration line and
+ *              decode the usual escapes.
+ * Parameter:   char* line                            configuration line
+ *              char* out                             receives the decoded string
+ *              int outMax                            size of out
+ * Return:      int                                   string length, -1 if there is no string
+ *-------------------------------------------------------------------------------------------------*/
+int lexUnquote(char* line, char* out, int outMax) {
+	char* q1;
+	char* q2;
+	int n;
+	q1 = strchr(line, 34);
+	q2 = strrchr(line, 34);
+	if (q1 == 0 || q2 == 0 || q2 <= q1) { return -1; }
+	q1 = q1 + 1;
+	n = 0;
+	while (q1 < q2 && n < outMax - 1) {
+		if (*q1 == 92 && q1 + 1 < q2) {
+			q1 = q1 + 1;
+			if (*q1 == 116) { out[n] = 9; }
+			else if (*q1 == 114) { out[n] = 13; }
+			else if (*q1 == 110) { out[n] = 10; }
+			else { out[n] = *q1; }
+			n = n + 1;
+		} else {
+			out[n] = *q1;
+			n = n + 1;
+		}
+		q1 = q1 + 1;
+	}
+	out[n] = 0;
+	return n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    lexParseConfig
+ * Description: Parse the [LEXER] block: WHITESPACE, TOKEN rules, COMMENT LINE and COMMENT BLOCK
+ *              markers (optionally NESTED). Unknown lines are reported and ignored.
+ * Parameter:   char* buf                             raw block content, NULL or empty for defaults
+ * Return:      int                                   1 if the configuration is usable, 0 on errors
+ *-------------------------------------------------------------------------------------------------*/
+int lexParseConfig(char* buf) {
+	char line[256];
+	int li;
+	int ok;
+	ok = 1;
+
+	lexActive = 0;
+	lexWsLen = 0;
+	lexWs[0] = 0;
+	lexLineCommentCnt = 0;
+	lexBlockCnt = 0;
+	lexRootCnt = 0;
+
+	if (buf == 0 || buf[0] == 0) {
+		return 1;			/* no lexer configured -- character-based code generation */
+	}
+	while (*buf != 0) {
+		li = 0;
+		while (*buf != 0 && *buf != 10 && li < 255) {
+			line[li] = *buf;
+			li = li + 1;
+			buf = buf + 1;
+		}
+		line[li] = 0;
+		if (*buf == 10) { buf = buf + 1; }
+
+		if (line[0] == 35 || line[0] == 0) {
+			continue;
+		} else if (strncmp(line, "WHITESPACE", 10) == 0) {
+			lexWsLen = lexUnquote(line, lexWs, 33);
+			if (lexWsLen < 0) {
+				printf("LEXER: WHITESPACE line without quoted string -- ignored.\n");
+				lexWsLen = 0;
+			}
+			lexActive = 1;
+		} else if (strncmp(line, "COMMENT LINE", 12) == 0) {
+			/* several COMMENT LINE lines are allowed (e.g. "#" AND "//" at the same time) */
+			if (lexLineCommentCnt >= 4) {
+				printf("LEXER: too many COMMENT LINE markers (max 4) -- ignored: %s\n", line);
+			} else {
+				int n;
+				n = lexUnquote(line, &lexLineCommentFlat[lexLineCommentCnt * 9], 9);
+				if (n < 0) {
+					printf("LEXER: COMMENT LINE line without quoted string -- ignored.\n");
+				} else {
+					lexLineCommentLen[lexLineCommentCnt] = n;
+					lexLineCommentCnt = lexLineCommentCnt + 1;
+					lexActive = 1;
+				}
+			}
+		} else if (strncmp(line, "COMMENT BLOCK", 13) == 0) {
+			/* two strings: start and end, e.g. COMMENT BLOCK = "(*" "*)"
+			   optional: COMMENT BLOCK NESTED = ... -> comments nest
+			   several COMMENT BLOCK lines are allowed */
+			if (lexBlockCnt >= 4) {
+				printf("LEXER: too many COMMENT BLOCK markers (max 4) -- ignored: %s\n", line);
+			} else {
+				char* nst;
+				char* q0;
+				char* rest;
+				int onLen;
+				int offLen;
+				int nested;
+				nst = strstr(line, "NESTED");
+				q0 = strchr(line, 34);
+				onLen = lexUnquoteAt(line, &lexBlockOnFlat[lexBlockCnt * 9], 9);
+				rest = lexUnquoteNext;
+				offLen = -1;
+				if (onLen > 0) {
+					offLen = lexUnquoteAt(rest, &lexBlockOffFlat[lexBlockCnt * 9], 9);
+				}
+				if (onLen <= 0 || offLen <= 0) {
+					printf("LEXER: COMMENT BLOCK needs TWO quoted strings (start end) -- ignored.\n");
+				} else {
+					nested = 0;
+					if (nst != 0 && q0 != 0 && nst < q0) { nested = 1; }
+					lexBlockOnLen[lexBlockCnt] = onLen;
+					lexBlockOffLen[lexBlockCnt] = offLen;
+					lexBlockNested[lexBlockCnt] = nested;
+					lexBlockCnt = lexBlockCnt + 1;
+					lexActive = 1;
+				}
+			}
+		} else if (strncmp(line, "TOKEN", 5) == 0) {
+			/* accepts "TOKEN <rule>" and "TOKEN <TYPE> = <rule>" -- the LAST word of
+			   the line (the rule name) counts */
+			char* pWord;
+			char* endw;
+			int n;
+			pWord = line + strlen(line);
+			while (pWord > line && (pWord[-1] == 32 || pWord[-1] == 9)) { pWord = pWord - 1; }
+			endw = pWord;
+			while (pWord > line && pWord[-1] != 32 && pWord[-1] != 9 && pWord[-1] != 61) { pWord = pWord - 1; }
+			if (endw > pWord && lexRootCnt < 32) {
+				n = endw - pWord;
+				if (n > 40) { n = 40; }			/* AST_TEXT_LEN */
+				memcpy(&lexRootsFlat[lexRootCnt * 41], pWord, n);
+				lexRootsFlat[lexRootCnt * 41 + n] = 0;
+				lexRootCnt = lexRootCnt + 1;
+				lexActive = 1;
+			}
+		} else {
+			printf("LEXER: unknown configuration line ignored: %s\n", line);
+		}
+	}
+
+	/* default white space when TOKEN/COMMENT are configured but WHITESPACE is missing */
+	if (lexActive != 0 && lexWsLen == 0) {
+		lexWs[0] = 32; lexWs[1] = 9; lexWs[2] = 13; lexWs[3] = 10; lexWs[4] = 0;
+		lexWsLen = 4;
+	}
+	return ok;
+}
+
+/* Lexical rules = transitive closure of the TOKEN roots through NTS
+   references in the AST. Unlike the C++ original this takes a node ID instead
+   of an "AstNode*" pointer -- an unindexed pointer to a struct array element
+   followed by a field access (n->kind) is not supported by this QCC version. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    markLexicalNode
+ * Description: Mark all rules reachable from a node through NTS references as lexical; lexical
+ *              rules are the transitive closure of the TOKEN roots.
+ * Parameter:   int id                                node index
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void markLexicalNode(int id) {
+	int idx;
+	int child;
+	char* txt;
+	if (nodes[id].kind == AST_NTS) {
+		txt = nodes[id].text;
+		idx = ruleIndexByName(txt);
+		if (idx >= 0 && ruleIsLexical[idx] == 0) {
+			ruleIsLexical[idx] = 1;
+			markLexicalNode(rules[idx].root);
+		}
+	}
+	child = nodes[id].firstChild;
+	while (child >= 0) {
+		markLexicalNode(child);
+		child = nodes[child].nextSib;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    computeLexicalSet
+ * Description: Compute the set of lexical rules from the TOKEN roots and check that every TOKEN
+ *              rule exists.
+ * Parameter:   none
+ * Return:      int                                   1 on success, 0 if a TOKEN rule is unknown
+ *-------------------------------------------------------------------------------------------------*/
+int computeLexicalSet() {
+	int r;
+	int idx;
+	int ok;
+	ok = 1;
+	r = 0;
+	while (r < ruleCnt) { ruleIsLexical[r] = 0; r = r + 1; }
+	if (lexActive == 0) { return 1; }
+	r = 0;
+	while (r < lexRootCnt) {
+		idx = ruleIndexByName(&lexRootsFlat[r * 41]);
+		if (idx < 0) {
+			printf("LEXER: TOKEN rule '%s' does not exist in the grammar.\n", &lexRootsFlat[r * 41]);
+			ok = 0;
+		} else if (ruleIsLexical[idx] == 0) {
+			ruleIsLexical[idx] = 1;
+			markLexicalNode(rules[idx].root);
+		}
+		r = r + 1;
+	}
+	return ok;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    cgenWantNative
+ * Description: Report whether the [CODEGEN] block requested the native psect output (M68K
+ *              NATIVE).
+ * Parameter:   none
+ * Return:      int                                   1 if requested
+ *-------------------------------------------------------------------------------------------------*/
+int cgenWantNative() {
+	return cgenNative;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    cgenStartRule
+ * Description: Return the start rule configured with START in the [CODEGEN] block.
+ * Parameter:   none
+ * Return:      char*                                 rule name, empty for the first rule
+ *-------------------------------------------------------------------------------------------------*/
+char* cgenStartRule() {
+	return cgenStart;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    cgenParseConfig
+ * Description: Parse the [CODEGEN] block: M68K NATIVE, M68K PSECT = name and START rule. Unknown
+ *              lines are reported and ignored.
+ * Parameter:   char* buf                             raw block content, NULL or empty for defaults
+ * Return:      int                                   1 if the configuration is usable
+ *-------------------------------------------------------------------------------------------------*/
+int cgenParseConfig(char* buf) {
+	char line[256];
+	int li;
+
+	cgenNative = 0;
+	cgenPsect[0] = 0;
+	cgenStart[0] = 0;
+
+	if (buf == 0 || buf[0] == 0) {
+		return 1;
+	}
+	while (*buf != 0) {
+		li = 0;
+		while (*buf != 0 && *buf != 10 && li < 255) {
+			line[li] = *buf;
+			li = li + 1;
+			buf = buf + 1;
+		}
+		line[li] = 0;
+		if (*buf == 10) { buf = buf + 1; }
+
+		if (line[0] == 35 || line[0] == 0) {
+			continue;
+		} else if (strncmp(line, "M68K PSECT", 10) == 0) {
+			/* last word of the line = psect name */
+			char* pEnd;
+			char* pStart;
+			int n;
+			pEnd = line + strlen(line);
+			while (pEnd > line && (pEnd[-1] == 32 || pEnd[-1] == 9)) { pEnd = pEnd - 1; }
+			pStart = pEnd;
+			while (pStart > line && pStart[-1] != 32 && pStart[-1] != 9 && pStart[-1] != 61) { pStart = pStart - 1; }
+			if (pEnd > pStart) {
+				n = pEnd - pStart;
+				if (n > 63) { n = 63; }			/* GEN_NAME_LEN - 1 */
+				memcpy(cgenPsect, pStart, n);
+				cgenPsect[n] = 0;
+			}
+		} else if (strncmp(line, "M68K NATIVE", 11) == 0) {
+			cgenNative = 1;
+		} else if (strncmp(line, "START", 5) == 0) {
+			/* last word of the line = name of the start rule */
+			char* pEnd;
+			char* pStart;
+			int n;
+			pEnd = line + strlen(line);
+			while (pEnd > line && (pEnd[-1] == 32 || pEnd[-1] == 9)) { pEnd = pEnd - 1; }
+			pStart = pEnd;
+			while (pStart > line && pStart[-1] != 32 && pStart[-1] != 9 && pStart[-1] != 61) { pStart = pStart - 1; }
+			if (pEnd > pStart) {
+				n = pEnd - pStart;
+				if (n > 63) { n = 63; }			/* GEN_NAME_LEN - 1 */
+				memcpy(cgenStart, pStart, n);
+				cgenStart[n] = 0;
+			}
+		} else {
+			printf("CODEGEN: unknown configuration line ignored: %s\n", line);
+		}
+	}
+	return 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    freeRoutines
+ * Description: Free the texts of an action routine table.
+ * Parameter:   struct ActionRoutine* arr             routine table
+ *              int cnt                               number of entries
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void freeRoutines(struct ActionRoutine* arr, int cnt) {
+	int i;
+	for (i = 0; i < cnt; i = i + 1) { free(arr[i].text); }
+}
+
+/* pushRoutineC/pushRoutine68k: append (name, text[0..textLen)) as a new
+   routine to routinesC/routines68k, doubling the capacity when needed. Two
+   nearly identical functions instead of one generic one (the C++ original
+   takes an "ActionRoutine** arr, int* cnt, int* cap" triple) -- QCC has no
+   generics or function pointers here, and routinesC/routines68k are
+   file-scope globals, so mutating the respective global triple directly is
+   simpler and safer than a "struct ActionRoutine**" output parameter. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    pushRoutineC
+ * Description: Append a C action routine (name and text) to routinesC, doubling the capacity when
+ *              needed.
+ * Parameter:   char* name                            routine name
+ *              char* text                            routine text
+ *              int textLen                           text length
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void pushRoutineC(char* name, char* text, int textLen) {
+	int newCap;
+	char* dst;
+	if (routinesCCnt >= routinesCCap) {
+		if (routinesCCap > 0) { newCap = routinesCCap * 2; } else { newCap = 8; }	/* ACTION_ROUTINE_INITIAL_CAP */
+		routinesC = realloc(routinesC, newCap * sizeof(struct ActionRoutine));
+		routinesCCap = newCap;
+	}
+	dst = routinesC[routinesCCnt].name;
+	tcCopyBounded(dst, name, 63);
+	routinesC[routinesCCnt].text = malloc(textLen + 1);
+	dst = routinesC[routinesCCnt].text;
+	memcpy(dst, text, textLen);
+	dst[textLen] = 0;
+	routinesCCnt = routinesCCnt + 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    pushRoutine68k
+ * Description: Append a 68k action routine (name and text) to routines68k, doubling the capacity
+ *              when needed.
+ * Parameter:   char* name                            routine name
+ *              char* text                            routine text
+ *              int textLen                           text length
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void pushRoutine68k(char* name, char* text, int textLen) {
+	int newCap;
+	char* dst;
+	if (routines68kCnt >= routines68kCap) {
+		if (routines68kCap > 0) { newCap = routines68kCap * 2; } else { newCap = 8; }
+		routines68k = realloc(routines68k, newCap * sizeof(struct ActionRoutine));
+		routines68kCap = newCap;
+	}
+	dst = routines68k[routines68kCnt].name;
+	tcCopyBounded(dst, name, 63);
+	routines68k[routines68kCnt].text = malloc(textLen + 1);
+	dst = routines68k[routines68kCnt].text;
+	memcpy(dst, text, textLen);
+	dst[textLen] = 0;
+	routines68kCnt = routines68kCnt + 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    routineTextC
+ * Description: Look up the C text of an action routine.
+ * Parameter:   char* name                            routine name
+ * Return:      char*                                 routine text or NULL
+ *-------------------------------------------------------------------------------------------------*/
+char* routineTextC(char* name) {
+	int i;
+	for (i = 0; i < routinesCCnt; i = i + 1) {
+		if (strcmp(routinesC[i].name, name) == 0) { return routinesC[i].text; }
+	}
+	return 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    routineText68k
+ * Description: Look up the 68k text of an action routine.
+ * Parameter:   char* name                            routine name
+ * Return:      char*                                 routine text or NULL
+ *-------------------------------------------------------------------------------------------------*/
+char* routineText68k(char* name) {
+	int i;
+	for (i = 0; i < routines68kCnt; i = i + 1) {
+		if (strcmp(routines68k[i].name, name) == 0) { return routines68k[i].text; }
+	}
+	return 0;
+}
+
+/* Copy the last blank-separated word of a line to out, at most outMax-1
+   characters. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    lastWord
+ * Description: Copy the last blank-separated word of a line.
+ * Parameter:   char* line                            input line
+ *              char* out                             receives the word
+ *              int outMax                            size of out
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void lastWord(char* line, char* out, int outMax) {
+	char* pEnd;
+	char* pStart;
+	int n;
+	pEnd = line + strlen(line);
+	while (pEnd > line && (pEnd[-1] == 32 || pEnd[-1] == 9)) { pEnd = pEnd - 1; }
+	pStart = pEnd;
+	while (pStart > line && pStart[-1] != 32 && pStart[-1] != 9) { pStart = pStart - 1; }
+	n = pEnd - pStart;
+	if (n > outMax - 1) { n = outMax - 1; }
+	memcpy(out, pStart, n);
+	out[n] = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    growLineBuf
+ * Description: Grow the static line buffer until it holds the needed size.
+ * Parameter:   int needed                            required size
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void growLineBuf(int needed) {
+	int newCap;
+	if (needed <= lineBufCap) { return; }
+	if (lineBufCap > 0) { newCap = lineBufCap; } else { newCap = 256; }
+	while (newCap < needed) { newCap = newCap * 2; }
+	lineBuf = realloc(lineBuf, newCap);
+	lineBufCap = newCap;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    growCollectBuf
+ * Description: Grow the static routine collection buffer until it holds the needed size.
+ * Parameter:   int needed                            required size
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void growCollectBuf(int needed) {
+	int newCap;
+	if (needed <= collectBufCap) { return; }
+	if (collectBufCap > 0) { newCap = collectBufCap; } else { newCap = 256; }
+	while (newCap < needed) { newCap = newCap * 2; }
+	collectBuf = realloc(collectBuf, newCap);
+	collectBufCap = newCap;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    actionsParseConfig
+ * Description: Parse the action part of the [USER-CODE] block: ACTION AFTER <rule> CALL <name>
+ *              and the ROUTINE C / ROUTINE M68K bodies up to END. Reports actions without any
+ *              routine.
+ * Parameter:   char* buf                             raw block content
+ * Return:      int                                   1 if the configuration is usable
+ *-------------------------------------------------------------------------------------------------*/
+int actionsParseConfig(char* buf) {
+	int r;
+	int collecting;			/* 0=nothing, 1=ROUTINE C, 2=ROUTINE M68K */
+	char collectName[64];		/* GEN_NAME_LEN */
+	int collectLen;
+	char* nl;
+	int lineLen;
+
+	collecting = 0;
+	collectLen = 0;
+	r = 0;
+	while (r < 512) { ruleActionCallFlat[r * 64] = 0; r = r + 1; }	/* AST_MAX_RULES */
+	freeRoutines(routinesC, routinesCCnt);
+	routinesCCnt = 0;
+	freeRoutines(routines68k, routines68kCnt);
+	routines68kCnt = 0;
+
+	if (buf == 0 || buf[0] == 0) {
+		return 1;
+	}
+	while (*buf != 0) {
+		nl = strchr(buf, 10);
+		if (nl != 0) { lineLen = nl - buf; } else { lineLen = strlen(buf); }
+		growLineBuf(lineLen + 1);
+		memcpy(lineBuf, buf, lineLen);
+		lineBuf[lineLen] = 0;
+		buf = buf + lineLen;
+		if (*buf == 10) { buf = buf + 1; }
+
+		if (collecting != 0) {
+			if (strcmp(lineBuf, "END") == 0) {
+				if (collecting == 1) { pushRoutineC(collectName, collectBuf, collectLen); }
+				else if (collecting == 2) { pushRoutine68k(collectName, collectBuf, collectLen); }
+				collecting = 0;
+				continue;
+			}
+			{
+				int ln;
+				ln = strlen(lineBuf);
+				growCollectBuf(collectLen + ln + 2);
+				memcpy(&collectBuf[collectLen], lineBuf, ln);
+				collectLen = collectLen + ln;
+				collectBuf[collectLen] = 10;
+				collectLen = collectLen + 1;
+			}
+			continue;
+		}
+
+		if (lineBuf[0] == 35 || lineBuf[0] == 0) {
+			continue;
+		} else if (strncmp(lineBuf, "ACTION AFTER", 12) == 0) {
+			char ruleName[41];		/* AST_TEXT_LEN + 1 */
+			char callName[64];		/* GEN_NAME_LEN */
+			char* callPos;
+			char* p;
+			int n;
+			int idx;
+			callPos = strstr(lineBuf, "CALL");
+			if (callPos == 0) {
+				printf("ACTIONS: 'ACTION AFTER ... CALL <name>' expected, ignored: %s\n", lineBuf);
+				continue;
+			}
+			p = lineBuf + 12;
+			while (*p == 32 || *p == 9) { p = p + 1; }
+			n = 0;
+			while (p + n < callPos && p[n] != 32 && p[n] != 9 && n < 40) { n = n + 1; }
+			memcpy(ruleName, p, n);
+			ruleName[n] = 0;
+			lastWord(lineBuf, callName, 64);
+			idx = ruleIndexByName(ruleName);
+			if (idx < 0) {
+				printf("ACTIONS: unknown rule '%s' -- ACTION ignored.\n", ruleName);
+				continue;
+			}
+			tcCopyBounded(&ruleActionCallFlat[idx * 64], callName, 63);
+		} else if (strncmp(lineBuf, "ROUTINE C", 9) == 0) {
+			lastWord(lineBuf, collectName, 64);
+			collecting = 1;
+			collectLen = 0;
+		} else if (strncmp(lineBuf, "ROUTINE M68K", 12) == 0) {
+			lastWord(lineBuf, collectName, 64);
+			collecting = 2;
+			collectLen = 0;
+		} else {
+			printf("ACTIONS: unknown configuration line ignored: %s\n", lineBuf);
+		}
+	}
+	/* every ACTION needs at least ONE of the two ROUTINEs, otherwise it has no
+	   effect -- that is allowed (e.g. while only one backend is developed),
+	   but a clear warning is better than silently dropping it. */
+	r = 0;
+	while (r < 512) {			/* AST_MAX_RULES */
+		if (ruleActionCallFlat[r * 64] != 0) {
+			if (routineTextC(&ruleActionCallFlat[r * 64]) == 0 && routineText68k(&ruleActionCallFlat[r * 64]) == 0) {
+				printf("ACTIONS: action '%s' has neither ROUTINE C nor ROUTINE M68K -- it is never called.\n", &ruleActionCallFlat[r * 64]);
+			}
+		}
+		r = r + 1;
+	}
+	return 1;
+}
+
+/* word-like literal: starts like an identifier and consists only of
+   identifier characters -> gets a word-boundary check in syntactic context. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    isWordLiteral
+ * Description: Check whether a literal is word-like (starts like an identifier and contains only
+ *              identifier characters); such literals get a word-boundary check in syntactic
+ *              context.
+ * Parameter:   char* s                               literal text
+ * Return:      int                                   1 for a word-like literal
+ *-------------------------------------------------------------------------------------------------*/
+int isWordLiteral(char* s) {
+	int i;
+	if (!(isalpha(s[0]) != 0 || s[0] == 95 || s[0] == 36)) { return 0; }		/* '_'=95 '$'=36 */
+	i = 0;
+	while (s[i] != 0) {
+		if (!(isalnum(s[i]) != 0 || s[i] == 95 || s[i] == 36)) { return 0; }
+		i = i + 1;
+	}
+	return 1;
+}
+
+/* Recursive descent may generate a repetition as a simple greedy loop only
+   when its body consumes at least one character -- otherwise a successful
+   iteration without progress would loop forever. "nullable" = can the node
+   succeed without consuming input? NTS are conservatively treated as
+   non-nullable (a nullable NTS inside a repetition is detected by the rule
+   fixed-point analysis in validateAstForCodegen). Like markLexicalNode this
+   takes a node ID instead of an "AstNode*" pointer. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    nodeNullable
+ * Description: Decide whether a node can succeed without consuming input. A repetition may only
+ *              be generated as a simple greedy loop when its body consumes at least one
+ *              character; otherwise both backends would loop forever. NTS references use the rule
+ *              results of the fixed-point analysis.
+ * Parameter:   int id                                node index
+ *              int* ruleNullable                     nullable flag per rule
+ * Return:      int                                   1 if the node is nullable
+ *-------------------------------------------------------------------------------------------------*/
+int nodeNullable(int id, int* ruleNullable) {
+	int child;
+	int r;
+	char* txt;
+	switch (nodes[id].kind) {
+	case AST_SEQ:
+		child = nodes[id].firstChild;
+		while (child >= 0) {
+			if (nodeNullable(child, ruleNullable) == 0) { return 0; }
+			child = nodes[child].nextSib;
+		}
+		return 1;
+	case AST_ALT:
+		child = nodes[id].firstChild;
+		while (child >= 0) {
+			if (nodeNullable(child, ruleNullable) != 0) { return 1; }
+			child = nodes[child].nextSib;
+		}
+		return 0;
+	case AST_OPT:
+		return 1;
+	case AST_REP:
+		return 1;
+	case AST_TS:
+		txt = nodes[id].text;
+		if (txt[0] == 0) { return 1; } else { return 0; }
+	case AST_RNG:
+		return 0;
+	case AST_NTS:
+		txt = nodes[id].text;
+		r = 0;
+		while (r < ruleCnt) {
+			if (strcmp(rules[r].name, txt) == 0) { return ruleNullable[r]; }
+			r = r + 1;
+		}
+		return 0;			/* undefined rules are already reported by parsec.cpp */
+	}
+	return 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    validateRepeatProgress
+ * Description: Reject repetitions whose body is nullable, recursively for a subtree.
+ * Parameter:   int id                                node index
+ *              int* ruleNullable                     nullable flag per rule
+ * Return:      int                                   1 if all repetitions make progress
+ *-------------------------------------------------------------------------------------------------*/
+int validateRepeatProgress(int id, int* ruleNullable) {
+	int child;
+	if (nodes[id].kind == AST_REP && nodeNullable(nodes[id].firstChild, ruleNullable) != 0) {
+		printf("CODEGEN: repetition has an empty body -- endless loop prevented.\n");
+		return 0;
+	}
+	child = nodes[id].firstChild;
+	while (child >= 0) {
+		if (validateRepeatProgress(child, ruleNullable) == 0) { return 0; }
+		child = nodes[child].nextSib;
+	}
+	return 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    validateAstForCodegen
+ * Description: Validate the AST before code generation: an AST must exist, the nullable fixed
+ *              point is computed, repetitions must make progress and sanitized rule names must
+ *              not collide.
+ * Parameter:   none
+ * Return:      int                                   1 if code generation may proceed
+ *-------------------------------------------------------------------------------------------------*/
+int validateAstForCodegen() {
+	int changed;
+	int r;
+	int s;
+	char a[64];			/* GEN_NAME_LEN */
+	char b[64];
+
+	if (ruleCnt == 0 || astOverflow != 0) {
+		printf("CODEGEN: no AST available (empty or overflow).\n");
+		return 0;
+	}
+
+	r = 0;
+	while (r < ruleCnt) { ruleNullableArr[r] = 0; r = r + 1; }
+
+	/* Nullability of mutually recursive rules needs a small fixed point. */
+	do {
+		changed = 0;
+		r = 0;
+		while (r < ruleCnt) {
+			if (ruleNullableArr[r] == 0 && nodeNullable(rules[r].root, ruleNullableArr) != 0) {
+				ruleNullableArr[r] = 1;
+				changed = 1;
+			}
+			r = r + 1;
+		}
+	} while (changed != 0);
+
+	r = 0;
+	while (r < ruleCnt) {
+		if (validateRepeatProgress(rules[r].root, ruleNullableArr) == 0) {
+			printf("         affected: rule '%s'.\n", rules[r].name);
+			return 0;
+		}
+		r = r + 1;
+	}
+
+	/* '$' is normalized to '_' for both backends. A collision would otherwise
+	   produce duplicate C functions or 68k labels and is therefore a clear
+	   error. */
+	r = 0;
+	while (r < ruleCnt) {
+		sanitizeName(rules[r].name, a);
+		s = r + 1;
+		while (s < ruleCnt) {
+			sanitizeName(rules[s].name, b);
+			if (strcmp(a, b) == 0) {
+				printf("CODEGEN: rules '%s' and '%s' collide as '%s'.\n", rules[r].name, rules[s].name, a);
+				return 0;
+			}
+			s = s + 1;
+		}
+		r = r + 1;
+	}
+	return 1;
+}
+
+/* Generated structure (C backend): "static const char* p;" and one
+   function p_<name>() -> 1/0 per rule; on failure p is unchanged (restored at
+   rule, choice, option and repetition boundaries through the local save
+   stack sv[]). Writes a quoted C string literal to fp (escapes \\ and \" and
+   non-printable bytes as \xHH). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitCString
+ * Description: Write a C string literal with the necessary escapes. The generated C parser
+ *              consists of one p_<name>() function per rule returning 1/0; on failure the input
+ *              pointer p is restored through save points at rule, choice, option and repetition
+ *              boundaries. main() reads argv[1], prints OK/SEMERR/FAIL and returns 0/1/1.
+ * Parameter:   void* fp                              output file
+ *              char* s                               string
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void emitCString(void* fp, char* s) {
+	int i;
+	fputc(34, fp);				/* '"' */
+	i = 0;
+	while (s[i] != 0) {
+		if (s[i] == 92 || s[i] == 34) {		/* '\\' '"' */
+			fputc(92, fp);
+			fputc(s[i], fp);
+		} else if (isprint(s[i]) != 0) {
+			fputc(s[i], fp);
+		} else {
+			fprintf(fp, "\\x%02x", s[i]);
+		}
+		i = i + 1;
+	}
+	fputc(34, fp);
+}
+
+/* With the lexer active, syntactic operator literals follow the usual
+   longest-match rule. Without it, "a && &b" could also be read scannerless
+   as "a & &b" once the language supports the address operator. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitLongerLiteralRejectC
+ * Description: With the lexer active, apply the longest-match rule to an operator literal in C:
+ *              fail when a longer literal of the grammar starts at the same position (otherwise
+ *              "a && &b" could be read as "a & &b").
+ * Parameter:   void* fp                              output file
+ *              char* text                            literal text
+ *              int failLabel                         label to jump to on failure
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void emitLongerLiteralRejectC(void* fp, char* text, int failLabel) {
+	int i;
+	int j;
+	int len;
+	char* longer;
+	len = strlen(text);
+	if (lexActive == 0 || isWordLiteral(text) != 0) { return; }
+	i = 0;
+	while (i < nodeCnt) {
+		if (nodes[i].kind == AST_TS) {
+			longer = nodes[i].text;
+			if (strlen(longer) > len && strncmp(longer, text, len) == 0) {
+				j = 0;
+				while (j < i && !(nodes[j].kind == AST_TS && strcmp(nodes[j].text, longer) == 0)) {
+					j = j + 1;
+				}
+				if (j >= i) {
+					fprintf(fp, "\tif (strncmp(p, ");
+					emitCString(fp, longer);
+					fprintf(fp, ", %d) == 0) goto L%d;\t/* Longest-Match */\n", strlen(longer), failLabel);
+				}
+			}
+		}
+		i = i + 1;
+	}
+}
+
+/* QCC parser limitation (found 2026-07-25): a QCC string literal that
+   contains "&&" or "||" as plain TEXT (e.g. because generated C code itself
+   needs && / ||, as in the ws()/idch() emission of genParserC) triggers a
+   false "qcc: logical-frame mismatch" diagnostic (the tcLogicDepth tracking
+   is apparently also started inside string literals). Instead of fixing the
+   grammar, every affected place writes "&&"/"||" character by character with
+   fputc() (identical output, emitted differently). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitAndAnd
+ * Description: Write "&&" character by character, so that the QCC source contains no string
+ *              literal with "&&".
+ * Parameter:   void* fp                              output file
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void emitAndAnd(void* fp) {
+	fputc(38, fp);
+	fputc(38, fp);
+}
+
+/* Write the epilogue after a successful parse: replay of the ACTION
+   routines, then the check of the error counter. A function of its own
+   because the text contains quotes and therefore cannot be passed as a
+   simple format string (cf. emitAndAnd). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitAfterParse
+ * Description: Write the epilogue of the generated main(): replay of the logged actions and the
+ *              check of the action error counter.
+ * Parameter:   void* fp                              output file
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void emitAfterParse(void* fp) {
+	if (routinesCCnt > 0) {
+		fprintf(fp, " actionLogReplay(); if (actionErrors != 0) { printf(");
+		fputc(34, fp);
+		fprintf(fp, "SEMERR\\n");
+		fputc(34, fp);
+		fprintf(fp, "); return 1; }");
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitOrOr
+ * Description: Write "||" character by character, so that the QCC source contains no string
+ *              literal with "||".
+ * Parameter:   void* fp                              output file
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void emitOrOr(void* fp) {
+	fputc(124, fp);
+	fputc(124, fp);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    genNodeC
+ * Description: Generate the C code of one AST node.
+ * Parameter:   void* fp                              output file
+ *              int id                                node index
+ *              int failLabel                         label to jump to on failure
+ *              int lexical                           1 inside a lexical rule (no white-space skipping)
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void genNodeC(void* fp, int id, int failLabel, int lexical) {
+	int child;
+	int l1;
+	int l2;
+	int lok;
+	int len;
+	char* txt;
+	char cName[64];			/* GEN_NAME_LEN */
+	int idx;
+
+	switch (nodes[id].kind) {
+	case AST_TS:
+		txt = nodes[id].text;
+		len = strlen(txt);
+		if (lexActive != 0 && lexical == 0) {
+			fprintf(fp, "\tws();\n");
+		}
+		fprintf(fp, "\tif (strncmp(p, ");
+		emitCString(fp, txt);
+		fprintf(fp, ", %d) != 0) goto L%d;\n", len, failLabel);
+		if (lexActive != 0 && lexical == 0) { emitLongerLiteralRejectC(fp, txt, failLabel); }
+		if (lexActive != 0 && lexical == 0 && isWordLiteral(txt) != 0) {
+			/* word boundary: "MODULEX" must not count as "MODULE" + rest */
+			fprintf(fp, "\tif (idch((unsigned char)p[%d])) goto L%d;\n", len, failLabel);
+		}
+		fprintf(fp, "\tp += %d;\n", len);
+		break;
+	case AST_RNG:
+		if (lexActive != 0 && lexical == 0) {
+			fprintf(fp, "\tws();\n");
+		}
+		fprintf(fp, "\tif ((unsigned char)*p < 0x%02X || (unsigned char)*p > 0x%02X) goto L%d;\n",
+			nodes[id].lo, nodes[id].hi, failLabel);
+		fprintf(fp, "\tp++;\n");
+		break;
+	case AST_NTS:
+		txt = nodes[id].text;
+		idx = ruleIndexByName(txt);
+		sanitizeName(txt, cName);
+		/* before entering a TOKEN (lexical rule) from syntactic context, skip white
+		   space; syntactic sub-rules do that themselves. */
+		if (lexActive != 0 && lexical == 0 && idx >= 0 && ruleIsLexical[idx] != 0) {
+			fprintf(fp, "\tws();\n");
+		}
+		fprintf(fp, "\tif (!p_%s()) goto L%d;\n", cName, failLabel);
+		break;
+	case AST_SEQ:
+		child = nodes[id].firstChild;
+		while (child >= 0) {
+			genNodeC(fp, child, failLabel, lexical);
+			child = nodes[child].nextSib;
+		}
+		break;
+	case AST_ALT:
+		lok = newLabel();
+		fprintf(fp, "\tsv[sp] = p; svLog[sp] = actionLogLen; sp++;\n");
+		child = nodes[id].firstChild;
+		while (child >= 0) {
+			l1 = newLabel();
+			genNodeC(fp, child, l1, lexical);
+			fprintf(fp, "\tgoto L%d;\n", lok);
+			if (nodes[child].nextSib >= 0) {
+				/* try the next alternative: reset the position AND the action log to the
+				   state before this (discarded) alternative -- otherwise actions of an
+				   aborted alternative stay in the log (see PARSEC_ARCHITECTURE.md section 5.3). */
+				fprintf(fp, "L%d:\tp = sv[sp-1]; actionLogLen = svLog[sp-1];\n", l1);
+			} else {
+				/* last alternative failed -> the choice failed */
+				fprintf(fp, "L%d:\tsp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L%d;\n", l1, failLabel);
+			}
+			child = nodes[child].nextSib;
+		}
+		fprintf(fp, "L%d:\tsp--;\n", lok);
+		break;
+	case AST_OPT:
+		l1 = newLabel();
+		l2 = newLabel();
+		fprintf(fp, "\tsv[sp] = p; svLog[sp] = actionLogLen; sp++;\n");
+		genNodeC(fp, nodes[id].firstChild, l1, lexical);
+		fprintf(fp, "\tsp--; goto L%d;\n", l2);
+		fprintf(fp, "L%d:\tsp--; p = sv[sp]; actionLogLen = svLog[sp];\n", l1);
+		fprintf(fp, "L%d:\t;\n", l2);
+		break;
+	case AST_REP:
+		l1 = newLabel();
+		l2 = newLabel();
+		fprintf(fp, "L%d:\tsv[sp] = p; svLog[sp] = actionLogLen; sp++;\n", l1);
+		genNodeC(fp, nodes[id].firstChild, l2, lexical);
+		fprintf(fp, "\tsp--; goto L%d;\n", l1);
+		fprintf(fp, "L%d:\tsp--; p = sv[sp]; actionLogLen = svLog[sp];\n", l2);
+		break;
+	}
+}
+
+/* genParserC: generates the C twin (file <path>). SIX places of the C++
+   original embed a quote DIRECTLY in an fprintf format string (e.g.
+   "...fprintf(stderr, \"usage: ...\");...") -- QCC cannot do that, so those
+   places are split with fputc(34, fp): text before the quote / fputc(34,fp) /
+   text inside the quotes / fputc(34,fp) / text after the quote.
+   In addition, TWO of these places contain a "%%" self-escape in the original
+   (a literal "%" without its own argument for the OUTER fprintf call) --
+   because the target fprintf always interprets "%" as a format character,
+   that text is passed as a "%s" ARGUMENT instead (whose content is not
+   interpreted again). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    genParserC
+ * Description: Generate the complete C parser <base>_p.c: helpers, action routines, one function
+ *              per rule and main().
+ * Parameter:   char* path                            output file
+ * Return:      int                                   1 on success
+ *-------------------------------------------------------------------------------------------------*/
+int genParserC(char* path) {
+	void* fp;
+	int r;
+	int fail;
+	char cName[64];			/* GEN_NAME_LEN */
+	char* lexComment;
+
+	if (validateAstForCodegen() == 0) {
+		printf("         %s is not written.\n", path);
+		return 0;
+	}
+	if (computeLexicalSet() == 0) {
+		printf("         %s is not written.\n", path);
+		return 0;
+	}
+	fp = fopen(path, "w");
+	if (fp == 0) {
+		printf("CODEGEN: cannot write '%s'\n", path);
+		return 0;
+	}
+	labelCnt = 0;
+
+	fprintf(fp, "/* Generated by parsec -- do NOT edit by hand.\n");
+	fprintf(fp, " * Backtracking parser (recursive descent, ordered choice).\n");
+	fprintf(fp, " * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.\n");
+	fprintf(fp, " * Usage: %s ", "parser");
+	fputc(34, fp);
+	fprintf(fp, "<input>");
+	fputc(34, fp);
+	fprintf(fp, "  -> prints OK/SEMERR/FAIL, exit 0/1/1.\n");
+	if (lexActive != 0) {
+		fprintf(fp, " * LEXER active: white space and comments between symbols are skipped,\n");
+		fprintf(fp, " * lexical rules (TOKEN closure) match adjacent characters.\n");
+	}
+	fprintf(fp, " * Start rule: %s\n */\n", rules[0].name);
+	fprintf(fp, "#include <stdio.h>\n#include <string.h>\n\n");
+	fprintf(fp, "static const char* p;\n");
+	/* Anchor for positions in user code (2026-09-01): the pointer p advances
+	   during parsing while the start of the input stays fixed. An action can
+	   count line and column from both -- without this anchor a diagnostic cannot
+	   name a location. */
+	fprintf(fp, "static const char* parserInputStart;\n");
+	/* Span of the action currently being replayed. Helper functions without a
+	   span of their own can locate a diagnostic with it -- during the replay the
+	   pointer p is already at the end of the input and is useless for that. */
+	fprintf(fp, "static const char* parserActionAt;\n");
+	fprintf(fp, "static int actionLogLen = 0;\t/* see the ACTION routines below */\n");
+	/* 2026-08-11: error counter of the ACTION routines. Without it a generated
+	   parser reported semantic errors on stderr but still exited with status 0
+	   and wrote "OK" -- a calling build chain ("parser x.c > x.ir && backend
+	   x.ir") then silently produced wrong code. Declared up here so that the
+	   [USER-CODE] block sees it, and only when actions exist, so that grammars
+	   without actions stay bit-identical. */
+	if (routinesCCnt > 0) {
+		fprintf(fp, "static int actionErrors = 0;\t/* incremented by ACTION routines; != 0 => exit status 1 */\n");
+	}
+	fprintf(fp, "\n");
+	if (lexActive != 0) {
+		fprintf(fp, "static int idch(int c) {\n");
+		fprintf(fp, "\treturn (c >= '0' ");
+		emitAndAnd(fp);
+		fprintf(fp, " c <= '9') ");
+		emitOrOr(fp);
+		fprintf(fp, " (c >= 'A' ");
+		emitAndAnd(fp);
+		fprintf(fp, " c <= 'Z')\n");
+		fprintf(fp, "\t    ");
+		emitOrOr(fp);
+		fprintf(fp, " (c >= 'a' ");
+		emitAndAnd(fp);
+		fprintf(fp, " c <= 'z') ");
+		emitOrOr(fp);
+		fprintf(fp, " c == '_' ");
+		emitOrOr(fp);
+		fprintf(fp, " c == '$';\n}\n\n");
+		fprintf(fp, "static const char wsSet[] = ");
+		emitCString(fp, lexWs);
+		fprintf(fp, ";\n");
+		fprintf(fp, "static void ws(void) {\n\tfor (;;) {\n");
+		fprintf(fp, "\t\tif (*p ");
+		emitAndAnd(fp);
+		fprintf(fp, " strchr(wsSet, *p)) { p++; continue; }\n");
+		r = 0;
+		while (r < lexLineCommentCnt) {
+			fprintf(fp, "\t\tif (strncmp(p, ");
+			emitCString(fp, &lexLineCommentFlat[r * 9]);
+			fprintf(fp, ", %d) == 0) { while (*p ", lexLineCommentLen[r]);
+			emitAndAnd(fp);
+			fprintf(fp, " *p != '\\n') p++; continue; }\n");
+			r = r + 1;
+		}
+		r = 0;
+		while (r < lexBlockCnt) {
+			if (lexBlockNested[r] != 0) {
+				/* nested (Oberon/Modula-2): depth counter; check the end sequence
+				   BEFORE the start sequence (important for overlapping characters
+				   such as "(*" / "*)"). An unterminated comment runs to the end
+				   of the input. */
+				fprintf(fp, "\t\tif (strncmp(p, ");
+				emitCString(fp, &lexBlockOnFlat[r * 9]);
+				fprintf(fp, ", %d) == 0) {\n", lexBlockOnLen[r]);
+				fprintf(fp, "\t\t\tint depth = 1; p += %d;\n", lexBlockOnLen[r]);
+				fprintf(fp, "\t\t\twhile (*p ");
+				emitAndAnd(fp);
+				fprintf(fp, " depth > 0) {\n");
+				fprintf(fp, "\t\t\t\tif (strncmp(p, ");
+				emitCString(fp, &lexBlockOffFlat[r * 9]);
+				fprintf(fp, ", %d) == 0) { depth--; p += %d; }\n", lexBlockOffLen[r], lexBlockOffLen[r]);
+				fprintf(fp, "\t\t\t\telse if (strncmp(p, ");
+				emitCString(fp, &lexBlockOnFlat[r * 9]);
+				fprintf(fp, ", %d) == 0) { depth++; p += %d; }\n", lexBlockOnLen[r], lexBlockOnLen[r]);
+				fprintf(fp, "\t\t\t\telse p++;\n");
+				fprintf(fp, "\t\t\t}\n\t\t\tcontinue;\n\t\t}\n");
+			} else {
+				/* not nested; an unterminated comment runs to the end of the
+				   input */
+				fprintf(fp, "\t\tif (strncmp(p, ");
+				emitCString(fp, &lexBlockOnFlat[r * 9]);
+				fprintf(fp, ", %d) == 0) { p += %d; while (*p ", lexBlockOnLen[r], lexBlockOnLen[r]);
+				emitAndAnd(fp);
+				fprintf(fp, " strncmp(p, ");
+				emitCString(fp, &lexBlockOffFlat[r * 9]);
+				fprintf(fp, ", %d) != 0) p++; if (*p) p += %d; continue; }\n", lexBlockOffLen[r], lexBlockOffLen[r]);
+			}
+			r = r + 1;
+		}
+		fprintf(fp, "\t\treturn;\n\t}\n}\n\n");
+	}
+	if (routinesCCnt > 0) {
+		/* Actions do NOT fire immediately when a rule succeeds; they are only
+		   LOGGED (actionLogPush) and replayed at the end on FINAL overall
+		   success (actionLogReplay) -- see PARSEC_ARCHITECTURE.md section 5.3. */
+		fprintf(fp, "extern void exit(int);\n");
+		fprintf(fp, "extern char* realloc(char*, int);\n");
+		fprintf(fp, "typedef void (*ActionFn)(const char*, const char*);\n");
+		fprintf(fp, "typedef struct { ActionFn fn; const char* start; const char* end; } ActionLogEntry;\n");
+		fprintf(fp, "static ActionLogEntry* actionLog;\nstatic int actionLogCap;\n");
+		fprintf(fp, "static void actionLogPush(ActionFn fn, const char* start, const char* end) {\n");
+		fprintf(fp, "\tif (actionLogLen == actionLogCap) { int n = actionLogCap ? actionLogCap * 2 : 1024; ActionLogEntry* q = (ActionLogEntry*)realloc((char*)actionLog, n * sizeof(ActionLogEntry)); if (!q) { fprintf(stderr, ");
+		fputc(34, fp);
+		fprintf(fp, "%s", "qcc: out of memory for the action log\\n");
+		fputc(34, fp);
+		fprintf(fp, "); exit(1); } actionLog = q; actionLogCap = n; }\n");
+		fprintf(fp, "\tactionLog[actionLogLen].fn = fn;\n");
+		fprintf(fp, "\tactionLog[actionLogLen].start = start;\n");
+		fprintf(fp, "\tactionLog[actionLogLen].end = end;\n");
+		fprintf(fp, "\tactionLogLen++;\n}\n");
+		fprintf(fp, "static void actionLogReplay(void) {\n");
+		fprintf(fp, "\tint i;\n\tfor (i = 0; i < actionLogLen; i++) { parserActionAt = actionLog[i].start; actionLog[i].fn(actionLog[i].start, actionLog[i].end); }\n}\n\n");
+		fprintf(fp, "/* ACTION routines from [USER-CODE] (copied verbatim) */\n");
+		r = 0;
+		while (r < routinesCCnt) {
+			fprintf(fp, "%s\n", routinesC[r].text);
+			r = r + 1;
+		}
+	}
+	r = 0;
+	while (r < ruleCnt) {
+		sanitizeName(rules[r].name, cName);
+		fprintf(fp, "static int p_%s(void);\n", cName);
+		r = r + 1;
+	}
+	fprintf(fp, "\n");
+	r = 0;
+	while (r < ruleCnt) {
+		sanitizeName(rules[r].name, cName);
+		fail = newLabel();
+		if (ruleIsLexical[r] != 0) { lexComment = " (lexical)"; } else { lexComment = ""; }
+		fprintf(fp, "/* %s%s */\n", rules[r].name, lexComment);
+		fprintf(fp, "static int p_%s(void) {\n", cName);
+		fprintf(fp, "\tconst char* sv[64]; int svLog[64]; int sp;\n");
+		fprintf(fp, "\tconst char* entry; int entryLog;\n");
+		if (lexActive != 0 && ruleIsLexical[r] == 0) {
+			/* entry must be captured only AFTER a possible leading ws() -- otherwise
+			   white space or a comment before the actual rule content would end
+			   up in the start/end span that an ACTION of this rule receives. */
+			fprintf(fp, "\tws();\n");
+		}
+		fprintf(fp, "\tsp = 0; entry = p; entryLog = actionLogLen;\n");
+		fprintf(fp, "\t(void)sv; (void)svLog; (void)sp; (void)entryLog;\n");
+		genNodeC(fp, rules[r].root, fail, ruleIsLexical[r]);
+		if (ruleActionCallFlat[r * 64] != 0 && routineTextC(&ruleActionCallFlat[r * 64]) != 0) {
+			fprintf(fp, "\tactionLogPush(%s, entry, p);\t/* ACTION AFTER %s */\n", &ruleActionCallFlat[r * 64], rules[r].name);
+		}
+		fprintf(fp, "\treturn 1;\n");
+		fprintf(fp, "L%d:\tp = entry; actionLogLen = entryLog;\n", fail);
+		fprintf(fp, "\treturn 0;\n}\n\n");
+		r = r + 1;
+	}
+	sanitizeName(rules[0].name, cName);
+	fprintf(fp, "#define INPUT_FILE_MAX 262144\n");
+	fprintf(fp, "static char inputFileBuf[INPUT_FILE_MAX];\n\n");
+	fprintf(fp, "int main(int argc, char* argv[]) {\n");
+	fprintf(fp, "\tFILE* inputFile; size_t inputLen;\n");
+	fprintf(fp, "\tif (argc < 2) { fprintf(stderr, ");
+	fputc(34, fp);
+	fprintf(fp, "%s", "usage: %s <input>\\n");
+	fputc(34, fp);
+	fprintf(fp, ", argv[0]); return 2; }\n");
+	fprintf(fp, "\tif (argv[1][0] == '@') {\n");
+	fprintf(fp, "\t\tinputFile = fopen(argv[1] + 1, ");
+	fputc(34, fp);
+	fprintf(fp, "r");
+	fputc(34, fp);
+	fprintf(fp, ");\n");
+	fprintf(fp, "\t\tif (!inputFile) { fprintf(stderr, ");
+	fputc(34, fp);
+	fprintf(fp, "can't open %%s\\n");
+	fputc(34, fp);
+	fprintf(fp, ", argv[1] + 1); return 2; }\n");
+	fprintf(fp, "\t\tinputLen = fread(inputFileBuf, 1, INPUT_FILE_MAX - 1, inputFile);\n");
+	fprintf(fp, "\t\tfclose(inputFile); inputFileBuf[inputLen] = '\\0'; p = inputFileBuf;\n");
+	fprintf(fp, "\t} else p = argv[1];\n");
+	/* Both branches above set p; one assignment after them therefore covers
+	   the file AND the command-line case. */
+	fprintf(fp, "\tparserInputStart = p;\n");
+	/* actionLogReplay() only AFTER confirmed overall success (complete input
+	   recognized) -- only then is it certain that none of the logged actions
+	   belongs to a meanwhile discarded backtracking path. */
+	/* After the replay: when an ACTION routine reported an error, the run
+	   FAILED -- even if the grammar recognized the complete input. The payload
+	   already written stays on stdout (it is produced during the replay; the
+	   counter is known only afterwards), but the final word is "FAIL" instead
+	   of "OK" and the exit status is 1. */
+	if (lexActive != 0) {
+		fprintf(fp, "\tif (p_%s()) { ws(); if (*p == '\\0') {", cName);
+		emitAfterParse(fp);
+		fprintf(fp, " printf(");
+		fputc(34, fp);
+		fprintf(fp, "OK\\n");
+		fputc(34, fp);
+		fprintf(fp, "); return 0; } }\n");
+	} else {
+		fprintf(fp, "\tif (p_%s() ", cName);
+		emitAndAnd(fp);
+		fprintf(fp, " *p == '\\0') {");
+		emitAfterParse(fp);
+		fprintf(fp, " printf(");
+		fputc(34, fp);
+		fprintf(fp, "OK\\n");
+		fputc(34, fp);
+		fprintf(fp, "); return 0; }\n");
+	}
+	fprintf(fp, "\tprintf(");
+	fputc(34, fp);
+	fprintf(fp, "FAIL\\n");
+	fputc(34, fp);
+	fprintf(fp, ");\n\treturn 1;\n}\n");
+	fclose(fp);
+	return 1;
+}
+
+/* ---------------------------------------------------------------------------
+   68k backend (Motorola syntax, assembler-neutral; no assembler directives
+   needed). Register convention (see PARSEC_ARCHITECTURE.md section 3): a0 = input
+   pointer, d0.b = 1 success / 0 failure, d1 = scratch. This section produces
+   plain 68k ASSEMBLY TEXT (no C operators such as && / || in the generated
+   code itself), so the "logical-frame mismatch" workaround (emitAndAnd /
+   emitOrOr) of genParserC is not needed here. There are also no embedded
+   quotes in the generated text, so the fputc(34,fp) workaround is not needed
+   either.
+--------------------------------------------------------------------------- */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    charComment
+ * Description: Build a printable representation of a character for generated comments.
+ * Parameter:   char c                                character
+ *              char* out                             receives the text
+ *              int outMax                            size of out
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void charComment(char c, char* out, int outMax) {
+	if (isprint(c) != 0) {
+		sprintf(out, "'%c'", c);
+	} else {
+		sprintf(out, "0x%02X", c);
+	}
+}
+
+/* Like emitAndAnd/emitOrOr (see the genParserC comment): a QCC string
+   literal with "?" as plain TEXT also triggered a false semantic error ("qcc:
+   conditional-frame mismatch"; the tcTernaryDepth tracking of the "? :"
+   operator is apparently also started inside string literals -- same class
+   of problem, different internal counter). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitQMark
+ * Description: Write "?" with fputc, so that the QCC source contains no string literal with "?".
+ * Parameter:   void* fp                              output file
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void emitQMark(void* fp) {
+	fputc(63, fp);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitConsume68k
+ * Description: Emit the 68k code that consumes len characters (a0 += len). Literal comparisons
+ *              use offsets and consume a terminal in one step; the NUL at the end of input makes
+ *              every comparison fail naturally.
+ * Parameter:   void* fp                              output file
+ *              int len                               number of characters
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void emitConsume68k(void* fp, int len) {
+	if (len == 0) {
+		return;			/* the empty literal "" always matches and consumes nothing */
+	}
+	if (len <= 8) {
+		fprintf(fp, "\taddq.l\t#%d,a0\n", len);
+	} else {
+		fprintf(fp, "\tlea\t%d(a0),a0\n", len);
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitLongerLiteralReject68k
+ * Description: 68k counterpart of emitLongerLiteralRejectC: fail when a longer operator literal
+ *              matches at the same position.
+ * Parameter:   void* fp                              output file
+ *              char* text                            literal text
+ *              int failLabel                         label to jump to on failure
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void emitLongerLiteralReject68k(void* fp, char* text, int failLabel) {
+	int i;
+	int j;
+	int k;
+	int len;
+	char* longer;
+	char cc[16];
+	int skip;
+	len = strlen(text);
+	if (lexActive == 0 || isWordLiteral(text) != 0) { return; }
+	i = 0;
+	while (i < nodeCnt) {
+		if (nodes[i].kind == AST_TS) {
+			longer = nodes[i].text;
+			if (strlen(longer) > len && strncmp(longer, text, len) == 0) {
+				j = 0;
+				while (j < i && !(nodes[j].kind == AST_TS && strcmp(nodes[j].text, longer) == 0)) {
+					j = j + 1;
+				}
+				if (j >= i) {
+					skip = newLabel();
+					k = len;
+					while (longer[k] != 0) {
+						charComment(longer[k], cc, 16);
+						fprintf(fp, "\tcmpi.b\t#$%02X,%d(a0)\t; Longest-Match %s\n", longer[k], k, cc);
+						fprintf(fp, "\tbne\tL%d\n", skip);
+						k = k + 1;
+					}
+					fprintf(fp, "\tbra\tL%d\t; reject shorter operator token\nL%d:\n", failLabel, skip);
+				}
+			}
+		}
+		i = i + 1;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    genNode68k
+ * Description: Generate the 68k code of one AST node. d0.b returns 1 for success and 0 for
+ *              failure (a0 unchanged on failure); d1 is a scratch register; save points use the
+ *              stack.
+ * Parameter:   void* fp                              output file
+ *              int id                                node index
+ *              int failLabel                         label to jump to on failure
+ *              int lexical                           1 inside a lexical rule
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void genNode68k(void* fp, int id, int failLabel, int lexical) {
+	int child;
+	int l1;
+	int l2;
+	int lok;
+	int i;
+	char cc[16];
+	char cc2[16];
+	char aName[64];		/* GEN_NAME_LEN */
+	int idx;
+	int len;
+	char* txt;
+
+	switch (nodes[id].kind) {
+	case AST_TS:
+		txt = nodes[id].text;
+		len = strlen(txt);
+		if (lexActive != 0 && lexical == 0) {
+			fprintf(fp, "\tbsr\tws\n");
+		}
+		i = 0;
+		while (i < len) {
+			charComment(txt[i], cc, 16);
+			if (i == 0) {
+				fprintf(fp, "\tcmpi.b\t#$%02X,(a0)\t; %s\n", txt[i], cc);
+			} else {
+				fprintf(fp, "\tcmpi.b\t#$%02X,%d(a0)\t; %s\n", txt[i], i, cc);
+			}
+			fprintf(fp, "\tbne\tL%d\n", failLabel);
+			i = i + 1;
+		}
+		if (lexActive != 0 && lexical == 0) { emitLongerLiteralReject68k(fp, txt, failLabel); }
+		if (lexActive != 0 && lexical == 0 && isWordLiteral(txt) != 0) {
+			/* word boundary: the next character must not be an identifier character */
+			fprintf(fp, "\tmove.b\t%d(a0),d1\n", len);
+			fprintf(fp, "\tbsr\tidch\n");
+			fprintf(fp, "\ttst.b\td0\n");
+			fprintf(fp, "\tbne\tL%d\t; word boundary violated\n", failLabel);
+		}
+		emitConsume68k(fp, len);
+		break;
+	case AST_RNG:
+		charComment(nodes[id].lo, cc, 16);
+		charComment(nodes[id].hi, cc2, 16);
+		if (lexActive != 0 && lexical == 0) {
+			fprintf(fp, "\tbsr\tws\n");
+		}
+		fprintf(fp, "\tmove.b\t(a0),d1\n");
+		fprintf(fp, "\tcmpi.b\t#$%02X,d1\t; %s\n", nodes[id].lo, cc);
+		fprintf(fp, "\tblo\tL%d\n", failLabel);
+		fprintf(fp, "\tcmpi.b\t#$%02X,d1\t; %s\n", nodes[id].hi, cc2);
+		fprintf(fp, "\tbhi\tL%d\n", failLabel);
+		fprintf(fp, "\taddq.l\t#1,a0\n");
+		break;
+	case AST_NTS:
+		txt = nodes[id].text;
+		idx = ruleIndexByName(txt);
+		sanitizeName(txt, aName);
+		if (lexActive != 0 && lexical == 0 && idx >= 0 && ruleIsLexical[idx] != 0) {
+			fprintf(fp, "\tbsr\tws\n");
+		}
+		fprintf(fp, "\tbsr\tp_%s\n", aName);
+		fprintf(fp, "\ttst.b\td0\n");
+		fprintf(fp, "\tbeq\tL%d\n", failLabel);
+		break;
+	case AST_SEQ:
+		child = nodes[id].firstChild;
+		while (child >= 0) {
+			genNode68k(fp, child, failLabel, lexical);
+			child = nodes[child].nextSib;
+		}
+		break;
+	case AST_ALT:
+		lok = newLabel();
+		fprintf(fp, "\tmove.l\ta0,-(a7)\t; backtrack point of choice\n");
+		child = nodes[id].firstChild;
+		while (child >= 0) {
+			l1 = newLabel();
+			genNode68k(fp, child, l1, lexical);
+			fprintf(fp, "\tbra\tL%d\n", lok);
+			if (nodes[child].nextSib >= 0) {
+				fprintf(fp, "L%d:\tmove.l\t(a7),a0\t; next alternative\n", l1);
+			} else {
+				fprintf(fp, "L%d:\tmove.l\t(a7)+,a0\t; choice failed\n", l1);
+				fprintf(fp, "\tbra\tL%d\n", failLabel);
+			}
+			child = nodes[child].nextSib;
+		}
+		fprintf(fp, "L%d:\taddq.l\t#4,a7\n", lok);
+		break;
+	case AST_OPT:
+		l1 = newLabel();
+		l2 = newLabel();
+		fprintf(fp, "\tmove.l\ta0,-(a7)\t; reset point option\n");
+		genNode68k(fp, nodes[id].firstChild, l1, lexical);
+		fprintf(fp, "\taddq.l\t#4,a7\n");
+		fprintf(fp, "\tbra\tL%d\n", l2);
+		fprintf(fp, "L%d:\tmove.l\t(a7)+,a0\t; option skipped\n", l1);
+		fprintf(fp, "L%d:\n", l2);
+		break;
+	case AST_REP:
+		l1 = newLabel();
+		l2 = newLabel();
+		fprintf(fp, "L%d:\tmove.l\ta0,-(a7)\t; reset point repetition\n", l1);
+		genNode68k(fp, nodes[id].firstChild, l2, lexical);
+		fprintf(fp, "\taddq.l\t#4,a7\n");
+		fprintf(fp, "\tbra\tL%d\n", l1);
+		fprintf(fp, "L%d:\tmove.l\t(a7)+,a0\t; repetition finished\n", l2);
+		break;
+	}
+}
+
+/* Runtime helpers for LEXER mode: ws (skips WHITESPACE characters and,
+   when configured, comments; destroys d1) and idch (tests d1: identifier
+   character? d0.b = 1 yes / 0 no). lexLineComment/lexBlockOn/lexBlockOff are
+   FLAT 1D arrays here (lexLineCommentFlat[j*9+i] instead of
+   lexLineComment[j][i], see PART 1 -- QCC does not allow partial indexing of
+   a 2D array). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitLexHelpers68k
+ * Description: Emit the LEXER-mode runtime helpers: ws skips white space and configured comments
+ *              (clobbers d1, preserves d0); idch tests d1 for an identifier character (d0.b =
+ *              1/0).
+ * Parameter:   void* fp                              output file
+ *              char* cs                              comment prefix of the output format
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void emitLexHelpers68k(void* fp, char* cs) {
+	int lTop;
+	int lSkip;
+	int lRet;
+	int lCmtShared;
+	int lLCentry[4];	/* LEX_MARKERS_MAX */
+	int lBCentry[4];
+	int lYes;
+	int lNo1;
+	int lNo2;
+	int lNo3;
+	int i;
+	int j;
+	char cc[16];
+	int failTo;
+	char* d1d2;
+	int lBk;
+	int lBk1;
+	int lBkOpen;
+
+	lTop = newLabel();
+	lSkip = newLabel();
+	lRet = newLabel();
+	lCmtShared = newLabel();
+	lYes = newLabel();
+	lNo1 = newLabel();
+	lNo2 = newLabel();
+	lNo3 = newLabel();
+
+	j = 0;
+	while (j < lexLineCommentCnt) { lLCentry[j] = newLabel(); j = j + 1; }
+	j = 0;
+	while (j < lexBlockCnt) { lBCentry[j] = newLabel(); j = j + 1; }
+
+	fprintf(fp, "%s---------------------------------------------------------------------------\n", cs);
+	if (lexAnyBlockNested() != 0) { d1d2 = "/d2"; } else { d1d2 = ""; }
+	fprintf(fp, "%s ws -- skip white space and comments (destroys d1%s)\n", cs, d1d2);
+	fprintf(fp, "ws:\n");
+	fprintf(fp, "L%d:\tmove.b\t(a0),d1\n", lTop);
+	fprintf(fp, "\tbeq\tL%d\t; end of input\n", lRet);
+	i = 0;
+	while (i < lexWsLen) {
+		charComment(lexWs[i], cc, 16);
+		fprintf(fp, "\tcmpi.b\t#$%02X,d1\t; %s\n", lexWs[i], cc);
+		fprintf(fp, "\tbeq\tL%d\n", lSkip);
+		i = i + 1;
+	}
+	/* Try the line-comment markers in order: a mismatch falls through to the
+	   next marker (the last marker falls through to the first block-comment
+	   marker or lRet). A full match ALWAYS jumps explicitly to lCmtShared. */
+	j = 0;
+	while (j < lexLineCommentCnt) {
+		if (j + 1 < lexLineCommentCnt) {
+			failTo = lLCentry[j + 1];
+		} else if (lexBlockCnt > 0) {
+			failTo = lBCentry[0];
+		} else {
+			failTo = lRet;
+		}
+		fprintf(fp, "L%d:\n", lLCentry[j]);
+		i = 0;
+		while (i < lexLineCommentLen[j]) {
+			charComment(lexLineCommentFlat[j * 9 + i], cc, 16);
+			if (i == 0) {
+				fprintf(fp, "\tcmpi.b\t#$%02X,(a0)\t; %s\n", lexLineCommentFlat[j * 9 + i], cc);
+			} else {
+				fprintf(fp, "\tcmpi.b\t#$%02X,%d(a0)\t; %s\n", lexLineCommentFlat[j * 9 + i], i, cc);
+			}
+			fprintf(fp, "\tbne\tL%d\n", failTo);
+			i = i + 1;
+		}
+		fprintf(fp, "\tbra\tL%d\n", lCmtShared);
+		j = j + 1;
+	}
+	if (lexLineCommentCnt > 0) {
+		fprintf(fp, "L%d:\tmove.b\t(a0),d1\t; comment up to the line end\n", lCmtShared);
+		fprintf(fp, "\tbeq\tL%d\n", lRet);
+		fprintf(fp, "\tcmpi.b\t#$0A,d1\t; LF\n");
+		fprintf(fp, "\tbeq\tL%d\n", lTop);
+		fprintf(fp, "\taddq.l\t#1,a0\n");
+		fprintf(fp, "\tbra\tL%d\n", lCmtShared);
+	}
+	/* Try the block-comment markers in order (likewise); every marker has its
+	   own end sequence and thus its own inner loop -- unlike the line comments
+	   they cannot share a common body. */
+	j = 0;
+	while (j < lexBlockCnt) {
+		if (j + 1 < lexBlockCnt) { failTo = lBCentry[j + 1]; } else { failTo = lRet; }
+		lBk = newLabel();
+		lBk1 = newLabel();
+		if (lexBlockNested[j] != 0) { lBkOpen = newLabel(); } else { lBkOpen = -1; }
+
+		fprintf(fp, "L%d:\n", lBCentry[j]);
+		i = 0;
+		while (i < lexBlockOnLen[j]) {
+			charComment(lexBlockOnFlat[j * 9 + i], cc, 16);
+			if (i == 0) {
+				fprintf(fp, "\tcmpi.b\t#$%02X,(a0)\t; %s\n", lexBlockOnFlat[j * 9 + i], cc);
+			} else {
+				fprintf(fp, "\tcmpi.b\t#$%02X,%d(a0)\t; %s\n", lexBlockOnFlat[j * 9 + i], i, cc);
+			}
+			fprintf(fp, "\tbne\tL%d\n", failTo);
+			i = i + 1;
+		}
+		emitConsume68k(fp, lexBlockOnLen[j]);
+		if (lexBlockNested[j] != 0) {
+			fprintf(fp, "\tmoveq\t#1,d2\t; nesting depth\n");
+		}
+		fprintf(fp, "L%d:\tmove.b\t(a0),d1\t; inside the block comment\n", lBk);
+		fprintf(fp, "\tbeq\tL%d\t; unterminated: end of input\n", lRet);
+		i = 0;
+		while (i < lexBlockOffLen[j]) {
+			charComment(lexBlockOffFlat[j * 9 + i], cc, 16);
+			if (i == 0) {
+				fprintf(fp, "\tcmpi.b\t#$%02X,(a0)\t; %s\n", lexBlockOffFlat[j * 9 + i], cc);
+			} else {
+				fprintf(fp, "\tcmpi.b\t#$%02X,%d(a0)\t; %s\n", lexBlockOffFlat[j * 9 + i], i, cc);
+			}
+			if (lexBlockNested[j] != 0) {
+				fprintf(fp, "\tbne\tL%d\n", lBkOpen);
+			} else {
+				fprintf(fp, "\tbne\tL%d\n", lBk1);
+			}
+			i = i + 1;
+		}
+		emitConsume68k(fp, lexBlockOffLen[j]);
+		if (lexBlockNested[j] != 0) {
+			fprintf(fp, "\tsubq.l\t#1,d2\n");
+			fprintf(fp, "\tbeq\tL%d\t; depth 0: comment ends, continue skipping\n", lTop);
+			fprintf(fp, "\tbra\tL%d\n", lBk);
+			fprintf(fp, "L%d:\n", lBkOpen);
+			i = 0;
+			while (i < lexBlockOnLen[j]) {
+				charComment(lexBlockOnFlat[j * 9 + i], cc, 16);
+				if (i == 0) {
+					fprintf(fp, "\tcmpi.b\t#$%02X,(a0)\t; %s\n", lexBlockOnFlat[j * 9 + i], cc);
+				} else {
+					fprintf(fp, "\tcmpi.b\t#$%02X,%d(a0)\t; %s\n", lexBlockOnFlat[j * 9 + i], i, cc);
+				}
+				fprintf(fp, "\tbne\tL%d\n", lBk1);
+				i = i + 1;
+			}
+			emitConsume68k(fp, lexBlockOnLen[j]);
+			fprintf(fp, "\taddq.l\t#1,d2\t; nested deeper\n");
+			fprintf(fp, "\tbra\tL%d\n", lBk);
+		} else {
+			fprintf(fp, "\tbra\tL%d\t; comment ends, continue skipping\n", lTop);
+		}
+		fprintf(fp, "L%d:\taddq.l\t#1,a0\n", lBk1);
+		fprintf(fp, "\tbra\tL%d\n", lBk);
+		j = j + 1;
+	}
+	if (lexLineCommentCnt == 0 && lexBlockCnt == 0) {
+		fprintf(fp, "\tbra\tL%d\n", lRet);
+	}
+	fprintf(fp, "L%d:\taddq.l\t#1,a0\n", lSkip);
+	fprintf(fp, "\tbra\tL%d\n", lTop);
+	fprintf(fp, "L%d:\trts\n\n", lRet);
+
+	fprintf(fp, "%s---------------------------------------------------------------------------\n", cs);
+	fprintf(fp, "%s idch -- d1 identifier character", cs);
+	emitQMark(fp);
+	fprintf(fp, " d0.b = 1/0\n");
+	fprintf(fp, "idch:\n");
+	fprintf(fp, "\tcmpi.b\t#$30,d1\t; '0'\n");
+	fprintf(fp, "\tblo\tL%d\n", lNo1);
+	fprintf(fp, "\tcmpi.b\t#$39,d1\t; '9'\n");
+	fprintf(fp, "\tbls\tL%d\n", lYes);
+	fprintf(fp, "L%d:\tcmpi.b\t#$41,d1\t; 'A'\n", lNo1);
+	fprintf(fp, "\tblo\tL%d\n", lNo2);
+	fprintf(fp, "\tcmpi.b\t#$5A,d1\t; 'Z'\n");
+	fprintf(fp, "\tbls\tL%d\n", lYes);
+	fprintf(fp, "L%d:\tcmpi.b\t#$61,d1\t; 'a'\n", lNo2);
+	fprintf(fp, "\tblo\tL%d\n", lNo3);
+	fprintf(fp, "\tcmpi.b\t#$7A,d1\t; 'z'\n");
+	fprintf(fp, "\tbls\tL%d\n", lYes);
+	fprintf(fp, "L%d:\tcmpi.b\t#$5F,d1\t; '_'\n", lNo3);
+	fprintf(fp, "\tbeq\tL%d\n", lYes);
+	fprintf(fp, "\tcmpi.b\t#$24,d1\t; '$'\n");
+	fprintf(fp, "\tbeq\tL%d\n", lYes);
+	fprintf(fp, "\tmoveq\t#0,d0\n");
+	fprintf(fp, "\trts\n");
+	fprintf(fp, "L%d:\tmoveq\t#1,d0\n", lYes);
+	fprintf(fp, "\trts\n\n");
+}
+
+/* Shared core of both 68k output formats. native=0: plain Motorola format
+   (assembler-neutral, labels only). native=1: native psect format -- same code
+   body, but '*' for FULL comment lines plus a nam/psect/ends frame. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    genParser68kTo
+ * Description: Shared core of both 68k output formats. native=0 writes plain Motorola syntax (labels
+ *              only, assembler-neutral); native=1 writes the native psect format with '*' comment
+ *              lines and a nam/psect/ends frame around the same code body.
+ * Parameter:   char* path                            output file
+ *              int native                            1 for the native psect format
+ *              char* baseName                        base name for the psect name
+ * Return:      int                                   1 on success
+ *-------------------------------------------------------------------------------------------------*/
+int genParser68kTo(char* path, int native, char* baseName) {
+	void* fp;
+	int r;
+	int fail;
+	char aName[64];		/* GEN_NAME_LEN */
+	char psectName[68];	/* GEN_NAME_LEN + 4 */
+	char* cs;
+	char* bn;
+	char* lexComment;
+	int lDone;
+
+	if (native != 0) { cs = "*"; } else { cs = ";"; }
+
+	if (validateAstForCodegen() == 0) {
+		printf("         %s is not written.\n", path);
+		return 0;
+	}
+	if (computeLexicalSet() == 0) {
+		printf("         %s is not written.\n", path);
+		return 0;
+	}
+	fp = fopen(path, "w");
+	if (fp == 0) {
+		printf("CODEGEN: cannot write '%s'\n", path);
+		return 0;
+	}
+	labelCnt = 0;
+
+	if (native != 0) {
+		if (cgenPsect[0] != 0) {
+			tcCopyBounded(psectName, cgenPsect, 63);
+		} else {
+			if (baseName != 0) { bn = baseName; } else { bn = "parser"; }
+			sanitizeName(bn, psectName);
+			strcat(psectName, "_p");
+		}
+	}
+
+	fprintf(fp, "%s---------------------------------------------------------------------------\n", cs);
+	fprintf(fp, "%s Generated by parsec -- do NOT edit by hand.\n", cs);
+	fprintf(fp, "%s Backtracking parser (recursive descent, ordered choice), 68k/Motorola.\n", cs);
+	fprintf(fp, "%s\n", cs);
+	fprintf(fp, "%s Call:    a0 = input pointer (NUL-terminated)\n", cs);
+	fprintf(fp, "%s          bsr parse\n", cs);
+	fprintf(fp, "%s Return:  d0.b = 1 success (a0 behind the recognized text), 0 failure\n", cs);
+	if (lexAnyBlockNested() != 0) { lexComment = "/d2"; } else { lexComment = ""; }
+	fprintf(fp, "%s          (on failure a0 is unchanged). d1%s is destroyed.\n", cs, lexComment);
+	fprintf(fp, "%s Complete recognition: after success check (a0) = 0 (end of input).\n", cs);
+	if (lexActive != 0) {
+		fprintf(fp, "%s LEXER active: after success parse also skips trailing white space;\n", cs);
+		fprintf(fp, "%s lexical rules (TOKEN closure) match adjacent characters.\n", cs);
+	}
+	fprintf(fp, "%s Start rule: %s\n", cs, rules[0].name);
+	fprintf(fp, "%s---------------------------------------------------------------------------\n\n", cs);
+
+	if (native != 0) {
+		fprintf(fp, "\tnam\t%s\n", psectName);
+		fprintf(fp, "\tpsect\t%s,0,0,1,0,0\n\n", psectName);
+	}
+
+	sanitizeName(rules[0].name, aName);
+	if (lexActive != 0) {
+		lDone = newLabel();
+		fprintf(fp, "parse:\tbsr\tp_%s\n", aName);
+		fprintf(fp, "\ttst.b\td0\n");
+		fprintf(fp, "\tbeq\tL%d\n", lDone);
+		fprintf(fp, "\tbsr\tws\t; trailing white space belongs to the input\n");
+		fprintf(fp, "L%d:\trts\n\n", lDone);
+		emitLexHelpers68k(fp, cs);
+	} else {
+		fprintf(fp, "parse:\tbsr\tp_%s\n\trts\n\n", aName);
+	}
+
+	r = 0;
+	while (r < ruleCnt) {
+		sanitizeName(rules[r].name, aName);
+		fail = newLabel();
+		fprintf(fp, "%s---------------------------------------------------------------------------\n", cs);
+		if (ruleIsLexical[r] != 0) { lexComment = " (lexical)"; } else { lexComment = ""; }
+		fprintf(fp, "%s Rule: %s%s\n", cs, rules[r].name, lexComment);
+		fprintf(fp, "p_%s:\n", aName);
+		fprintf(fp, "\tmove.l\ta0,-(a7)\t; backtrack point of rule\n");
+		genNode68k(fp, rules[r].root, fail, ruleIsLexical[r]);
+		if (ruleActionCallFlat[r * 64] != 0 && routineText68k(&ruleActionCallFlat[r * 64]) != 0) {
+			fprintf(fp, "\tbsr\t%s\t%s ACTION AFTER %s (a0=end, must be preserved)\n", &ruleActionCallFlat[r * 64], cs, rules[r].name);
+		}
+		fprintf(fp, "\taddq.l\t#4,a7\n");
+		fprintf(fp, "\tmoveq\t#1,d0\n");
+		fprintf(fp, "\trts\n");
+		fprintf(fp, "L%d:\tmove.l\t(a7)+,a0\t; rule failed, restore position\n", fail);
+		fprintf(fp, "\tmoveq\t#0,d0\n");
+		fprintf(fp, "\trts\n\n");
+		r = r + 1;
+	}
+	if (routines68kCnt > 0) {
+		fprintf(fp, "%s---------------------------------------------------------------------------\n", cs);
+		fprintf(fp, "%s ACTION routines from [USER-CODE] (copied verbatim)\n", cs);
+		r = 0;
+		while (r < routines68kCnt) {
+			fprintf(fp, "%s\n", routines68k[r].text);
+			r = r + 1;
+		}
+	}
+	if (native != 0) {
+		fprintf(fp, "\tends\n");
+	}
+	fclose(fp);
+	return 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    genParser68k
+ * Description: Generate the 68k parser <base>.s68 in plain Motorola syntax.
+ * Parameter:   char* path                            output file
+ * Return:      int                                   1 on success
+ *-------------------------------------------------------------------------------------------------*/
+int genParser68k(char* path) {
+	return genParser68kTo(path, 0, 0);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    genParser68kNative
+ * Description: Generate the 68k parser <base>_native.a in the native psect format.
+ * Parameter:   char* path                            output file
+ *              char* baseName                        base name for the psect name
+ * Return:      int                                   1 on success
+ *-------------------------------------------------------------------------------------------------*/
+int genParser68kNative(char* path, char* baseName) {
+	return genParser68kTo(path, 1, baseName);
+}

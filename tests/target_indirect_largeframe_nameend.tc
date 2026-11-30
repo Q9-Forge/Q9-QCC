@@ -1,0 +1,63 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        target_indirect_largeframe_nameend.tc
+ *
+ * Description: Target regression: an indirect call into a function with a 256-byte frame that
+ *              calls name_end(); prints '['.
+ * Owner:       afoe / cla
+ * Version:     0.20
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-27| 0.10| Initial version                                                          | afoe
+ * 26-11-29| 0.20| File and function headers, renamed to target_*                           | cla
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+typedef void (*Fn)(const char*, const char*);
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    name_end
+ * Description: Return the end of a name: the first '[', '.' or '-' before e.
+ * Parameter:   const char* s                         start of the text
+ *              const char* e                         end of the text
+ * Return:      const char*                           end of the name
+ *-------------------------------------------------------------------------------------------------*/
+const char* name_end(const char* s, const char* e) {
+ const char* p = s;
+ while (p < e && *p != '[' && *p != '.' && *p != '-') p++;
+ return p;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    target
+ * Description: Indirect call target with a large frame; prints the character after the name.
+ * Parameter:   const char* s                         start of the text
+ *              const char* e                         end of the text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void target(const char* s, const char* e) {
+ char pad[256];
+ const char* p;
+ pad[0] = 0;
+ p = name_end(s, e);
+ putchar(*p);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the test case.
+ * Parameter:   none
+ * Return:      int                                   0 on success
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+ char text[12];
+ Fn fn;
+ text[0]='e'; text[1]='n'; text[2]='t'; text[3]='r'; text[4]='i';
+ text[5]='e'; text[6]='s'; text[7]='['; text[8]='0'; text[9]=']'; text[10]=0;
+ fn = target;
+ fn(text, text + 10);
+ return 0;
+}

@@ -1,0 +1,43 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_time.a
+*
+* Description: Read the system tick counter (_os_ticks).
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-10-02| 0.10| Initial version                                                          | afoe
+* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* System call Q$Time (service code $15): d0.w = mode (bit 0 selects Gregorian or Julian format,
+* irrelevant here; bit 1 set additionally returns the tick counter). Results: d0.l packed time,
+* d1.l packed date, d2.w day of week, d3.l tick counter (only with bit 1). This function returns
+* only the tick counter; qmake uses it for elapsed-time displays, not for calendar time. The tick
+* rate is typically 100 Hz (about 10 ms) on 68k systems; this is not verified here, and callers
+* convert to seconds themselves.
+
+Q9F_Time       equ     $15                      * Q$Time, read the system time
+
+         psect   qtime,0,0,0,0,0
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_ticks
+* Description: Read the running tick counter of the system. The carry flag of the system call is
+*              not checked.
+* Parameter:   none
+* Return:      d0: current tick count (d3 of the system call)
+*-------------------------------------------------------------------------------------------------
+_os_ticks:
+         moveq   #2,d0                           * bit 1: also return the tick counter
+         trap    #0
+         dc.w    Q9F_Time
+         move.l  d3,d0                           * only the tick counter is needed
+         rts
+
+         ends

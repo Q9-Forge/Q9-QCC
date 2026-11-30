@@ -1,0 +1,55 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_strxfrm.a
+*
+* Description: Transform a string using the bytewise locale.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry points                                           | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qstrxfrm,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    strxfrm
+* Description: Copy a bounded string and report its length.
+* Parameter:   d0: destination; d1: source; 4(sp): capacity
+* Return:      d0: source length
+*-------------------------------------------------------------------------------------------------
+strxfrm:
+         move.l d2,-(a7)
+         move.l d3,-(a7)
+         movea.l d0,a0
+         movea.l d1,a1
+         move.l 12(a7),d2
+         movea.l a1,a2
+         moveq #0,d3
+sx_len
+         tst.b (a2)+
+         beq sx_copy
+         addq.l #1,d3
+         bra sx_len
+sx_copy
+         move.l d3,d0
+         tst.l d2
+         beq sx_done
+         subq.l #1,d2
+         movea.l a1,a2
+sx_loop
+         tst.l d2
+         beq sx_zero
+         move.b (a2)+,(a0)+
+         beq sx_done
+         subq.l #1,d2
+         bra sx_loop
+sx_zero
+         clr.b (a0)
+sx_done
+         move.l (a7)+,d3
+         move.l (a7)+,d2
+         rts
+         ends

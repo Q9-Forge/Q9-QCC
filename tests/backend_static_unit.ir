@@ -1,0 +1,28 @@
+#-------------------------------------------------------------------------------------------------
+# File:        backend_static_unit.ir
+#
+# Description: Backend regression, part 1: artificial IR parts keep the static name space of the
+#              original translation unit via -unit=demo.
+# Owner:       afoe / cla
+# Version:     0.20
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-11-20| 0.10| Initial version                                                          | afoe
+# 26-11-29| 0.20| File header added                                                        | cla
+#---------+-----+--------------------------------------------------------------------------+------
+# Backend regression: artificial IR parts retain the original translation
+# unit's static namespace via -unit=demo.
+GLOBAL counter 0 i 1
+FUNC helper 0 1
+LOADG counter
+RET
+ENDFUNC
+FUNC main 0
+CALL helper 0
+RET
+ENDFUNC

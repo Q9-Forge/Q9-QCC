@@ -1,0 +1,2706 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        ebnf.tc
+ *
+ * Description: QCC port of src/parsec.cpp (EBNF translator: grammar parser, table and work-file
+ *              handling, stack machine, left-recursion check), compiled by QCC itself. Together
+ *              with codegen.tc it is the counterpart of the C++ pair parsec.cpp + codegen.cpp.
+ * Owner:       afoe / cla
+ * Version:     0.20
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-07-26| 0.10| Initial version: complete port of parsec.cpp                             | afoe
+ * 26-11-29| 0.20| Header layout as in all files, comments and messages in English, English | cla
+ *         |     | work-file section names                                                  |
+ *---------+-----+--------------------------------------------------------------------------+------
+ *
+ * Architecture: a file of its own, SEPARATE from codegen.tc (not appended) -- as in the C++
+ * project (parsec.cpp calls codegen.cpp, not the other way round). Calls of codegen.tc
+ * functions across the file boundary use bare function prototypes without body (internal
+ * bsr/bl ABI, not "extern", which would mean CALLEXT into the C library). Real two-file build:
+ * codegen.tc with "-part" (no main of its own), ebnf.tc with "-part -runtime" (carries main()
+ * and the shared 68k core/I/O anchor). For quick tests during development both files are
+ * still concatenated into ONE qcc_p compilation; a prototype followed by the real definition
+ * in the same file is unproblematic (no "duplicate function").
+ *
+ * All QCC language workarounds of codegen.tc apply unchanged (numeric ASCII codes instead of
+ * character literals, strict int/bool distinction, no partial 2D array indexing -> flat 1D
+ * arrays, no escaped quotes in string literals -> byte helpers such as appendQuoteChar,
+ * "&&"/"||"/"?" as plain text in a string literal can trigger "logical-frame"/"conditional-
+ * frame mismatch" -> emitAndAnd/emitOrOr/emitQMark analogues where needed, declarations
+ * before functions, no variadic functions of its own).
+ *
+ * Port-specific adaptation: EOF sentinel. The original uses "char aktChar" and compares with
+ * the standard EOF (-1); without <stdio.h> it is the literal -1 here, and aktChar/lastChar/
+ * nextChar are deliberately "int" to tell -1 apart from every real byte value 0-255 (the
+ * usual C idiom, as with getchar()/fgetc()).
+ */
+
+/* ===========================================================================
+   PART 1: declarations (extern/enum/struct/global) -- must completely precede
+   PART 2 (functions), see the comment in codegen.tc.
+=========================================================================== */
+
+extern int strcmp(char* a, char* b);
+extern int strncmp(char* a, char* b, int n);
+extern int strlen(char* s);
+extern char* strchr(char* s, int c);
+extern char* strrchr(char* s, int c);
+extern char* strstr(char* hay, char* needle);
+extern void* memcpy(void* dst, void* src, int n);
+extern int isalpha(int c);
+extern int isalnum(int c);
+extern int isspace(int c);
+extern int printf(char* fmt, ...);
+extern void* fopen(char* path, char* mode);
+extern int fclose(void* fp);
+extern int fprintf(void* fp, char* fmt, ...);
+extern int fputc(int c, void* fp);
+extern int sprintf(char* buf, char* fmt, ...);
+extern char* strcat(char* dst, char* src);
+extern char* strcpy(char* dst, char* src);
+/* fgets/feof: line-wise reading of the .ebnf source or of an old work file
+   (loadPreservedTests/getAktLine/loadWorkfileAsGrammar). char* fgets(char*
+   buf, int size, void* fp) returns buf on success and 0 (NULL) at EOF or on
+   error -- exactly as in C. */
+extern char* fgets(char* buf, int size, void* fp);
+extern int fread(char* buf, int size, int n, void* fp);
+extern int feof(void* fp);
+extern void exit(int code);
+
+/* Constants of the original (see src/parsec.cpp) -- used as literals:
+     IDENT_LEN=32 (buffer 33)   FILENAME_LEN=64   IDENTLIST_MAX=1024
+     LEXTAB_LEN=1024            MAX_RULES=512     MAX_EDGES=2048
+     MAX_RULE_NAMES=512         MAX_TESTS=256     TEST_INPUT_LEN=256
+     WORKFILE_LINE=512          USER_CODE_LEN=1048576
+     LEXER_CFG_LEN=4096         CGEN_CFG_LEN=4096 LINESTACK_MAX=1024
+     CHARBUFFER_LEN=512         QUELLTEXT_BUF_SIZE=65536
+
+   TOKEN_* values (#define in the original, literal numbers here -- a QCC enum
+   would start at 0 while the original starts at 0x80/128, so deliberately no
+   enum, keeping the values identical; a precaution, not strictly required):
+     TOKEN_START=128(0x80) TOKEN_EQUAL=129 TOKEN_SEQ=130 TOKEN_OR=131
+     TOKEN_BLOCKON=132 TOKEN_BLOCKOFF=133 TOKEN_OPTIONON=134 TOKEN_OPTIONOFF=135
+     TOKEN_REPEATON=136 TOKEN_REPEATOFF=137 TOKEN_IDENT=138 TOKEN_LITERAL=139
+     TOKEN_QUOT=140 TOKEN_END=143(0x8F) TOKEN_EXIT=144(0x90) TOKEN_ERROR=145
+     TOKEN_RANGE=146
+
+   EOS=0 ('\0') EOL=10 ('\n') EOF_SENTINEL=-1 (see the file header) */
+
+struct TabEntry {
+	char ident[33];		/* IDENT_LEN + 1 */
+	char* mode;			/* "TS"/"NTS"/"RNG" -- persistent string literals, no buffers */
+	char TS[33];		/* IDENT_LEN + 1 */
+	int trueAction;
+	int falseAction;
+	int callAddr;
+	char rangeLo;
+	char rangeHi;
+	char ambigF;
+};
+
+struct RuleSym {
+	char name[33];		/* IDENT_LEN + 1 */
+	int addr;
+};
+
+struct Edge {
+	char from[33];		/* IDENT_LEN + 1 */
+	char to[33];
+};
+
+struct TestCase {
+	char input[256];	/* TEST_INPUT_LEN */
+	int expectOk;
+};
+
+/* Lexer-/Token-Zustand */
+int aktChar;
+int lastChar;
+int nextChar;
+int aktToken;
+int lastToken;
+int restartToken[16];
+char aktName[33];		/* IDENT_LEN + 1 */
+char lastName[33];
+char aktRule[33];
+char aktString[33];
+char lastString[33];
+
+/* files (see codegen.tc: FILE* is kept as void*) */
+void* fpIn;
+void* fpOut;
+void* fpLst;
+int aktTabIndex;
+int errorCnt;
+int tableReady;
+
+/* source collection buffer of the work file (block "EBNF-SOURCE") */
+char quelltextBuf[65536];		/* QUELLTEXT_BUF_SIZE */
+int quelltextLen;
+/* [EBNF-RAW-SOURCE]: the .ebnf VERBATIM, so that the work file carries the
+   original source and not only the version written back from the AST. */
+char rawEbnfBuf[65536];		/* QUELLTEXT_BUF_SIZE */
+int rawEbnfLen;
+
+/* listing line (rebuilt for each rule) */
+char lst[8192];
+
+/* parser table (core of the whole code generation) */
+struct TabEntry lexTab[1024];		/* LEXTAB_LEN */
+
+/* rule address resolution */
+struct RuleSym ruleSymbols[512];	/* MAX_RULES (raised from 256 on 2026-09-16) */
+int ruleSymbolCnt;
+
+/* left recursion detection */
+char currentDefRule[33];
+int firstPos;
+int lastFactorWasComplex;
+int lastFactorSkippable;
+int ambigFalseWarned;
+char ruleNameListFlat[16896];		/* MAX_RULE_NAMES * 33 = 512 * 33, flat (see codegen.tc: no partial 2D
+					   indexing) */
+int ruleNameListCnt;
+struct Edge firstEdges[2048];		/* MAX_EDGES (raised from 1024 on 2026-09-16) */
+int firstEdgeCnt;
+int dfsColor[512];			/* MAX_RULE_NAMES */
+char dfsPathFlat[16896];		/* MAX_RULE_NAMES * 33, flach */
+int dfsPathLen;
+int leftRecursionFound;
+
+/* "visited" of rebuildFirstEdgesFromTable(): a local STATIC int[LEXTAB_LEN]
+   in the original (pure scratch memory, cleared completely on every call, no
+   real persistence needed). Global here, like dfsColor above. */
+int rebuildVisited[1024];		/* LEXTAB_LEN */
+
+/* Hand parser of loadWorkfileAsGrammar() (see PART 4): current position in
+   the line being parsed. Deliberately GLOBAL instead of an int* output
+   parameter -- a single scalar pointer written through "*p = value" is not
+   yet proven in this QCC version (see execPosResult and execFrom). */
+int wfParsePos;
+
+/* stack machine (execFrom) */
+char* inputBuf;
+int inputLen;
+
+/* The original returns the new position through an "int* pos" output
+   parameter (execFrom(int startRow, int* pos)). A single scalar pointer is so
+   far only used INDEXED in this QCC version (ruleNullable[r] in codegen.tc),
+   never written through "*p = value" -- hence a global result field instead
+   of the pointer parameter (execFrom takes "pos" by value, see PART 2). */
+int execPosResult;
+
+/* work file / tests / USER-CODE / LEXER and CODEGEN configuration blocks */
+struct TestCase testCases[256];	/* MAX_TESTS */
+int testCaseCnt;
+char userCodeBuf[1048576];		/* USER_CODE_LEN */
+int userCodeLen;
+int userCodeTruncated;
+char lexerCfgBuf[4096];		/* LEXER_CFG_LEN */
+int lexerCfgLen;
+char cgenCfgBuf[4096];			/* CGEN_CFG_LEN */
+int cgenCfgLen;
+
+/* tsList/tsMode of writeWorkfile(): local STATIC 2D arrays in the original
+   (char[LEXTAB_LEN][IDENT_LEN+1] and char[LEXTAB_LEN][4]) -- global FLAT 1D
+   arrays here, like ruleNameListFlat. Needed anyway because tsSymbolIndexOf
+   (PART 4) expects a flat char*. */
+char tsListFlat[33792];		/* LEXTAB_LEN * (IDENT_LEN+1) = 1024*33 */
+char tsModeFlat[4096];		/* LEXTAB_LEN * 4 = 1024*4 */
+
+/* lineStack (for expression()/term(), see push/pop) */
+int lineStack[1024];			/* LINESTACK_MAX */
+int lineStackIndex;
+
+/* expression counter (listing formatting in expression()) */
+int expressionCount;
+
+/* lexical scanner (character-wise over sourceBuffer, refilled line by line
+   from fpIn with fgets) */
+int flagEOF;
+char sourceBuffer[512];		/* CHARBUFFER_LEN */
+char* sourcePtr;
+int flagStartLineComment;
+char* startLineCommentString;
+int flagRestLineComment;
+char* restLineCommendString;
+int flagBlockComment;
+int flagBlockCommentActive;
+char* startBlockCommandString;
+char* endBlockCommandString;
+int lineCnt;
+int charLen;
+char* readPtr;
+
+/* ===========================================================================
+   PART 2: functions
+=========================================================================== */
+
+/* Bare prototypes of the codegen.tc functions -- internal QCC ABI across
+   the file boundary, see the file header. Order and signatures as in
+   codegen.tc. */
+void astReset();
+int astMark();
+void astPushTS(char* text);
+void astPushRNG(char lo, char hi);
+void astPushNTS(char* name);
+void astGroupSeq(int mark);
+void astGroupAlt(int mark);
+void astWrapOpt();
+void astWrapRep();
+void astFinishRule(char* name);
+int lexParseConfig(char* buf);
+int cgenWantNative();
+int cgenParseConfig(char* buf);
+int actionsParseConfig(char* buf);
+int genParserC(char* path);
+int genParser68k(char* path);
+int genParser68kNative(char* path, char* baseName);
+void tcCopyBounded(char* dst, char* src, int maxlen);
+
+/* Forward declarations of its own (mutual recursion of the EBNF parser:
+   rule/expression/term/factor/block/repeat/option call each other -- as in
+   the C++ original). */
+void literal();
+void ident();
+void block();
+void repeat();
+void option();
+void factor();
+void term();
+void expression();
+void rule();
+void patchLocalTrue(int fromRow, int toRowExclusive, int target);
+void patchLocalFalse(int fromRow, int toRowExclusive, int target);
+void put();
+int getAktChar();
+char* getAktLine();
+void ebnfSyntax();
+void semantischeAnylyse();
+void lexikalischeAnalyse();
+void exitProgram(int exitCode);
+
+/* Like emitAndAnd/emitOrOr/emitQMark in codegen.tc: a QCC string literal can
+   neither contain an escaped quote NOR represent the one-character string
+   "\"" (the delimiter can never be content). The original appends exactly ONE
+   quote to a runtime buffer in several places -- here a direct byte helper
+   instead: appends ASCII 34 to the end of buf (buf must be NUL-terminated and
+   large enough). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    appendQuoteChar
+ * Description: Append a double quote (ASCII 34) to a NUL-terminated buffer; QCC string literals
+ *              cannot contain a quote.
+ * Parameter:   char* buf                             buffer, NUL-terminated and large enough
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void appendQuoteChar(char* buf) {
+	int n;
+	n = strlen(buf);
+	buf[n] = 34;
+	buf[n + 1] = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    isIdentChar
+ * Description: Check whether a character is valid in an identifier.
+ * Parameter:   int ch                                character to check
+ * Return:      int                                   nonzero if accepted
+ *-------------------------------------------------------------------------------------------------*/
+int isIdentChar(int ch) {
+	if (isalnum(ch) != 0 || ch == 95 || ch == 36) {		/* '_'=95 '$'=36 */
+		return 1;
+	} else {
+		return 0;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    isFirstIdentChar
+ * Description: Check whether a character may begin an identifier.
+ * Parameter:   int ch                                character to check
+ * Return:      int                                   nonzero if accepted
+ *-------------------------------------------------------------------------------------------------*/
+int isFirstIdentChar(int ch) {
+	if (isalpha(ch) != 0 || ch == 95 || ch == 36) {
+		return 1;
+	} else {
+		return 0;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    isLiteralDelimiter
+ * Description: Check whether a character delimits a literal.
+ * Parameter:   int ch                                character to check
+ * Return:      int                                   nonzero if accepted
+ *-------------------------------------------------------------------------------------------------*/
+int isLiteralDelimiter(int ch) {
+	if (ch == 34) {		/* '"' */
+		return 1;
+	} else {
+		return 0;
+	}
+}
+
+/* Remove the line end (\n and a possible Windows \r) -- work files may come
+   from both platforms. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    chompLine
+ * Description: Remove trailing line endings from a string.
+ * Parameter:   char* line                            input line or table row
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void chompLine(char* line) {
+	int len;
+	len = strlen(line);
+	while (len > 0 && (line[len - 1] == 10 || line[len - 1] == 13)) {
+		len = len - 1;
+		line[len] = 0;
+	}
+}
+
+/* Read the .ebnf unchanged into rawEbnfBuf. The original opens the file a
+   second time ("rb"); qclib does not distinguish text and binary, hence
+   "r" here. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    loadRawEbnf
+ * Description: Read the raw grammar source for the workfile.
+ * Parameter:   char* path                            file path
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void loadRawEbnf(char* path) {
+	void* raw;
+	int n;
+
+	rawEbnfLen = 0;
+	rawEbnfBuf[0] = 0;
+	raw = fopen(path, "r");
+	if (raw == 0) { return; }
+	n = fread(rawEbnfBuf, 1, 65535, raw);		/* QUELLTEXT_BUF_SIZE - 1 */
+	fclose(raw);
+	if (n < 0) { n = 0; }
+	rawEbnfLen = n;
+	rawEbnfBuf[rawEbnfLen] = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    appendQuelltext
+ * Description: Append text to the formatted grammar buffer.
+ * Parameter:   char* text                            text to append
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void appendQuelltext(char* text) {
+	int len;
+	len = strlen(text);
+	if (quelltextLen + len < 65535) {		/* QUELLTEXT_BUF_SIZE - 1 */
+		memcpy(&quelltextBuf[quelltextLen], text, len);
+		quelltextLen = quelltextLen + len;
+		quelltextBuf[quelltextLen] = 0;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    clearLst
+ * Description: Clear the listing buffer.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void clearLst() {
+	lst[0] = 0;
+}
+
+/* Original: strcat_s(lst, ..., " "); strcat_s(lst, ..., str); then pad with
+   blanks to "num" characters. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    addLst
+ * Description: Append text and padding to the listing buffer.
+ * Parameter:   char* str                             text to append
+ *              int num                               field width
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void addLst(char* str, int num) {
+	int i;
+	int pad;
+	strcat(lst, " ");
+	strcat(lst, str);
+	if (num > 0) {
+		pad = num - strlen(str);
+		i = 0;
+		while (i < pad) {
+			strcat(lst, " ");
+			i = i + 1;
+		}
+	}
+}
+
+/* Decode escape sequences in literals: \ddd (1-3 octal digits), \t \n \r,
+   \\ and \" (every other \x yields x). In place (original: read/write
+   pointers on the same buffer; the result is never longer than the input). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    decodeEscapes
+ * Description: Decode escapes in a literal in place.
+ * Parameter:   char* s                               input string
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void decodeEscapes(char* s) {
+	int r;
+	int w;
+	int v;
+	int n;
+	r = 0;
+	w = 0;
+	while (s[r] != 0) {
+		if (s[r] == 92 && s[r + 1] != 0) {		/* '\\'=92 */
+			r = r + 1;
+			if (s[r] >= 48 && s[r] <= 55) {		/* '0'..'7' */
+				v = 0;
+				n = 0;
+				while (n < 3 && s[r] >= 48 && s[r] <= 55) {
+					v = v * 8 + (s[r] - 48);
+					r = r + 1;
+					n = n + 1;
+				}
+				s[w] = v;
+				w = w + 1;
+			} else {
+				if (s[r] == 116) { s[w] = 9; }			/* 't' -> \t */
+				else if (s[r] == 110) { s[w] = 10; }		/* 'n' -> \n */
+				else if (s[r] == 114) { s[w] = 13; }		/* 'r' -> \r */
+				else { s[w] = s[r]; }				/* '\\' and '"' and everything else */
+				w = w + 1;
+				r = r + 1;
+			}
+		} else {
+			s[w] = s[r];
+			w = w + 1;
+			r = r + 1;
+		}
+	}
+	s[w] = 0;
+}
+
+/* Counterpart for the work file: encode control characters and the
+   backslash as \ooo, so that the line-based PARSER-TABLE stays robust. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    encodeTSField
+ * Description: Encode control characters for a workfile field.
+ * Parameter:   char* in                              input string
+ *              char* out                             destination buffer
+ *              int outMax                            destination capacity
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void encodeTSField(char* in, char* out, int outMax) {
+	int n;
+	int i;
+	int c;
+	n = 0;
+	i = 0;
+	while (in[i] != 0 && n < outMax - 5) {
+		c = in[i];
+		if (c < 32 || c == 127 || c == 92) {
+			n = n + sprintf(&out[n], "\\%03o", c);
+		} else {
+			out[n] = in[i];
+			n = n + 1;
+		}
+		i = i + 1;
+	}
+	out[n] = 0;
+}
+
+/* ===========================================================================
+   PART 3: table printing, address resolution, left recursion, stack machine
+=========================================================================== */
+
+/* Q9 terminals need only CR for a clean new line. The work files, however,
+   are deliberately formatted with a plain LF. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    consoleText
+ * Description: Write text to the console, ending a line with CR as Q9 terminals expect; work
+ *              files keep plain LF.
+ * Parameter:   char* text                            text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void consoleText(char* text) {
+	int i;
+	i = 0;
+	while (text[i] != 0) {
+		if (text[i] == 10) { putchar(13); }
+		else { putchar(text[i]); }
+		i = i + 1;
+	}
+}
+
+/* statString[-stat] of the original (a char[] indexed by negative status
+   values) is replaced by an if/else chain -- neither a globally initialized
+   "char x[] = ..." nor a char* variable assigned a string literal is proven in
+   this QCC version (string literals are only used DIRECTLY as function
+   arguments). For the same reason head0/head1/value0 (kept as const char* in
+   the original) are repeated as literals at every call site. STAT_TRUE=-1
+   STAT_FALSE=-2 STAT_ERROR=-3 STAT_NEXT=-4 STAT_NONE=-5 (from parsec.cpp,
+   literal numbers here). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    printLexTab
+ * Description: Print the parser table and write its listing.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void printLexTab() {
+	char trueStr[8];
+	char falseStr[8];
+	char addrStr[8];
+	char identDisp[35];		/* IDENT_LEN + 3 */
+	char tsDisp[35];
+	int i;
+	int stat;
+
+	printf("+-----+---------------------------------+-----+---------------------------------+------+----+----+\r");
+	printf("| Nr  | Rule                            | Mode| NTS/TS                          | Addr | T  | F  |\r");
+	fprintf(fpLst, "+-----+---------------------------------+-----+---------------------------------+------+----+----+\n");
+	fprintf(fpLst, "| Nr  | Rule                            | Mode| NTS/TS                          | Addr | T  | F  |\n");
+	i = 0;
+	while (i < aktTabIndex) {
+		if (strlen(lexTab[i].ident) != 0) {
+			printf("+-----+---------------------------------+-----+---------------------------------+------+----+----+\r");
+			fprintf(fpLst, "+-----+---------------------------------+-----+---------------------------------+------+----+----+\n");
+		}
+		stat = lexTab[i].trueAction;
+		if (stat < 0) {
+			if (stat == -1) { trueStr[0] = 84; trueStr[1] = 0; }
+			else if (stat == -2) { trueStr[0] = 70; trueStr[1] = 0; }
+			else if (stat == -3) { trueStr[0] = 69; trueStr[1] = 0; }
+			else if (stat == -4) { trueStr[0] = 78; trueStr[1] = 0; }
+			else { trueStr[0] = 45; trueStr[1] = 0; }
+		} else {
+			sprintf(trueStr, "%d", stat);
+		}
+		stat = lexTab[i].falseAction;
+		if (stat < 0) {
+			if (stat == -1) { falseStr[0] = 84; falseStr[1] = 0; }
+			else if (stat == -2) { falseStr[0] = 70; falseStr[1] = 0; }
+			else if (stat == -3) { falseStr[0] = 69; falseStr[1] = 0; }
+			else if (stat == -4) { falseStr[0] = 78; falseStr[1] = 0; }
+			else { falseStr[0] = 45; falseStr[1] = 0; }
+		} else {
+			sprintf(falseStr, "%d", stat);
+		}
+		if (strcmp(lexTab[i].mode, "NTS") == 0) {
+			if (lexTab[i].callAddr >= 0) {
+				sprintf(addrStr, "%d", lexTab[i].callAddr);
+			} else {
+				/* "???" as a string literal triggers the known "?" problem (see emitQMark
+				   in codegen.tc) -- hence direct byte assignment. */
+				addrStr[0] = 63; addrStr[1] = 63; addrStr[2] = 63; addrStr[3] = 0;
+			}
+		} else {
+			sprintf(addrStr, "-");
+		}
+		if (strlen(lexTab[i].ident) != 0) {
+			sprintf(identDisp, "<%s>", lexTab[i].ident);
+		} else {
+			identDisp[0] = 0;
+		}
+		if (strcmp(lexTab[i].mode, "NTS") == 0) {
+			sprintf(tsDisp, "<%s>", lexTab[i].TS);
+		} else {
+			tcCopyBounded(tsDisp, lexTab[i].TS, 32);
+		}
+		printf("| %-4d| %-32s| %-4s| %-32s| %-5s| %-3s| %-3s|\r", i, identDisp, lexTab[i].mode, tsDisp, addrStr, trueStr, falseStr);
+		fprintf(fpLst, "| %-4d| %-32s| %-4s| %-32s| %-5s| %-3s| %-3s|\n", i, identDisp, lexTab[i].mode, tsDisp, addrStr, trueStr, falseStr);
+		i = i + 1;
+	}
+	printf("+-----+---------------------------------+-----+---------------------------------+------+----+----+\r");
+	fprintf(fpLst, "+-----+---------------------------------+-----+---------------------------------+------+----+----+\n");
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    resolveCallAddresses
+ * Description: Resolve rule references to parser-table addresses.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void resolveCallAddresses() {
+	int i;
+	int j;
+	int found;
+
+	ruleSymbolCnt = 0;
+	i = 0;
+	while (i < aktTabIndex) {
+		/* 2026-09-16: REPORT the overflow instead of skipping silently -- before,
+		   excess rules were dropped without a word and only a misleading
+		   "references undefined rule" followed. */
+		if (strlen(lexTab[i].ident) != 0 && ruleSymbolCnt >= 512) {
+			printf("ERROR: too many rules (MAX_RULES=512) -- rule is dropped\n");
+		}
+		if (strlen(lexTab[i].ident) != 0 && ruleSymbolCnt < 512) {
+			tcCopyBounded(ruleSymbols[ruleSymbolCnt].name, lexTab[i].ident, 32);
+			ruleSymbols[ruleSymbolCnt].addr = i;
+			ruleSymbolCnt = ruleSymbolCnt + 1;
+		}
+		i = i + 1;
+	}
+
+	i = 0;
+	while (i < aktTabIndex) {
+		if (strcmp(lexTab[i].mode, "NTS") == 0) {
+			found = -1;
+			j = 0;
+			while (j < ruleSymbolCnt) {
+				if (strcmp(ruleSymbols[j].name, lexTab[i].TS) == 0) {
+					found = ruleSymbols[j].addr;
+					break;
+				}
+				j = j + 1;
+			}
+			lexTab[i].callAddr = found;
+			if (found < 0) {
+				printf("ERROR: line %d references undefined rule '%s'\r", i, lexTab[i].TS);
+				errorCnt = errorCnt + 1;
+			}
+		} else {
+			lexTab[i].callAddr = -1;
+		}
+		i = i + 1;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    addRuleNameIfNew
+ * Description: Add a rule name if it is not already recorded.
+ * Parameter:   char* name                            rule name
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void addRuleNameIfNew(char* name) {
+	int i;
+	i = 0;
+	while (i < ruleNameListCnt) {
+		if (strcmp(&ruleNameListFlat[i * 33], name) == 0) { return; }
+		i = i + 1;
+	}
+	if (ruleNameListCnt >= 512) {		/* MAX_RULE_NAMES */
+		printf("ERROR: too many rule names (MAX_RULE_NAMES=512)\n");
+	}
+	if (ruleNameListCnt < 512) {		/* MAX_RULE_NAMES */
+		tcCopyBounded(&ruleNameListFlat[ruleNameListCnt * 33], name, 32);
+		ruleNameListCnt = ruleNameListCnt + 1;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    addFirstEdge
+ * Description: Record an edge in the first-position graph.
+ * Parameter:   char* from                            source rule name
+ *              char* to                              destination rule name
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void addFirstEdge(char* from, char* to) {
+	if (firstEdgeCnt >= 2048) {		/* MAX_EDGES */
+		printf("ERROR: too many FIRST edges (MAX_EDGES=2048)\n");
+	}
+	if (firstEdgeCnt < 2048) {		/* MAX_EDGES */
+		tcCopyBounded(firstEdges[firstEdgeCnt].from, from, 32);
+		tcCopyBounded(firstEdges[firstEdgeCnt].to, to, 32);
+		firstEdgeCnt = firstEdgeCnt + 1;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    findRuleNameIndex
+ * Description: Find a rule name in the graph.
+ * Parameter:   char* name                            rule name
+ * Return:      int                                   rule index, or -1 when absent
+ *-------------------------------------------------------------------------------------------------*/
+int findRuleNameIndex(char* name) {
+	int i;
+	i = 0;
+	while (i < ruleNameListCnt) {
+		if (strcmp(&ruleNameListFlat[i * 33], name) == 0) { return i; }
+		i = i + 1;
+	}
+	return -1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    printCyclePath
+ * Description: Report a detected recursion cycle.
+ * Parameter:   int targetIdx                         cycle target index
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void printCyclePath(int targetIdx) {
+	int i;
+	int startPos;
+	startPos = 0;
+	i = 0;
+	while (i < dfsPathLen) {
+		if (strcmp(&dfsPathFlat[i * 33], &ruleNameListFlat[targetIdx * 33]) == 0) {
+			startPos = i;
+			break;
+		}
+		i = i + 1;
+	}
+	printf("ERROR: LEFT RECURSION detected: ");
+	i = startPos;
+	while (i < dfsPathLen) {
+		printf("%s -> ", &dfsPathFlat[i * 33]);
+		i = i + 1;
+	}
+	printf("%s\r", &ruleNameListFlat[targetIdx * 33]);
+	leftRecursionFound = 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    dfsVisit
+ * Description: Visit first-position graph edges for cycle detection.
+ * Parameter:   int idx                               rule index
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void dfsVisit(int idx) {
+	int i;
+	int targetIdx;
+
+	dfsColor[idx] = 1;
+	tcCopyBounded(&dfsPathFlat[dfsPathLen * 33], &ruleNameListFlat[idx * 33], 32);
+	dfsPathLen = dfsPathLen + 1;
+
+	i = 0;
+	while (i < firstEdgeCnt) {
+		if (strcmp(firstEdges[i].from, &ruleNameListFlat[idx * 33]) == 0) {
+			targetIdx = findRuleNameIndex(firstEdges[i].to);
+			if (targetIdx >= 0) {
+				if (dfsColor[targetIdx] == 1) {
+					printCyclePath(targetIdx);
+					errorCnt = errorCnt + 1;
+				} else if (dfsColor[targetIdx] == 0) {
+					dfsVisit(targetIdx);
+				}
+			}
+		}
+		i = i + 1;
+	}
+
+	dfsPathLen = dfsPathLen - 1;
+	dfsColor[idx] = 2;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    checkLeftRecursion
+ * Description: Check the first-position graph for left recursion.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void checkLeftRecursion() {
+	int i;
+	i = 0;
+	while (i < ruleNameListCnt) {
+		dfsColor[i] = 0;
+		i = i + 1;
+	}
+	i = 0;
+	while (i < ruleNameListCnt) {
+		if (dfsColor[i] == 0) {
+			dfsPathLen = 0;
+			dfsVisit(i);
+		}
+		i = i + 1;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    extractLiteralText
+ * Description: Copy the contents of a quoted literal.
+ * Parameter:   char* quoted                          quoted literal
+ *              char* out                             destination buffer
+ *              int outMax                            destination capacity
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void extractLiteralText(char* quoted, char* out, int outMax) {
+	int len;
+	int n;
+	len = strlen(quoted);
+	n = len - 2;		/* without the two enclosing quotes */
+	if (n < 0) { n = 0; }
+	if (n > outMax - 1) { n = outMax - 1; }
+	tcCopyBounded(out, &quoted[1], n);
+}
+
+/* Original signature: int execFrom(int startRow, int* pos) -- returns the
+   new position through the output parameter. Here: "pos" by value, result in
+   the global execPosResult (see its declaration in PART 1). "while (true)"
+   instead of "while (1)": a bare integer literal as condition is not proven
+   (the language strictly separates int and bool), while "true"/"false" are
+   real keywords of the QCC grammar. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    execFrom
+ * Description: Execute the parser table from a row and input position.
+ * Parameter:   int startRow                          starting table row
+ *              int pos                               input position, updated on success
+ * Return:      int                                   nonzero when the input matches
+ *-------------------------------------------------------------------------------------------------*/
+int execFrom(int startRow, int pos) {
+	int row;
+	int curPos;
+	int matched;
+	int next;
+	char lit[33];
+	int litLen;
+	int subPos;
+
+	row = startRow;
+	curPos = pos;
+
+	while (true) {
+		matched = 0;
+
+		if (strcmp(lexTab[row].mode, "TS") == 0) {
+			extractLiteralText(lexTab[row].TS, lit, 33);
+			litLen = strlen(lit);
+			if (curPos + litLen <= inputLen && strncmp(&inputBuf[curPos], lit, litLen) == 0) {
+				matched = 1;
+				curPos = curPos + litLen;
+			}
+		} else if (strcmp(lexTab[row].mode, "RNG") == 0) {
+			if (curPos < inputLen && inputBuf[curPos] >= lexTab[row].rangeLo && inputBuf[curPos] <= lexTab[row].rangeHi) {
+				matched = 1;
+				curPos = curPos + 1;
+			}
+		} else if (strcmp(lexTab[row].mode, "NTS") == 0) {
+			if (lexTab[row].callAddr < 0) {
+				printf("RUNTIME ERROR: call of an undefined rule in line %d\r", row);
+				return 0;
+			}
+			subPos = curPos;
+			if (execFrom(lexTab[row].callAddr, subPos) != 0) {
+				matched = 1;
+				curPos = execPosResult;
+			} else {
+				matched = 0;
+			}
+		} else {
+			printf("RUNTIME ERROR: unknown mode '%s' in line %d\r", lexTab[row].mode, row);
+			return 0;
+		}
+
+		if (matched != 0) { next = lexTab[row].trueAction; } else { next = lexTab[row].falseAction; }
+
+		if (next == -1) {		/* STAT_TRUE */
+			execPosResult = curPos;
+			return 1;
+		}
+		if (next == -2 || next == -3) {		/* STAT_FALSE / STAT_ERROR */
+			return 0;
+		}
+		if (next < 0) {
+			printf("RUNTIME ERROR: unexpected status %d in line %d\r", next, row);
+			return 0;
+		}
+		row = next;
+	}
+}
+
+/* ===========================================================================
+   PART 4: work file (USER-CODE/LEXER/CODEGEN raw blocks, TS symbol table)
+=========================================================================== */
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    appendUserCodeLine
+ * Description: Append a line to the preserved user-code block.
+ * Parameter:   char* line                            input line or table row
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void appendUserCodeLine(char* line) {
+	int n;
+	n = strlen(line);
+	if (userCodeLen + n + 2 >= 1048576) {		/* USER_CODE_LEN */
+		userCodeTruncated = 1;
+		return;
+	}
+	memcpy(&userCodeBuf[userCodeLen], line, n);
+	userCodeLen = userCodeLen + n;
+	userCodeBuf[userCodeLen] = 10;
+	userCodeLen = userCodeLen + 1;
+	userCodeBuf[userCodeLen] = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    appendLexerCfgLine
+ * Description: Append a line to the preserved lexer configuration.
+ * Parameter:   char* line                            input line or table row
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void appendLexerCfgLine(char* line) {
+	int n;
+	n = strlen(line);
+	if (lexerCfgLen + n + 2 >= 4096) {		/* LEXER_CFG_LEN */
+		printf("WARNING: [LEXER] block larger than %d bytes -- rest ignored.\r", 4095);
+		return;
+	}
+	memcpy(&lexerCfgBuf[lexerCfgLen], line, n);
+	lexerCfgLen = lexerCfgLen + n;
+	lexerCfgBuf[lexerCfgLen] = 10;
+	lexerCfgLen = lexerCfgLen + 1;
+	lexerCfgBuf[lexerCfgLen] = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    appendCgenCfgLine
+ * Description: Append a line to the preserved code-generation configuration.
+ * Parameter:   char* line                            input line or table row
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void appendCgenCfgLine(char* line) {
+	int n;
+	n = strlen(line);
+	if (cgenCfgLen + n + 2 >= 4096) {		/* CGEN_CFG_LEN */
+		printf("WARNING: [CODEGEN] block larger than %d bytes -- rest ignored.\r", 4095);
+		return;
+	}
+	memcpy(&cgenCfgBuf[cgenCfgLen], line, n);
+	cgenCfgLen = cgenCfgLen + n;
+	cgenCfgBuf[cgenCfgLen] = 10;
+	cgenCfgLen = cgenCfgLen + 1;
+	cgenCfgBuf[cgenCfgLen] = 0;
+}
+
+/* Original signature: int tsSymbolIndexOf(char tsList[][IDENT_LEN+1], int
+   tsCnt, const char* sym) -- a 2D array parameter is not possible, hence a
+   flat array with the fixed width 33 (IDENT_LEN+1), like ruleNameListFlat. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tsSymbolIndexOf
+ * Description: Find a terminal symbol in a table.
+ * Parameter:   char* tsListFlat                      terminal symbol table
+ *              int tsCnt                             number of symbols
+ *              char* sym                             symbol to find
+ * Return:      int                                   symbol index, or -1 when absent
+ *-------------------------------------------------------------------------------------------------*/
+int tsSymbolIndexOf(char* tsListFlat, int tsCnt, char* sym) {
+	int i;
+	i = 0;
+	while (i < tsCnt) {
+		if (strcmp(&tsListFlat[i * 33], sym) == 0) { return i; }
+		i = i + 1;
+	}
+	return -1;
+}
+
+/* Write the complete work file. fp must already be open for "w" (open it
+   only AFTER loadPreservedTests(), otherwise the old TESTS block is gone).
+
+   QCC adaptations compared with the original:
+   (1) tsList/tsMode: see tsListFlat/tsModeFlat in PART 1.
+   (2) Every place where the original writes a quote or a LITERAL backslash
+       letter sequence (as TEXT, not as escape -- e.g. "\ooo" or "\t\r\n" in
+       an example configuration) is rebuilt: a quote can never be part of a
+       QCC string literal -- workaround fputc(34, fp). A literal backslash
+       letter sequence is even trickier: QCC's own string-literal decoder
+       (tcDecodeStringLit in qcc.lextab) swallows EVERY backslash together
+       with the next character (it becomes an escape byte or -- if the next
+       character is not t/n/r/0 -- simply the next character WITHOUT the
+       backslash). A literal backslash survives only as the LAST character
+       before the closing quote. Therefore backslash and letter are written
+       in TWO SEPARATE calls (fputc(92, fp), then a separate fprintf/fputc
+       for the letter), so they never meet in the same literal. The TWO real
+       tab characters in the USER-CODE example text below (a plain "\t", not
+       double-escaped as in parsec.cpp) are REAL tabs (indentation of an
+       assembler example) and use the normal escape decoding.
+   (3) Ternary expressions as fprintf arguments are avoided on purpose: an
+       int condition needs "!= 0" anyway, and a char* variable assigned
+       either a field OR a string literal is unproven -- complete if/else
+       branches with duplicated fprintf calls instead (string literals stay
+       direct function arguments, the only proven case). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    writeWorkfile
+ * Description: Write parser tables and preserved data to a workfile.
+ * Parameter:   void* fp                              output stream
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void writeWorkfile(void* fp) {
+	int i;
+	int tsCnt;
+	char enc[72];		/* 2*IDENT_LEN+8 = 2*32+8 */
+	int rngLo;
+	int rngHi;
+
+	tsCnt = 0;
+
+	fprintf(fp, "#================================================================================\n");
+	fprintf(fp, "# EBNF work file generated by the parser generator.\n");
+	fprintf(fp, "# The [TESTS] and [USER-CODE] sections can be edited and are preserved\n");
+	fprintf(fp, "# when regenerating this file.\n");
+	fprintf(fp, "# User code and generation options are stored in separate sections.\n");
+	fprintf(fp, "# When an EBNF file exists it defines the grammar; otherwise the parser\n");
+	fprintf(fp, "# table in this file can be loaded directly.\n");
+	fprintf(fp, "#================================================================================\n\n");
+
+	/* Block 1: EBNF-SOURCE (recorded while rule() parses) */
+	fprintf(fp, "[EBNF-SOURCE]\n");
+	fprintf(fp, "%s", quelltextBuf);
+	if (quelltextLen > 0 && quelltextBuf[quelltextLen - 1] != 10) {		/* EOL */
+		fprintf(fp, "\n");
+	}
+	fprintf(fp, "[END]\n\n");
+
+	/* Block 1b: EBNF-RAW-SOURCE (the input file unchanged) */
+	fprintf(fp, "[EBNF-RAW-SOURCE]\n");
+	if (rawEbnfLen > 0) {
+		fprintf(fp, "%s", rawEbnfBuf);
+	}
+	fprintf(fp, "\n[END]\n\n");
+
+	/* Block 2: TS-SYMBOL-TABLE (distinct terminals, order = first occurrence) */
+	i = 0;
+	while (i < aktTabIndex) {
+		if ((strcmp(lexTab[i].mode, "TS") == 0 || strcmp(lexTab[i].mode, "RNG") == 0)
+			&& tsSymbolIndexOf(tsListFlat, tsCnt, lexTab[i].TS) < 0 && tsCnt < 1024) {
+			tcCopyBounded(&tsListFlat[tsCnt * 33], lexTab[i].TS, 32);
+			tcCopyBounded(&tsModeFlat[tsCnt * 4], lexTab[i].mode, 3);
+			tsCnt = tsCnt + 1;
+		}
+		i = i + 1;
+	}
+	fprintf(fp, "[TS-SYMBOL-TABLE]\n");
+	fprintf(fp, "# nr  typ  symbol\n");
+	i = 0;
+	while (i < tsCnt) {
+		encodeTSField(&tsListFlat[i * 33], enc, 72);
+		fprintf(fp, "%-4d %-4s %s\n", i, &tsModeFlat[i * 4], enc);
+		i = i + 1;
+	}
+	fprintf(fp, "[END]\n\n");
+
+	/* Block 3: NTS-SYMBOL-TABLE (= ruleSymbols: rule name + start line) */
+	fprintf(fp, "[NTS-SYMBOL-TABLE]\n");
+	fprintf(fp, "# index  starting line  name\n");
+	i = 0;
+	while (i < ruleSymbolCnt) {
+		fprintf(fp, "%-4d %-11d %s\n", i, ruleSymbols[i].addr, ruleSymbols[i].name);
+		i = i + 1;
+	}
+	fprintf(fp, "[END]\n\n");
+
+	/* Block 4: PARSER-TABLE (integer values 1:1 as stored internally, symbol = rest of the line) */
+	fprintf(fp, "[PARSER-TABLE]\n");
+	fprintf(fp, "# line true false addr rngLo rngHi rule mode symbol\n");
+	fprintf(fp, "# Control characters and backslashes in symbols use octal escapes.\n");
+	i = 0;
+	while (i < aktTabIndex) {
+		encodeTSField(lexTab[i].TS, enc, 72);
+		if (strcmp(lexTab[i].mode, "RNG") == 0) {
+			rngLo = (int) lexTab[i].rangeLo;
+			rngHi = (int) lexTab[i].rangeHi;
+		} else {
+			rngLo = 0;
+			rngHi = 0;
+		}
+		/* Split into TWO fprintf calls: the CALLEXT mechanism for variadic extern
+		   calls allows at most 8 stack arguments -- nine values in one call
+		   (i/true/false/addr/rngLo/rngHi/ident/mode/enc) exceed that. */
+		fprintf(fp, "%-5d %-5d %-5d %-5d %-5d %-5d ",
+			i, lexTab[i].trueAction, lexTab[i].falseAction, lexTab[i].callAddr, rngLo, rngHi);
+		if (strlen(lexTab[i].ident) != 0) {
+			fprintf(fp, "%-16s %-4s %s\n", lexTab[i].ident, lexTab[i].mode, enc);
+		} else {
+			fprintf(fp, "%-16s %-4s %s\n", "-", lexTab[i].mode, enc);
+		}
+		i = i + 1;
+	}
+	fprintf(fp, "[END]\n\n");
+
+	/* Block 5: TESTS (preserved from the old work file, written back unchanged) */
+	fprintf(fp, "[TESTS]\n");
+	fprintf(fp, "# TEST ");
+	fputc(34, fp);
+	fprintf(fp, "<input>");
+	fputc(34, fp);
+	fprintf(fp, " OK|FAIL -- executed automatically during each run.\n");
+	i = 0;
+	while (i < testCaseCnt) {
+		fprintf(fp, "TEST ");
+		fputc(34, fp);
+		fprintf(fp, "%s", testCases[i].input);
+		fputc(34, fp);
+		if (testCases[i].expectOk != 0) {
+			fprintf(fp, " OK\n");
+		} else {
+			fprintf(fp, " FAIL\n");
+		}
+		i = i + 1;
+	}
+	fprintf(fp, "[END]\n");
+
+	/* Block 6: LEXER configuration (kept raw; see lexParseConfig in codegen.tc) */
+	fprintf(fp, "\n[LEXER]\n");
+	if (lexerCfgLen == 0) {
+		fprintf(fp, "# Optional whitespace and comment handling in the generated parser.\n");
+		fprintf(fp, "# WHITESPACE = ");
+		fputc(34, fp);
+		fprintf(fp, " ");
+		fputc(92, fp); fprintf(fp, "t");
+		fputc(92, fp); fprintf(fp, "r");
+		fputc(92, fp); fprintf(fp, "n");
+		fputc(34, fp);
+		fprintf(fp, "\n");
+		fprintf(fp, "# TOKEN ident            (the rule is lexical and characters must be adjacent)\n");
+		fprintf(fp, "# COMMENT LINE = ");
+		fputc(34, fp); fprintf(fp, "//"); fputc(34, fp);
+		fprintf(fp, "\n");
+		fprintf(fp, "# COMMENT BLOCK = ");
+		fputc(34, fp); fprintf(fp, "(*"); fputc(34, fp);
+		fprintf(fp, " ");
+		fputc(34, fp); fprintf(fp, "*)"); fputc(34, fp);
+		fprintf(fp, "          (NESTED enables nesting)\n");
+	} else {
+		fprintf(fp, "%s", lexerCfgBuf);
+	}
+	fprintf(fp, "[END]\n");
+
+	/* Block 6b: CODEGEN options (kept raw, parsed by cgenParseConfig()) */
+	fprintf(fp, "\n[CODEGEN]\n");
+	if (cgenCfgLen == 0) {
+		fprintf(fp, "# Optional code-generation settings.\n");
+		fprintf(fp, "# Additional target-specific assembly output can be selected here.\n");
+		fprintf(fp, "# M68K PSECT = name      (section name; default: <basename>_p)\n");
+	} else {
+		fprintf(fp, "%s", cgenCfgBuf);
+	}
+	fprintf(fp, "[END]\n");
+
+	/* Block 7: USER-CODE. Deliberately kept raw. */
+	fprintf(fp, "\n[USER-CODE]\n");
+	if (userCodeLen == 0) {
+		fprintf(fp, "# Semantic action example:\n");
+		fprintf(fp, "# ACTION AFTER <rule> CALL <name>\n");
+		fprintf(fp, "# ROUTINE C <name>\n");
+		fprintf(fp, "# void <name>(const char* start, const char* end) { /* ... */ }\n");
+		fprintf(fp, "# END\n");
+		fprintf(fp, "# ROUTINE M68K <name>\n");
+		fprintf(fp, "# <name>:\t; a0 points to the end of matched text and must be preserved\n");
+		fprintf(fp, "#\trts\n");
+		fprintf(fp, "# END\n");
+	} else {
+		fprintf(fp, "%s", userCodeBuf);
+		if (userCodeTruncated != 0) {
+			fprintf(fp, "# WARNING: input was larger than %d bytes.\n", 1048575);		/* USER_CODE_LEN - 1 */
+		}
+	}
+	fprintf(fp, "[END]\n");
+}
+
+/* Case B: rebuild the edges of the left-recursion check from the LOADED
+   table -- counterpart of the normal determination during parsing (through
+   the firstPos flag). Idea: a failure never consumes input -- everything
+   reachable from the rule start ONLY through falseAction edges is at the
+   "first position" of the rule. Every NTS line on this path yields an edge
+   rule -> target rule. The original uses C++ "for"/"continue" -- implemented
+   with while here (no continue: the trailing increment "r = r + 1" would
+   otherwise have to be repeated before every continue). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    rebuildFirstEdgesFromTable
+ * Description: Rebuild the first-position graph from a loaded table.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void rebuildFirstEdgesFromTable() {
+	int r;
+	int row;
+	int i;
+
+	firstEdgeCnt = 0;
+	ruleNameListCnt = 0;
+	r = 0;
+	while (r < aktTabIndex) {
+		if (strlen(lexTab[r].ident) != 0) {
+			addRuleNameIfNew(lexTab[r].ident);
+			i = 0;
+			while (i < aktTabIndex) {
+				rebuildVisited[i] = 0;
+				i = i + 1;
+			}
+			row = r;
+			while (row >= 0 && row < aktTabIndex && rebuildVisited[row] == 0) {
+				rebuildVisited[row] = 1;
+				if (strcmp(lexTab[row].mode, "NTS") == 0) {
+					addFirstEdge(lexTab[r].ident, lexTab[row].TS);
+				}
+				row = lexTab[row].falseAction;
+			}
+		}
+		r = r + 1;
+	}
+}
+
+/* Hand-parser helpers of loadWorkfileAsGrammar() (instead of sscanf): the
+   original reads a PARSER-TABLE line with ONE large sscanf("%d %d %d %d %d %d
+   %32s %7s %n", ...) -- nine output parameters in ONE call. That is not
+   possible here for TWO reasons: (1) CALLEXT allows at most 8 stack
+   arguments; (2) int* output parameters written through "*p = value" are not
+   proven in this QCC version. Instead a simple hand parser with the global
+   parse position wfParsePos (PART 1), matching the line format of
+   writeWorkfile ("%-5d ... %-16s %-4s %s\n" -- six blank-padded integers;
+   a "%-Ns" field is simply "text up to the next blank" when parsed back, the
+   rest of the line stays untouched). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    wfSkipSpaces
+ * Description: Advance the global work-file parse position wfParsePos over blanks.
+ * Parameter:   char* line                            line being parsed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void wfSkipSpaces(char* line) {
+	while (line[wfParsePos] == 32) { wfParsePos = wfParsePos + 1; }		/* ' ' */
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    wfParseInt
+ * Description: Parse a signed decimal integer at wfParsePos and advance the position.
+ * Parameter:   char* line                            line being parsed
+ * Return:      int                                   parsed value
+ *-------------------------------------------------------------------------------------------------*/
+int wfParseInt(char* line) {
+	int neg;
+	int v;
+	wfSkipSpaces(line);
+	neg = 0;
+	if (line[wfParsePos] == 45) { neg = 1; wfParsePos = wfParsePos + 1; }		/* '-' */
+	v = 0;
+	while (line[wfParsePos] >= 48 && line[wfParsePos] <= 57) {		/* '0'..'9' */
+		v = v * 10 + (line[wfParsePos] - 48);
+		wfParsePos = wfParsePos + 1;
+	}
+	if (neg != 0) { v = 0 - v; }
+	return v;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    wfParseToken
+ * Description: Copy the blank-delimited token at wfParsePos into a buffer and advance the
+ *              position.
+ * Parameter:   char* line                            line being parsed
+ *              char* out                             destination buffer
+ *              int outMax                            maximum number of characters
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void wfParseToken(char* line, char* out, int outMax) {
+	int n;
+	wfSkipSpaces(line);
+	n = 0;
+	while (line[wfParsePos] != 0 && line[wfParsePos] != 32 && n < outMax - 1) {
+		out[n] = line[wfParsePos];
+		n = n + 1;
+		wfParsePos = wfParsePos + 1;
+	}
+	out[n] = 0;
+}
+
+/* Case B: load the PARSER-TABLE and EBNF-SOURCE blocks directly from the
+   work file (no .ebnf present). Returns 1 on success, 0 if the file is not a
+   work file in the current format (no [PARSER-TABLE] block found) or not
+   readable. blk is a plain int instead of the anonymous local enum of the
+   original (0=NONE 1=SOURCE 2=PARSERTAB 3=OTHER) -- anonymous local enums are
+   not proven in this QCC version. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    loadWorkfileAsGrammar
+ * Description: Load a parser table from a workfile.
+ * Parameter:   char* path                            file path
+ * Return:      int                                   load status
+ *-------------------------------------------------------------------------------------------------*/
+int loadWorkfileAsGrammar(char* path) {
+	void* fp;
+	char line[512];		/* WORKFILE_LINE */
+	int blk;
+	int rowsLoaded;
+	int nr;
+	int tA;
+	int fA;
+	int addr;
+	int lo;
+	int hi;
+	char identBuf[33];
+	char modeBuf[8];
+	int lineLen;
+
+	blk = 0;
+	rowsLoaded = 0;
+
+	fp = fopen(path, "r");
+	if (fp == 0) { return 0; }
+
+	aktTabIndex = 0;
+	quelltextLen = 0;
+	quelltextBuf[0] = 0;
+	rawEbnfLen = 0;
+	rawEbnfBuf[0] = 0;
+
+	while (fgets(line, 512, fp) != 0) {
+		chompLine(line);
+		if (line[0] == 91) {		/* '[' */
+			if (strncmp(line, "[EBNF-SOURCE]", 13) == 0) { blk = 1; }
+			else if (strncmp(line, "[EBNF-RAW-SOURCE]", 17) == 0) { blk = 4; }
+			else if (strncmp(line, "[PARSER-TABLE]", 14) == 0) { blk = 2; }
+			else { blk = 3; }
+			continue;
+		}
+		if (blk == 1) {
+			appendQuelltext(line);
+			appendQuelltext("\n");
+		} else if (blk == 4) {
+			lineLen = strlen(line);
+			if (rawEbnfLen + lineLen + 1 < 65535) {		/* QUELLTEXT_BUF_SIZE - 1 */
+				/* memcpy, not strcpy: qclib has no strcpy (only strncpy), and ql68
+				   reports that only when the 68k module is linked. */
+				memcpy(&rawEbnfBuf[rawEbnfLen], line, lineLen);
+				rawEbnfLen = rawEbnfLen + lineLen;
+				rawEbnfBuf[rawEbnfLen] = 10;		/* EOL */
+				rawEbnfLen = rawEbnfLen + 1;
+				rawEbnfBuf[rawEbnfLen] = 0;
+			}
+		} else if (blk == 2) {
+			if (line[0] != 35 && line[0] != 0 && aktTabIndex < 1024) {		/* '#' / EOS / LEXTAB_LEN */
+				wfParsePos = 0;
+				nr = wfParseInt(line);
+				tA = wfParseInt(line);
+				fA = wfParseInt(line);
+				addr = wfParseInt(line);
+				lo = wfParseInt(line);
+				hi = wfParseInt(line);
+				wfParseToken(line, identBuf, 33);
+				wfParseToken(line, modeBuf, 8);
+				wfSkipSpaces(line);
+
+				if (strcmp(modeBuf, "TS") == 0 || strcmp(modeBuf, "NTS") == 0 || strcmp(modeBuf, "RNG") == 0) {
+					if (strcmp(identBuf, "-") == 0) {
+						/* "lexTab[aktTabIndex].ident[0] = 0;" (arr[i].field[j] as assignment
+						   target) is rejected by the frontend -- write an empty buffer
+						   through the proven tcCopyBounded instead. */
+						tcCopyBounded(lexTab[aktTabIndex].ident, "", 32);
+					} else {
+						tcCopyBounded(lexTab[aktTabIndex].ident, identBuf, 32);
+					}
+					if (strcmp(modeBuf, "TS") == 0) { lexTab[aktTabIndex].mode = "TS"; }
+					else if (strcmp(modeBuf, "NTS") == 0) { lexTab[aktTabIndex].mode = "NTS"; }
+					else { lexTab[aktTabIndex].mode = "RNG"; }
+					lexTab[aktTabIndex].trueAction = tA;
+					lexTab[aktTabIndex].falseAction = fA;
+					lexTab[aktTabIndex].callAddr = addr;
+					lexTab[aktTabIndex].rangeLo = (char) lo;
+					lexTab[aktTabIndex].rangeHi = (char) hi;
+					lexTab[aktTabIndex].ambigF = 0;
+					tcCopyBounded(lexTab[aktTabIndex].TS, &line[wfParsePos], 32);
+					decodeEscapes(lexTab[aktTabIndex].TS);
+					aktTabIndex = aktTabIndex + 1;
+					rowsLoaded = rowsLoaded + 1;
+				} else {
+					printf("ERROR: work file line %d: unknown mode '%s'\r", nr, modeBuf);
+					errorCnt = errorCnt + 1;
+				}
+			}
+		}
+	}
+	fclose(fp);
+
+	if (rowsLoaded == 0) {
+		/* "?" as plain text in a string literal triggers the known
+		   "conditional-frame mismatch" problem -- hence phrased without a
+		   question mark. */
+		printf("ERROR: '%s' contains no [PARSER-TABLE] block (old CSV file?)\r", path);
+		return 0;
+	}
+	return 1;
+}
+
+/* Run all TEST lines through the stack machine and compare with the
+   expected result. Returns the number of MISMATCHes (0 = all green). The
+   original calls execFrom(0, &pos) with an int* output parameter -- the port
+   of execFrom takes "pos" by value and returns the new position in the global
+   execPosResult, hence execFrom(0, 0) followed by reading execPosResult.
+   Ternary OK/FAIL selection as function argument is avoided -- complete
+   if/else branches instead. Quotes around the test input are written with
+   the built-in putchar(34), because the destination is STDOUT (printf), not
+   a FILE* stream as in writeWorkfile (fputc(34, fp) there). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    runTests
+ * Description: Execute the preserved grammar test cases.
+ * Parameter:   none
+ * Return:      int                                   number of mismatched tests
+ *-------------------------------------------------------------------------------------------------*/
+int runTests() {
+	int i;
+	int mismatches;
+	int ok;
+	int fullOk;
+	int passCount;
+
+	mismatches = 0;
+
+	if (testCaseCnt == 0) {
+		return 0;
+	}
+	printf("\r=== TESTS (%d test cases) ===\r", testCaseCnt);
+	if (leftRecursionFound != 0 || errorCnt > 0) {
+		if (leftRecursionFound != 0) {
+			printf("skipped: grammar is left-recursive\r");
+		} else {
+			printf("skipped: grammar has errors\r");
+		}
+		return 0;
+	}
+	i = 0;
+	while (i < testCaseCnt) {
+		inputBuf = testCases[i].input;
+		inputLen = strlen(inputBuf);
+		ok = execFrom(0, 0);
+		if (ok != 0 && execPosResult == inputLen) {
+			fullOk = 1;
+		} else {
+			fullOk = 0;
+		}
+		if (fullOk == testCases[i].expectOk) {
+			printf("PASS      TEST ");
+			putchar(34);
+			printf("%s", testCases[i].input);
+			putchar(34);
+			if (testCases[i].expectOk != 0) {
+				printf(" OK\r");
+			} else {
+				printf(" FAIL\r");
+			}
+		} else {
+			printf("MISMATCH  TEST ");
+			putchar(34);
+			printf("%s", testCases[i].input);
+			putchar(34);
+			printf(" expected ");
+			if (testCases[i].expectOk != 0) { printf("OK"); } else { printf("FAIL"); }
+			printf(", got ");
+			if (fullOk != 0) { printf("OK"); } else { printf("FAIL"); }
+			if (ok != 0 && fullOk == 0) {
+				printf(" (only %d of %d characters recognized)", execPosResult, inputLen);
+			}
+			printf("\r");
+			mismatches = mismatches + 1;
+		}
+		i = i + 1;
+	}
+	passCount = testCaseCnt - mismatches;
+	if (mismatches != 0) {
+		printf("=== %d/%d PASS, MISMATCHES! ===\r", passCount, testCaseCnt);
+	} else {
+		printf("=== %d/%d PASS ===\r", passCount, testCaseCnt);
+	}
+	return mismatches;
+}
+
+/* Preserve the TESTS/USER-CODE/LEXER/CODEGEN blocks of an OLD work file
+   BEFORE writeWorkfile overwrites it. No escaped quotes are needed in the
+   code itself -- only the data READ (lines of an existing file) contain
+   quotes, which is runtime text. Two adaptations: (1) character literal '"'
+   -> ASCII code 34. (2) "testCases[testCaseCnt].input[n] = 0;" (arr[i].field[j]
+   as assignment target) is rejected as in loadWorkfileAsGrammar -- detour
+   through a local buffer tmpInput, terminated there, then copied into
+   testCases[...].input with tcCopyBounded. Boolean expressions
+   (strncmp(...)==0, strstr(...)==0) are not assigned directly to an int
+   (strict int/bool separation) -- complete if/else branches instead. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    loadPreservedTests
+ * Description: Load preserved tests and configuration from a workfile.
+ * Parameter:   char* path                            file path
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void loadPreservedTests(char* path) {
+	void* fp;
+	char line[512];		/* WORKFILE_LINE */
+	int inTests;
+	int inUserCode;
+	int inLexer;
+	int inCgen;
+	char* firstQuote;
+	char* lastQuote;
+	int n;
+	char tmpInput[256];		/* TEST_INPUT_LEN */
+
+	inTests = 0;
+	inUserCode = 0;
+	inLexer = 0;
+	inCgen = 0;
+
+	testCaseCnt = 0;
+	userCodeLen = 0;
+	userCodeTruncated = 0;
+	userCodeBuf[0] = 0;
+	lexerCfgLen = 0;
+	lexerCfgBuf[0] = 0;
+	cgenCfgLen = 0;
+	cgenCfgBuf[0] = 0;
+
+	fp = fopen(path, "r");
+	if (fp == 0) { return; }		/* no old work file -- nothing to preserve */
+
+	while (fgets(line, 512, fp) != 0) {
+		chompLine(line);
+		if (inUserCode != 0) {
+			if (strcmp(line, "[END]") == 0) {
+				inUserCode = 0;
+			} else {
+				appendUserCodeLine(line);
+			}
+			continue;
+		}
+		if (inLexer != 0) {
+			if (strcmp(line, "[END]") == 0) {
+				inLexer = 0;
+			} else {
+				appendLexerCfgLine(line);
+			}
+			continue;
+		}
+		if (inCgen != 0) {
+			if (strcmp(line, "[END]") == 0) {
+				inCgen = 0;
+			} else {
+				appendCgenCfgLine(line);
+			}
+			continue;
+		}
+		if (line[0] == 91) {		/* '[' */
+			if (strncmp(line, "[TESTS]", 7) == 0) { inTests = 1; } else { inTests = 0; }
+			if (strncmp(line, "[USER-CODE]", 11) == 0) { inUserCode = 1; } else { inUserCode = 0; }
+			if (strncmp(line, "[LEXER]", 7) == 0) { inLexer = 1; } else { inLexer = 0; }
+			if (strncmp(line, "[CODEGEN]", 9) == 0) { inCgen = 1; } else { inCgen = 0; }
+			continue;
+		}
+		if (inTests != 0 && strncmp(line, "TEST", 4) == 0) {
+			firstQuote = strchr(line, 34);		/* '"' */
+			lastQuote = strrchr(line, 34);
+			if (firstQuote != 0 && lastQuote != 0 && lastQuote > firstQuote && testCaseCnt < 256) {
+				n = lastQuote - firstQuote - 1;
+				if (n > 255) { n = 255; }		/* TEST_INPUT_LEN - 1 */
+				memcpy(tmpInput, firstQuote + 1, n);
+				tmpInput[n] = 0;
+				tcCopyBounded(testCases[testCaseCnt].input, tmpInput, 255);
+				if (strstr(lastQuote + 1, "FAIL") == 0) {
+					testCases[testCaseCnt].expectOk = 1;
+				} else {
+					testCases[testCaseCnt].expectOk = 0;
+				}
+				testCaseCnt = testCaseCnt + 1;
+			}
+		}
+	}
+	fclose(fp);
+	if (userCodeTruncated != 0) {
+		printf("WARNING: [USER-CODE] is larger than %d bytes and was truncated.\r", 1048575);		/* USER_CODE_LEN - 1 */
+	}
+}
+
+/* ===========================================================================
+   PART 5: recursive-descent parser group -- literal/ident/block/repeat/
+   option/factor/term/expression/rule call each other; their bare prototypes
+   are in PART 2. Order below: everything WITHOUT a forward declaration
+   (push/pop/restart/errorMsg/test/addIdentList/patchLocalTrue/
+   patchLocalFalse) must precede its first use -- the nine forward-declared
+   functions may call each other in any order.
+
+   TOKEN_* values as literal numbers (see PART 1): IDENT=138 LITERAL=139
+   BLOCKON=132 BLOCKOFF=133 OPTIONON=134 OPTIONOFF=135 REPEATON=136
+   REPEATOFF=137 SEQ=130 OR=131 EQUAL=129 END=143 RANGE=146.
+   STAT_TRUE=-1 STAT_FALSE=-2 STAT_ERROR=-3 (as in execFrom, PART 3). */
+
+/* In the original only a commented-out body (dead feature; identList and
+   identListCnt are used nowhere else) -- ported as a real no-op instead of
+   the unused globals. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    addIdentList
+ * Description: Record the current identifier if capacity permits.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void addIdentList() {
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    push
+ * Description: Push a parser-table row on the line stack.
+ * Parameter:   int line                              input line or table row
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void push(int line) {
+	if (lineStackIndex < 1024) {		/* LINESTACK_MAX */
+		lineStack[lineStackIndex] = line;
+		lineStackIndex = lineStackIndex + 1;
+	} else {
+		printf("LEX_ERROR >>> Stack Overflow\r");
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    pop
+ * Description: Pop a parser-table row from the line stack.
+ * Parameter:   none
+ * Return:      int                                   popped row, or -1 on underflow
+ *-------------------------------------------------------------------------------------------------*/
+int pop() {
+	if (lineStackIndex > 0) {
+		lineStackIndex = lineStackIndex - 1;
+		return lineStack[lineStackIndex];
+	} else {
+		printf("LEX_ERROR >>> Stack underflow\r");
+		return -1;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    restart
+ * Description: Check whether the current token allows parser recovery.
+ * Parameter:   none
+ * Return:      int                                   nonzero when recovery is possible
+ *-------------------------------------------------------------------------------------------------*/
+int restart() {
+	int i;
+	i = 0;
+	while (restartToken[i] != 0) {
+		if (aktToken == restartToken[i]) {
+			return 1;
+		}
+		i = i + 1;
+	}
+	return 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    errorMsg
+ * Description: Report a syntax error and seek a recovery token.
+ * Parameter:   char* msg                             diagnostic message
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void errorMsg(char* msg) {
+	printf("<< %s expected. >>\r", msg);
+	errorCnt = errorCnt + 1;
+	while (restart() == 0) {
+		lexikalischeAnalyse();
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    test
+ * Description: Require a token and report an error if it is absent.
+ * Parameter:   int checkTS                           required token
+ *              char* msg                             diagnostic message
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void test(int checkTS, char* msg) {
+	if (aktToken != checkTS) {
+		errorMsg(msg);
+	} else {
+		lexikalischeAnalyse();
+	}
+}
+
+/* Post-processing for block()/repeat()/option(): see patchLocalTrue/
+   patchLocalFalse in src/parsec.cpp. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    patchLocalTrue
+ * Description: Resolve success transitions within a local group.
+ * Parameter:   int fromRow                           first row
+ *              int toRowExclusive                    row after the last row
+ *              int target                            transition target
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void patchLocalTrue(int fromRow, int toRowExclusive, int target) {
+	int i;
+	i = fromRow;
+	while (i < toRowExclusive) {
+		if (lexTab[i].trueAction == -1 || lexTab[i].trueAction >= toRowExclusive) {		/* STAT_TRUE */
+			lexTab[i].trueAction = target;
+		}
+		i = i + 1;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    patchLocalFalse
+ * Description: Resolve failure transitions within a local group.
+ * Parameter:   int fromRow                           first row
+ *              int toRowExclusive                    row after the last row
+ *              int target                            transition target
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void patchLocalFalse(int fromRow, int toRowExclusive, int target) {
+	int i;
+	i = fromRow;
+	while (i < toRowExclusive) {
+		if (lexTab[i].falseAction == -2) {		/* STAT_FALSE */
+			if (target >= 0 && lexTab[i].ambigF != 0 && ambigFalseWarned == 0) {
+				/* Split into two printf calls: a single QCC string literal constant is
+				   limited to 256 bytes (tcDecodeStringLit); the complete text
+				   exceeds that. */
+				printf("WARNING: rule '%s': mandatory factor after a skippable group ([..]/{..})\r         before an alternative/enclosing group: if the group consumes\r", currentDefRule);
+				printf("         input and the factor fails, the position is NOT\r         reset (possible false accept). Consider rewriting the grammar.\r");
+				ambigFalseWarned = 1;
+			}
+			lexTab[i].falseAction = target;
+		}
+		i = i + 1;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    block
+ * Description: Parse a required parenthesized group.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void block() {
+	int blockStart;
+	blockStart = aktTabIndex;
+
+	addLst("(", 0);
+	lexikalischeAnalyse();
+	expression();
+	test(133, "BLOCKOFF Symbol )");		/* TOKEN_BLOCKOFF */
+	addLst(")", 0);
+	firstPos = 0;
+
+	patchLocalTrue(blockStart, aktTabIndex, aktTabIndex);
+	lastFactorWasComplex = 1;
+	lastFactorSkippable = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    repeat
+ * Description: Parse a repeated group.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void repeat() {
+	int repStart;
+	int savedFirstPos;
+	repStart = aktTabIndex;
+	savedFirstPos = firstPos;
+
+	addLst("{", 0);
+	lexikalischeAnalyse();
+	expression();
+	test(137, "REPEATOFF Symbol }");		/* TOKEN_REPEATOFF */
+	addLst("}", 0);
+	firstPos = savedFirstPos;
+
+	patchLocalTrue(repStart, aktTabIndex, repStart);
+	patchLocalFalse(repStart, aktTabIndex, aktTabIndex);
+	lastFactorWasComplex = 1;
+	lastFactorSkippable = 1;
+	astWrapRep();
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    option
+ * Description: Parse an optional group.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void option() {
+	int optStart;
+	int savedFirstPos;
+	optStart = aktTabIndex;
+	savedFirstPos = firstPos;
+
+	addLst("[", 0);
+	lexikalischeAnalyse();
+	expression();
+	test(135, "OPTIONOFF Symbol ]");		/* TOKEN_OPTIONOFF */
+	addLst("]", 0);
+	firstPos = savedFirstPos;
+
+	patchLocalTrue(optStart, aktTabIndex, aktTabIndex);
+	patchLocalFalse(optStart, aktTabIndex, aktTabIndex);
+	lastFactorWasComplex = 1;
+	lastFactorSkippable = 1;
+	astWrapOpt();
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    ident
+ * Description: Parse a rule identifier.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void ident() {
+	char bracketedName[35];		/* IDENT_LEN + 3 */
+
+	if (firstPos != 0) {
+		addFirstEdge(currentDefRule, aktName);
+	}
+	firstPos = 0;
+	lastFactorWasComplex = 0;
+	lastFactorSkippable = 0;
+	astPushNTS(aktName);
+	sprintf(bracketedName, "<%s>", aktName);		/* the listing always shows an NTS as <name> */
+	addLst(bracketedName, 0);
+	put();
+	lexikalischeAnalyse();
+}
+
+/* Quotes around the raw/decoded value in the listing (lst) AND in the TS
+   field cannot be written as string literals -- appended byte by byte through
+   appendQuoteChar. The TS field itself is not written directly either (the
+   arr[i].field[j] assignment target problem, see loadWorkfileAsGrammar) --
+   built in a local buffer tsBuf instead and copied with tcCopyBounded (same
+   pattern for .ident below). */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    literal
+ * Description: Parse a literal or character range.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void literal() {
+	char loChar[33];		/* IDENT_LEN + 1 */
+	char loRaw[33];
+	char hiChar[33];
+	char hiRaw[33];
+	char tsBuf[35];
+
+	firstPos = 0;
+	lastFactorWasComplex = 0;
+	lastFactorSkippable = 0;
+	tcCopyBounded(loRaw, aktString, 32);		/* original spelling for the listing */
+	tcCopyBounded(loChar, aktString, 32);
+	decodeEscapes(loChar);				/* decoded for table + AST */
+	lexikalischeAnalyse();		/* look one token ahead: does a '~' range operator follow? */
+
+	if (aktToken == 146) {		/* TOKEN_RANGE */
+		lexikalischeAnalyse();		/* consume '~' */
+		if (aktToken != 139) {		/* TOKEN_LITERAL */
+			errorMsg("LITERAL expected after '~' (character range)");
+			return;
+		}
+		tcCopyBounded(hiRaw, aktString, 32);
+		tcCopyBounded(hiChar, aktString, 32);
+		decodeEscapes(hiChar);
+
+		astPushRNG(loChar[0], hiChar[0]);
+		strcat(lst, " ");
+		appendQuoteChar(lst);
+		strcat(lst, loRaw);
+		appendQuoteChar(lst);
+		strcat(lst, "~");
+		appendQuoteChar(lst);
+		strcat(lst, hiRaw);
+		appendQuoteChar(lst);
+
+		if (errorCnt == 0) {
+			if (strlen(aktRule) != 0) {
+				tcCopyBounded(lexTab[aktTabIndex].ident, aktRule, 32);
+				aktRule[0] = 0;
+			} else {
+				tcCopyBounded(lexTab[aktTabIndex].ident, "", 32);
+			}
+			lexTab[aktTabIndex].mode = "RNG";
+			lexTab[aktTabIndex].rangeLo = loChar[0];
+			lexTab[aktTabIndex].rangeHi = hiChar[0];
+			tsBuf[0] = 0;
+			appendQuoteChar(tsBuf);
+			strcat(tsBuf, loChar);
+			appendQuoteChar(tsBuf);
+			strcat(tsBuf, "~");
+			appendQuoteChar(tsBuf);
+			strcat(tsBuf, hiChar);
+			appendQuoteChar(tsBuf);
+			tcCopyBounded(lexTab[aktTabIndex].TS, tsBuf, 32);
+		}
+		lexikalischeAnalyse();		/* advance to the token after the second literal */
+	} else {
+		astPushTS(loChar);
+		strcat(lst, " ");
+		appendQuoteChar(lst);
+		strcat(lst, loRaw);
+		appendQuoteChar(lst);
+
+		if (errorCnt == 0) {
+			if (strlen(aktRule) != 0) {
+				tcCopyBounded(lexTab[aktTabIndex].ident, aktRule, 32);
+				aktRule[0] = 0;
+			} else {
+				tcCopyBounded(lexTab[aktTabIndex].ident, "", 32);
+			}
+			lexTab[aktTabIndex].mode = "TS";
+			tsBuf[0] = 0;
+			appendQuoteChar(tsBuf);
+			strcat(tsBuf, loChar);
+			appendQuoteChar(tsBuf);
+			tcCopyBounded(lexTab[aktTabIndex].TS, tsBuf, 32);
+		}
+		/* aktToken already points to the next token (looked ahead above) -- do
+		   NOT call lexikalischeAnalyse() again here! */
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    factor
+ * Description: Parse a grammar factor.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void factor() {
+	switch (aktToken) {
+	case 138:		/* TOKEN_IDENT */
+		ident();
+		aktTabIndex = aktTabIndex + 1;
+		break;
+	case 132:		/* TOKEN_BLOCKON */
+		block();
+		break;
+	case 136:		/* TOKEN_REPEATON */
+		repeat();
+		break;
+	case 134:		/* TOKEN_OPTIONON */
+		option();
+		break;
+	case 139:		/* TOKEN_LITERAL */
+		literal();
+		aktTabIndex = aktTabIndex + 1;
+		break;
+	default:
+		errorMsg("IDENT or BLOCK or REPEAT or OPTION or LITERAL");
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    term
+ * Description: Parse a sequence of grammar factors.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void term() {
+	int last;
+	int firstFactorComplex;
+	int committed;
+	int hadSkippable;
+	int factorStart;
+	int wasAmbig;
+	int i;
+	int astM;
+
+	last = 0;
+	committed = 0;
+	hadSkippable = 0;
+	astM = astMark();		/* AST: collect all factors of this sequence */
+
+	if (aktToken == 143) {		/* TOKEN_END */
+		return;
+	}
+
+	push(aktTabIndex);
+	factor();
+	firstFactorComplex = lastFactorWasComplex;		/* evaluate ONLY directly after the FIRST factor */
+	if (lastFactorSkippable != 0) { hadSkippable = 1; } else { committed = 1; }
+
+	while (aktToken == 138 || aktToken == 139 || aktToken == 132 || aktToken == 136 || aktToken == 134 || aktToken == 130) {
+		if (committed == 0 && hadSkippable != 0) { wasAmbig = 1; } else { wasAmbig = 0; }
+		lexTab[aktTabIndex].trueAction = aktTabIndex + 1;
+		if (committed != 0) { lexTab[aktTabIndex].falseAction = -3; } else { lexTab[aktTabIndex].falseAction = -2; }		/* STAT_ERROR / STAT_FALSE */
+
+		if (aktToken == 130) {		/* TOKEN_SEQ */
+			lexikalischeAnalyse();
+		}
+		if (aktToken == 138 || aktToken == 139 || aktToken == 132 || aktToken == 136 || aktToken == 134) {
+			factorStart = aktTabIndex;
+			factor();
+			if (committed != 0) {
+				patchLocalFalse(factorStart, aktTabIndex, -3);		/* STAT_ERROR */
+			} else if (wasAmbig != 0) {
+				i = factorStart;
+				while (i < aktTabIndex) {
+					if (lexTab[i].falseAction == -2) {		/* STAT_FALSE */
+						lexTab[i].ambigF = 1;
+					}
+					i = i + 1;
+				}
+			}
+			if (lastFactorSkippable != 0) { hadSkippable = 1; } else { committed = 1; }
+		}
+	}
+	if (lineStackIndex > 0) {
+		last = pop();
+		if (firstFactorComplex == 0) {
+			lexTab[last].trueAction = last + 1;
+			lexTab[last].falseAction = -2;		/* STAT_FALSE */
+		}
+	}
+	astGroupSeq(astM);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    expression
+ * Description: Parse grammar alternatives.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void expression() {
+	int entryFirstPos;
+	int altStart;
+	int astM;
+	int poppedLine;
+
+	entryFirstPos = firstPos;		/* every alternative starts at the same "first position" */
+	altStart = aktTabIndex;		/* start row of THE CURRENT alternative */
+	astM = astMark();			/* AST: collect all alternatives of this choice */
+
+	push(aktTabIndex);
+	term();
+
+	while (aktToken == 131) {		/* TOKEN_OR */
+		patchLocalTrue(altStart, aktTabIndex, -1);		/* STAT_TRUE */
+		patchLocalFalse(altStart, aktTabIndex, aktTabIndex);
+
+		if (expressionCount == 0) {
+			addLst("\n", 34);
+		}
+		addLst("|", 0);
+		lexikalischeAnalyse();
+		expressionCount = expressionCount + 1;
+		firstPos = entryFirstPos;
+		altStart = aktTabIndex;
+		term();
+		expressionCount = expressionCount - 1;
+	}
+	if (lineStackIndex > 0) {
+		poppedLine = pop();
+	}
+	astGroupAlt(astM);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    rule
+ * Description: Parse and record a grammar rule.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void rule() {
+	char bracketedName[35];		/* IDENT_LEN + 3 */
+	int ruleStart;
+	int i;
+
+	ruleStart = aktTabIndex;
+
+	clearLst();
+	test(138, "IDENT ident ");		/* TOKEN_IDENT */
+	addIdentList();
+	sprintf(bracketedName, "<%s>", aktName);		/* the listing always shows an NTS as <name> */
+	addLst(bracketedName, 32);
+	tcCopyBounded(aktRule, aktName, 32);
+	tcCopyBounded(currentDefRule, aktName, 32);
+	addRuleNameIfNew(currentDefRule);
+	firstPos = 1;
+	ambigFalseWarned = 0;
+	test(129, "EQUAL Symbol =");		/* TOKEN_EQUAL */
+	addLst("=", 0);
+	expression();
+	if (aktToken == 143) {		/* TOKEN_END */
+		put();
+		test(143, "END Symbol .");		/* TOKEN_END */
+
+		/* scan THE WHOLE RULE, not only the last line: a {..}/[..]/(..) as the LAST
+		   construct of the rule patches its own falseAction/trueAction (loop or
+		   group end) to "aktTabIndex at the time of the patch" -- when nothing
+		   follows in THIS rule, that wrongly points into the next rule (line
+		   numbers continue across all rules). */
+		i = ruleStart;
+		while (i < aktTabIndex) {
+			if (lexTab[i].trueAction >= aktTabIndex) {
+				lexTab[i].trueAction = -1;		/* STAT_TRUE */
+			}
+			if (lexTab[i].falseAction >= aktTabIndex) {
+				lexTab[i].falseAction = -1;		/* STAT_TRUE */
+			}
+			i = i + 1;
+		}
+
+		addLst(".", 0);
+		consoleText(lst);
+		putchar(13);
+		putchar(13);
+		fprintf(fpLst, "%s\n\n", lst);
+		appendQuelltext(lst);
+		appendQuelltext("\n\n");
+	}
+	astFinishRule(currentDefRule);
+}
+
+/* ===========================================================================
+   PART 6: lexer -- lexikalischeAnalyse/getAktChar are forward-declared
+   (PART 2); getNext/comment/getAktLine/put/semantischeAnylyse partly as well
+   (put/semantischeAnylyse yes, getNext/comment no -- hence the strict order
+   below: comment() before getAktLine() (which calls it), getNext() before
+   getAktChar() (which calls it)).
+
+   initLexer(): the C++ original initializes flagStartLineComment/
+   startLineCommentString/... with GLOBAL initializers at program start.
+   QCC globals have no equivalent (GLOBAL <name> [init] covers only simple
+   numbers, no string pointers) -- hence an explicit init function that must
+   be called ONCE at program start before any lexer function is used. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    initLexer
+ * Description: Initialize the lexer globals (comment markers and flags) that the C++ original
+ *              sets through global initializers; must be called once before any lexer function.
+ * Parameter:   none
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void initLexer() {
+	flagEOF = 0;
+	flagStartLineComment = 1;
+	startLineCommentString = "#";
+	flagRestLineComment = 1;
+	restLineCommendString = "//";
+	flagBlockComment = 1;
+	flagBlockCommentActive = 0;
+	startBlockCommandString = "/*";
+	endBlockCommandString = "*/";
+	lineCnt = 0;
+	charLen = 0;
+}
+
+/* Raw pointer dereferencing (reading *index AND writing *index = value, not
+   only p[i]) is needed here for the FIRST time in the port -- verified first
+   with a stand-alone test against QCCVM (read and write through a pointer to
+   a global char array, result exactly as expected). strcpy (without "_s" and
+   length limit) is declared extern in PART 1. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    comment
+ * Description: Remove configured comments from the current source buffer.
+ * Parameter:   none
+ * Return:      char*                                 filtered source buffer
+ *-------------------------------------------------------------------------------------------------*/
+char* comment() {
+	char* index;
+	char* indexEnd;
+	char* moveSrc;
+	char* moveDst;
+	int len;
+
+	if (flagBlockCommentActive != 0) {
+		if (flagBlockComment != 0) {
+			index = strstr(sourceBuffer, endBlockCommandString);
+			if (index != 0) {
+				/* Everything BEFORE the end marker still belongs to the comment and must
+				   disappear -- the destination is therefore the start of the buffer,
+				   not index (otherwise the rest of the comment stayed and charLen
+				   was too large). Source and destination overlap here, which strcpy
+				   does not define; hence shift left byte by byte. */
+				moveSrc = index + strlen(endBlockCommandString);
+				moveDst = sourceBuffer;
+				while (*moveSrc != 0) {
+					*moveDst = *moveSrc;
+					moveSrc = moveSrc + 1;
+					moveDst = moveDst + 1;
+				}
+				*moveDst = 0;
+				charLen = strlen(sourceBuffer);
+				flagBlockCommentActive = 0;
+			} else {
+				sourceBuffer[0] = 0;
+				charLen = 0;
+			}
+		}
+	} else {
+		if (flagBlockComment != 0 && strlen(startBlockCommandString) > 0 && strlen(endBlockCommandString) > 0) {
+			index = strstr(sourceBuffer, startBlockCommandString);
+			if (index != 0) {
+				indexEnd = strstr(sourceBuffer, endBlockCommandString);
+				if (indexEnd != 0) {
+					len = strlen(endBlockCommandString);
+					indexEnd = indexEnd + len;
+					/* source and destination overlap here as well */
+					moveSrc = indexEnd;
+					moveDst = index;
+					while (*moveSrc != 0) {
+						*moveDst = *moveSrc;
+						moveSrc = moveSrc + 1;
+						moveDst = moveDst + 1;
+					}
+					*moveDst = 0;
+					charLen = strlen(sourceBuffer);
+				} else {
+					*index = 0;
+					charLen = strlen(sourceBuffer);
+					flagBlockCommentActive = 1;
+				}
+			}
+		}
+	}
+
+	/* comment up to the line end ONLY when the comment character is the FIRST
+	   non-blank character of the line */
+	if (flagStartLineComment != 0 && strlen(startLineCommentString) > 0) {
+		index = sourceBuffer;
+		while (*index == 32 || *index == 9) {		/* ' ' '\t' */
+			index = index + 1;
+		}
+		if (strncmp(index, startLineCommentString, strlen(startLineCommentString)) == 0) {
+			sourceBuffer[0] = 0;
+			charLen = 0;
+		}
+	}
+
+	if (flagRestLineComment != 0 && strlen(restLineCommendString) > 0) {
+		index = strstr(sourceBuffer, restLineCommendString);
+		if (index != 0) {
+			*index = 0;
+			charLen = strlen(sourceBuffer);
+		}
+	}
+	return sourceBuffer;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    getAktLine
+ * Description: Read the next source line into the scanner buffer.
+ * Parameter:   none
+ * Return:      char*                                 current source buffer
+ *-------------------------------------------------------------------------------------------------*/
+char* getAktLine() {
+	while (charLen == 0 && feof(fpIn) == 0) {
+		lineCnt = lineCnt + 1;
+		readPtr = fgets(sourceBuffer, 512, fpIn);		/* CHARBUFFER_LEN */
+		if (readPtr != 0) {
+			charLen = strlen(sourceBuffer);
+			comment();
+		} else {
+			charLen = 0;
+			break;
+		}
+	}
+	if (charLen == 0 && feof(fpIn) != 0) {
+		printf("EOF\r");
+		flagEOF = 1;
+		sourceBuffer[0] = 0;
+		readPtr = sourceBuffer;
+	} else if (charLen == 0 && feof(fpIn) == 0) {
+		printf("LINE %-3d %s Scanner read Error, \r", lineCnt, sourceBuffer);
+		sourceBuffer[0] = 10;		/* EOL */
+		readPtr = sourceBuffer;
+	} else if (charLen > 0) {
+		readPtr = sourceBuffer;
+	}
+	return readPtr;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    getNext
+ * Description: Read the next source character.
+ * Parameter:   none
+ * Return:      int                                   next source character or end marker
+ *-------------------------------------------------------------------------------------------------*/
+int getNext() {
+	if (charLen > 0) {
+		lastChar = aktChar;
+		aktChar = *sourcePtr;
+		sourcePtr = sourcePtr + 1;
+		nextChar = *sourcePtr;
+		charLen = charLen - 1;
+		return aktChar;
+	} else {
+		/* comment() can empty a comment line completely. Do not return the NUL
+		   at the start of the empty buffer as a character; fetch the next
+		   input line directly. */
+		while (charLen == 0 && flagEOF == 0) {
+			sourcePtr = getAktLine();
+		}
+		if (flagEOF != 0) {
+			lastChar = aktChar;
+			aktChar = -1;		/* EOF */
+			nextChar = -1;
+			return aktChar;
+		} else {
+			lastChar = aktChar;
+			aktChar = *sourcePtr;
+			sourcePtr = sourcePtr + 1;
+			nextChar = *sourcePtr;
+			charLen = charLen - 1;
+			return aktChar;
+		}
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    getAktChar
+ * Description: Read and normalize the next source character.
+ * Parameter:   none
+ * Return:      int                                   normalized character or end marker
+ *-------------------------------------------------------------------------------------------------*/
+int getAktChar() {
+	if (flagEOF != 0 || aktChar == -1) {		/* EOF */
+		return -1;
+	}
+	aktChar = getNext();
+	if (isspace(aktChar) != 0) {
+		while (isspace(nextChar) != 0) {
+			aktChar = getNext();
+		}
+		aktChar = 32;		/* ' ' */
+	}
+	if (aktChar < 32 || aktChar > 127) {
+		aktChar = 63;		/* '?' */
+	}
+	return aktChar;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    semantischeAnylyse
+ * Description: Update the parser table for the current token.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void semantischeAnylyse() {
+	char tsBuf[35];
+	switch (aktToken) {
+	case 138:		/* TOKEN_IDENT */
+		if (strlen(aktRule) != 0) {
+			tcCopyBounded(lexTab[aktTabIndex].ident, aktRule, 32);
+			aktRule[0] = 0;
+		} else {
+			tcCopyBounded(lexTab[aktTabIndex].ident, "", 32);
+		}
+		lexTab[aktTabIndex].mode = "NTS";
+		tcCopyBounded(lexTab[aktTabIndex].TS, aktName, 32);
+		break;
+	case 139:		/* TOKEN_LITERAL */
+		if (strlen(aktRule) != 0) {
+			tcCopyBounded(lexTab[aktTabIndex].ident, aktRule, 32);
+			aktRule[0] = 0;
+		} else {
+			tcCopyBounded(lexTab[aktTabIndex].ident, "", 32);
+		}
+		lexTab[aktTabIndex].mode = "TS";
+		tsBuf[0] = 0;
+		appendQuoteChar(tsBuf);
+		strcat(tsBuf, aktString);
+		appendQuoteChar(tsBuf);
+		tcCopyBounded(lexTab[aktTabIndex].TS, tsBuf, 32);
+		break;
+	case 128: case 129: case 130: case 131:
+	case 132: case 133: case 134: case 135:
+	case 136: case 137: case 140: case 143:
+		/* TOKEN_START/EQUAL/SEQ/OR/BLOCKON/BLOCKOFF/OPTIONON/OPTIONOFF/
+		   REPEATON/REPEATOFF/QUOT/END */
+		break;
+	case 144:		/* TOKEN_EXIT */
+		resolveCallAddresses();
+		checkLeftRecursion();
+		printLexTab();
+		tableReady = 1;
+		break;
+	case 145:		/* TOKEN_ERROR */
+		break;
+	default:
+		break;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    put
+ * Description: Perform semantic analysis when no syntax error is present.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void put() {
+	if (errorCnt == 0) {
+		semantischeAnylyse();
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    lexikalischeAnalyse
+ * Description: Read the next grammar token.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void lexikalischeAnalyse() {
+	int index;
+	index = 0;
+
+	/* ignore spaces */
+	while (isspace(aktChar) != 0 && aktChar != -1) {		/* EOF */
+		getAktChar();
+	}
+	if (aktChar == -1) {		/* EOF */
+		lastToken = aktToken;
+		aktToken = 144;		/* TOKEN_EXIT */
+		return;
+	}
+	if (isFirstIdentChar(aktChar) != 0) {
+		aktName[index] = aktChar;
+		index = index + 1;
+		getAktChar();
+		tcCopyBounded(lastName, aktName, 32);
+		while (isIdentChar(aktChar) != 0) {
+			if (index < 32) {		/* IDENT_LEN */
+				aktName[index] = aktChar;
+				index = index + 1;
+			}
+			getAktChar();
+		}
+		aktName[index] = 0;
+		lastToken = aktToken;
+		aktToken = 138;		/* TOKEN_IDENT */
+	} else if (aktChar == 60) {		/* '<' -- alternative NTS notation <name> */
+		getAktChar();
+		while (isIdentChar(aktChar) != 0) {
+			if (index < 32) {		/* IDENT_LEN */
+				aktName[index] = aktChar;
+				index = index + 1;
+			}
+			getAktChar();
+		}
+		aktName[index] = 0;
+		if (aktChar == 62) {		/* '>' */
+			getAktChar();
+		} else {
+			printf("LEX_ERROR: '>' expected after <%s\r", aktName);
+		}
+		lastToken = aktToken;
+		aktToken = 138;		/* TOKEN_IDENT */
+	} else if (isLiteralDelimiter(aktChar) != 0) {
+		getAktChar();
+		tcCopyBounded(lastString, aktString, 32);
+		while (aktChar != 34 || lastChar == 92) {		/* while NOT ('"' AND lastChar != '\') */
+			if (index < 32) {		/* IDENT_LEN */
+				aktString[index] = aktChar;
+				index = index + 1;
+			}
+			getAktChar();
+		}
+		aktString[index] = 0;
+		getAktChar();
+		lastToken = aktToken;
+		aktToken = 139;		/* TOKEN_LITERAL */
+	} else {
+		if (flagEOF != 0) {
+			lastToken = aktToken;
+			aktToken = 144;		/* TOKEN_EXIT */
+		} else {
+			lastToken = aktToken;
+			if (aktChar == 61) { aktToken = 129; }			/* '=' TOKEN_EQUAL */
+			else if (aktChar == 44) { aktToken = 130; }		/* ',' TOKEN_SEQ */
+			else if (aktChar == 124) { aktToken = 131; }		/* '|' TOKEN_OR */
+			else if (aktChar == 34) { aktToken = 140; }		/* '"' TOKEN_QUOT */
+			else if (aktChar == 40) { aktToken = 132; }		/* '(' TOKEN_BLOCKON */
+			else if (aktChar == 41) { aktToken = 133; }		/* ')' TOKEN_BLOCKOFF */
+			else if (aktChar == 91) { aktToken = 134; }		/* '[' TOKEN_OPTIONON */
+			else if (aktChar == 93) { aktToken = 135; }		/* ']' TOKEN_OPTIONOFF */
+			else if (aktChar == 123) { aktToken = 136; }		/* '{' TOKEN_REPEATON */
+			else if (aktChar == 125) { aktToken = 137; }		/* '}' TOKEN_REPEATOFF */
+			else if (aktChar == 59) { aktToken = 143; }		/* ';' TOKEN_END */
+			else if (aktChar == 46) { aktToken = 143; }		/* '.' TOKEN_END */
+			else if (aktChar == 126) { aktToken = 146; }		/* '~' TOKEN_RANGE (deliberately not "-") */
+			else if (aktChar == -1) { aktToken = 144; }		/* EOF TOKEN_EXIT */
+			else {
+				aktToken = 145;		/* TOKEN_ERROR */
+				printf("LEX_ERROR: wrong character <%c>\r", aktChar);
+			}
+		}
+		getAktChar();
+	}
+}
+
+/* ===========================================================================
+   PART 7: program start -- LAST section of the parsec.cpp port. exitProgram
+   and ebnfSyntax have bare prototypes (PART 2); ebnfMain is called by main()
+   (below). A full link of ebnf.tc against codegen.tc then has no unresolved
+   symbols. */
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    exitProgram
+ * Description: Close open files and terminate the process.
+ * Parameter:   int exitCode                          exit status
+ * Return:      void                                  does not return
+ *-------------------------------------------------------------------------------------------------*/
+void exitProgram(int exitCode) {
+	/* fflush(stdout) of the original is omitted deliberately: exit() flushes
+	   and closes all open streams anyway according to the C standard, and a
+	   stdout FILE* handle is not simply available as a QCC value (no plain
+	   "stdout" extern variable in the target C library). */
+	if (fpIn != 0) { fclose(fpIn); }
+	if (fpOut != 0) { fclose(fpOut); }
+	if (fpLst != 0) { fclose(fpLst); }
+	exit(exitCode);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    ebnfSyntax
+ * Description: Parse the input grammar.
+ * Parameter:   none
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void ebnfSyntax() {
+	restartToken[0] = 143;		/* TOKEN_END */
+	restartToken[1] = 144;		/* TOKEN_EXIT */
+	restartToken[2] = 0;		/* EOS */
+
+	getAktChar();
+	lexikalischeAnalyse();
+	while (aktToken != 144) {		/* TOKEN_EXIT */
+		rule();
+	}
+	put();
+}
+
+/* Replacement of the original main(argc, argv): a QCC main() cannot receive
+   command-line arguments -- tc_start calls main() without arguments (no
+   argc/argv mechanism in grammar or backend). The complete original logic
+   therefore lives in a function of its own that takes the base name as a
+   parameter; main() itself below is a thin, clearly marked wrapper.
+
+   Omitted on purpose (no argv[0]/argc available): the "usage: %s
+   <inputfile> ..." messages (including the argc<2 check, which can never
+   apply to a function parameter) AND the optional third CLI parameter
+   <teststring> (manual test run against ONE input string) -- runTests() (the
+   TESTS block of the work file) covers the actual test mechanism. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    ebnfMain
+ * Description: Program logic of the original main(): load or parse the grammar, preserve the
+ *              editable blocks of the old work file, run the table tests, write the work file and
+ *              generate code.
+ * Parameter:   char* baseArg                         base name of the grammar without extension
+ * Return:      void                                  exit status
+ *-------------------------------------------------------------------------------------------------*/
+void ebnfMain(char* baseArg) {
+	char inputFileName[70];		/* FILENAME_LEN + 6 */
+	char outputFileName[72];		/* FILENAME_LEN + 8 */
+	char listFileName[72];
+	char cgenCName[72];
+	char cgen68kName[72];
+	char cgenNativeName[72];
+	char* base;
+	char* slash;
+
+	int fileRet;
+	int fallB;
+	int len;
+
+	fallB = 0;
+
+	/* 2026-07-26, found live on Q9: initLexer() was defined but called
+	   NOWHERE -- flagStartLineComment/startLineCommentString/... stayed on
+	   undefined BSS content instead of the values set in initLexer(), and
+	   comment()/getNext() called strlen() on an invalid pointer early (a real
+	   MMU crash). Must come BEFORE any lexer use AND before every
+	   strlen(baseArg) directly below. */
+	initLexer();
+
+	len = strlen(baseArg);
+	if (len > 64) { len = 64; }		/* FILENAME_LEN */
+	tcCopyBounded(inputFileName, baseArg, len);
+	strcat(inputFileName, ".ebnf");
+	tcCopyBounded(outputFileName, baseArg, len);
+	strcat(outputFileName, ".lextab");
+	tcCopyBounded(listFileName, baseArg, len);
+	strcat(listFileName, ".lexlst");
+	tcCopyBounded(cgenCName, baseArg, len);
+	strcat(cgenCName, "_p.c");
+	tcCopyBounded(cgen68kName, baseArg, len);
+	strcat(cgen68kName, ".s68");
+
+	printf("EBNF Translator on Q9/68k\r");
+	astReset();
+
+	/* IMPORTANT (order!): preserve the TESTS block of the old work file BEFORE
+	   it is later opened with "w" and thereby emptied. */
+	loadPreservedTests(outputFileName);
+
+	fpIn = fopen(inputFileName, "r");
+	if (fpIn == 0) { fileRet = 1; } else { fileRet = 0; }
+	if (fileRet != 0) {
+		/* Case B: no .ebnf source -- the work file itself is the grammar
+		   source. */
+		fallB = 1;
+		printf("Note: '%s' not found -- loading grammar from work file '%s'\r", inputFileName, outputFileName);
+		if (loadWorkfileAsGrammar(outputFileName) == 0) {
+			printf("    error: neither '%s' nor a work file '%s' is readable\r", inputFileName, outputFileName);
+			exitProgram(-2);
+		}
+	} else {
+		loadRawEbnf(inputFileName);
+	}
+
+	fpLst = fopen(listFileName, "w");
+	if (fpLst == 0) { fileRet = 1; } else { fileRet = 0; }
+	if (fileRet != 0) {
+		printf("    error: can't open list file: %s\r", listFileName);
+		exitProgram(-2);
+	}
+
+	if (fallB != 0) {
+		/* case A does all of this inside ebnfSyntax()/semantischeAnylyse() */
+		resolveCallAddresses();
+		rebuildFirstEdgesFromTable();
+		checkLeftRecursion();
+		consoleText(quelltextBuf);
+		fprintf(fpLst, "%s", quelltextBuf);
+		printLexTab();
+		tableReady = 1;
+	} else {
+		ebnfSyntax();
+	}
+
+	/* Write the work file only NOW (after loadPreservedTests) -- and only when
+	   a complete table actually exists. On parse errors the old work file
+	   (including the TESTS block) stays untouched instead of being emptied as
+	   it used to be. */
+	if (tableReady != 0) {
+		fpOut = fopen(outputFileName, "w");
+		if (fpOut == 0) { fileRet = 1; } else { fileRet = 0; }
+		if (fileRet != 0) {
+			printf("    error: can't open output file: %s\r", outputFileName);
+			exitProgram(-2);
+		}
+		writeWorkfile(fpOut);
+	} else {
+		printf("Note: grammar has errors -- work file '%s' stays unchanged.\r", outputFileName);
+	}
+
+	/* Code generation (see docs/PARSEC_ARCHITECTURE.md): only in case A (a real .ebnf
+	   was parsed; only then does the AST exist) and only for an error-free,
+	   non-left-recursive grammar. */
+	if (fallB == 0 && tableReady != 0 && errorCnt == 0 && leftRecursionFound == 0) {
+		actionsParseConfig(userCodeBuf);
+		if (lexParseConfig(lexerCfgBuf) == 0 || cgenParseConfig(cgenCfgBuf) == 0) {
+			printf("CODEGEN: configuration has errors -- code generation skipped.\r");
+		} else if (genParserC(cgenCName) != 0 && genParser68k(cgen68kName) != 0) {
+			printf("CODEGEN: '%s' and '%s' written.\r", cgenCName, cgen68kName);
+			if (cgenWantNative() != 0) {
+				/* base name without directory part as default psect name */
+				base = baseArg;
+				slash = strrchr(base, 47);		/* '/' */
+				if (slash == 0) { slash = strrchr(base, 92); }		/* '\' */
+				if (slash != 0) { base = slash + 1; }
+				tcCopyBounded(cgenNativeName, baseArg, len);
+				strcat(cgenNativeName, "_native.a");
+				if (genParser68kNative(cgenNativeName, base) != 0) {
+					printf("CODEGEN: '%s' (native psect format) written.\r", cgenNativeName);
+				}
+			}
+		}
+	}
+
+	runTests();
+
+	exitProgram(0);
+}
+
+/* A QCC main() has no argc/argv mechanism (see the ebnfMain() comment
+   above) -- the base name is therefore a fixed compile-time constant here.
+   KNOWN, DELIBERATE LIMIT: for a native build with a variable file name this
+   would have to be replaced by a system call that reads the command line from
+   the process descriptor -- not implemented. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Translate a grammar and optionally run its tests.
+ * Parameter:   none
+ * Return:      void                                  process exit status
+ *-------------------------------------------------------------------------------------------------*/
+void main() {
+	ebnfMain("qcc");
+}

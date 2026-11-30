@@ -1,0 +1,57 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_rand.a
+*
+* Description: Generate and seed a deterministic pseudo-random sequence.
+* Owner:       Q9-Forge
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-23| 0.01| Use PC-relative generator state addressing                               | -
+* 26-11-28| 0.10| Document file and entry points                                           | codex
+* 26-11-30| 0.20| Internal labels prefixed with q9_                                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qrand,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    srand
+* Description: Set the generator state.
+* Parameter:   d0: seed
+* Return:      void: no return value
+*-------------------------------------------------------------------------------------------------
+srand:
+         lea q9_rand_state(pc),a0
+         move.l d0,(a0)
+         rts
+*-------------------------------------------------------------------------------------------------
+* Function:    rand
+* Description: Generate the next pseudo-random value.
+* Parameter:   none: no arguments
+* Return:      d0: next 15-bit value
+*-------------------------------------------------------------------------------------------------
+rand:
+         move.l q9_rand_state(pc),d0
+         * xorshift32: avoids 16-bit multiply limitations of the target.
+         move.l d0,d1
+         lsl.l #8,d1
+         lsl.l #5,d1
+         eor.l d1,d0
+         move.l d0,d1
+         lsr.l #8,d1
+         lsr.l #8,d1
+         lsr.l #1,d1
+         eor.l d1,d0
+         move.l d0,d1
+         lsl.l #5,d1
+         eor.l d1,d0
+         lea q9_rand_state(pc),a0
+         move.l d0,(a0)
+         andi.l #$7fff,d0
+         rts
+
+         align 4
+q9_rand_state: dc.l 1
+         ends

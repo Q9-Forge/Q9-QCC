@@ -1,0 +1,26 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_env.a
+*
+* Description: Provide an environment lookup placeholder.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qenv,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    getenv
+* Description: Provide an environment lookup placeholder.
+* Parameter:   name: environment variable name
+* Return:      d0: zero; the variable is unavailable
+*-------------------------------------------------------------------------------------------------
+getenv:
+         moveq #0,d0
+         rts
+         ends

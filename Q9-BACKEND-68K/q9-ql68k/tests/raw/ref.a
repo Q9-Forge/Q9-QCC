@@ -1,0 +1,26 @@
+*-------------------------------------------------------------------------------------------------
+* File:        raw/ref.a
+*
+* Description: Test source for the ql68k golden-file tests (tests/golden.sh).
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-05| 0.10| Initial version                                                          | afoe
+* 26-11-30| 0.20| File header added                                                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+         psect   ref,$0101,$8000,1,100,start
+start    moveq   #0,d0
+         rts
+         vsect
+p1       dc.l    start
+w1       dc.l    $aabbccdd
+p2       dc.l    start
+p3       dc.l    p1
+         ends
+         ends

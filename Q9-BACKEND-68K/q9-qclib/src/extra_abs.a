@@ -1,0 +1,29 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_abs.a
+*
+* Description: Compute the magnitude of a signed integer.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qabs,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    abs
+* Description: Compute the magnitude of a signed integer.
+* Parameter:   d0: signed value
+* Return:      d0: magnitude, except for the minimum integer
+*-------------------------------------------------------------------------------------------------
+abs:
+         tst.l d0
+         bpl ab_done
+         neg.l d0
+ab_done
+         rts
+         ends

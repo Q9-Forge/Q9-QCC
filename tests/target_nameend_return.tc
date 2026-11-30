@@ -1,0 +1,46 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        target_nameend_return.tc
+ *
+ * Description: Target regression: a pointer returned by a static helper; prints '['.
+ * Owner:       afoe / cla
+ * Version:     0.20
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-27| 0.10| Initial version                                                          | afoe
+ * 26-11-29| 0.20| File and function headers, renamed to target_*                           | cla
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    name_end
+ * Description: Return the end of a name: the first '[', '.' or '-' before e.
+ * Parameter:   const char* s                         start of the text
+ *              const char* e                         end of the text
+ * Return:      const char*                           end of the name
+ *-------------------------------------------------------------------------------------------------*/
+static const char* name_end(const char* s, const char* e) {
+ const char* p = s;
+ while (p < e && *p != '[' && *p != '.' && *p != '-') p++;
+ return p;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the test case.
+ * Parameter:   none
+ * Return:      int                                   0 on success
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+ char text[12];
+ const char* p;
+ text[0] = 'e'; text[1] = 'n'; text[2] = 't'; text[3] = 'r';
+ text[4] = 'i'; text[5] = 'e'; text[6] = 's'; text[7] = '[';
+ text[8] = '0'; text[9] = ']'; text[10] = 0;
+ p = name_end(text, text + 10);
+ putchar(*p);
+ return 0;
+}

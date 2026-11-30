@@ -1,0 +1,29 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_labs.a
+*
+* Description: Compute the magnitude of a signed long value.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qlabs,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    labs
+* Description: Compute the magnitude of a signed long value.
+* Parameter:   d0: signed value
+* Return:      d0: magnitude, except for the minimum integer
+*-------------------------------------------------------------------------------------------------
+labs:
+         tst.l d0
+         bpl lb_done
+         neg.l d0
+lb_done
+         rts
+         ends

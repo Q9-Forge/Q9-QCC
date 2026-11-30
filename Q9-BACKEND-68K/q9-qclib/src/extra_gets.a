@@ -1,0 +1,44 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_gets.a
+*
+* Description: Read a line from the standard input stream.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry points                                           | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qgets,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    gets
+* Description: Read a line into a caller-provided buffer.
+* Parameter:   d0: destination buffer
+* Return:      d0: buffer address, or zero at end of input
+*-------------------------------------------------------------------------------------------------
+gets:
+         movea.l d0,a0
+         movea.l a0,a1
+gs_loop
+         bsr getchar
+         cmpi.l #-1,d0
+         beq gs_eof
+         cmpi.l #10,d0
+         beq gs_done
+         move.b d0,(a0)+
+         bra gs_loop
+gs_eof
+         cmpa.l a1,a0
+         beq gs_null
+gs_done
+         clr.b (a0)
+         move.l a1,d0
+         rts
+gs_null
+         moveq #0,d0
+         rts
+         ends

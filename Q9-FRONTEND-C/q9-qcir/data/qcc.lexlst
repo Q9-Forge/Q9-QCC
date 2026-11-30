@@ -1,0 +1,2192 @@
+ <program>                        = { <globalDecl> 
+                                  | <structDecl> 
+                                  | <unionDecl> 
+                                  | <typedefDecl> 
+                                  | <enumDecl> 
+                                  | <externDecl> 
+                                  | <funcdef> 
+                                  | <defosDecl> 
+                                  | <defmodulEntryDecl> 
+                                  | <defmodulDecl> } .
+
+ <defmodulDecl>                   = "#defmodul" ( <defmodulName> 
+                                  | <defmodulEdition> 
+                                  | <defmodulStack> 
+                                  | <defmodulAttr> 
+                                  | <defmodulType> 
+                                  | <defmodulNotImpl> 
+                                  | <defmodulUnknown> ) .
+
+ <defmodulEntryDecl>              = "#defmodul" "ENTRY" <ident> <defmodulEntryTarget> .
+
+ <defmodulEntryTarget>            = <ident> 
+                                  | <defmodulNumber> .
+
+ <defmodulName>                   = "NAME" <defmodulNameArg> .
+
+ <defmodulNameArg>                = <ident> .
+
+ <defmodulNumber>                 = ( <hexNumber> 
+                                  | <decNumber> ) [ <integerSuffix> ] .
+
+ <defmodulEdition>                = "EDITION" <defmodulEditionArg> .
+
+ <defmodulEditionArg>             = <defmodulNumber> .
+
+ <defmodulStack>                  = "STACK" <defmodulStackArg> .
+
+ <defmodulStackArg>               = <defmodulNumber> .
+
+ <defmodulAttr>                   = "ATTR" <defmodulAttrArg> .
+
+ <defmodulAttrArg>                = <defmodulNumber> .
+
+ <defmodulType>                   = <defmodulTypeKw> ( <defmodulTypeProg> 
+                                  | <defmodulTypeSystem> 
+                                  | <defmodulTypeNoos> 
+                                  | <defmodulTypeDriver> 
+                                  | <defmodulTypeManager> 
+                                  | <defmodulTypeTraphandler> ) .
+
+ <defmodulTypeKw>                 = "TYPE" .
+
+ <defmodulTypeProg>               = "PROG" <defmodulEntryArg> .
+
+ <defmodulTypeSystem>             = "SYSTEM" .
+
+ <defmodulTypeNoos>               = ( "NOOS" 
+                                  | "BAREMETAL" ) <defmodulEntryArg> .
+
+ <defmodulTypeDriver>             = "DRIVER" <ident> .
+
+ <defmodulTypeManager>            = "MANAGER" <ident> .
+
+ <defmodulTypeTraphandler>        = "TRAPHANDLER" <ident> .
+
+ <defmodulEntryArg>               = <ident> .
+
+ <defmodulNotImpl>                = ( "ORG" 
+                                  | "ALIGN" ) <defmodulNumber> .
+
+ <defmodulUnknown>                = <ident> .
+
+ <defosDecl>                      = "#defos" <defosArg> .
+
+ <defosArg>                       = <ident> .
+
+ <modulKw>                        = "modul" <moduleKind> .
+
+ <moduleKind>                     = <modulConvention> 
+                                  | <modulSyscall> .
+
+ <modulConvention>                = "driver" 
+                                  | "interrupt" 
+                                  | "trap" 
+                                  | "naked" .
+
+ <modulSyscall>                   = "syscall" "(" <defmodulNumber> "," <syscallArchetype> ")" .
+
+ <syscallArchetype>               = "CALL_D" 
+                                  | "CALL_DA" 
+                                  | "CALL_FORK" .
+
+ <externDecl>                     = "extern" <type> <pointerDecl> <externName> <externParams> ";" .
+
+ <externName>                     = <ident> .
+
+ <externParams>                   = <voidParams> 
+                                  | <externRealParams> .
+
+ <externRealParams>               = "(" <externParamList> ")" .
+
+ <externParamList>                = [ <externParam> { "," <externParam> } [ "," <ellipsisTok> ] ] .
+
+ <externParam>                    = [ <constKw> ] [ <volatileKw> ] <type> <pointerDecl> [ <ident> ] .
+
+ <ellipsisTok>                    = "..." .
+
+ <enumDecl>                       = "enum" <ident> "{" <enumItem> { "," <enumItem> } "}" ";" .
+
+ <enumItem>                       = <ident> [ "=" <enumValue> ] .
+
+ <enumValue>                      = <globalNeg> 
+                                  | <globalNumber> .
+
+ <structDecl>                     = "struct" <structName> <structTail> .
+
+ <structTail>                     = <structBodyOpen> <structField> { <structField> } "}" ";" 
+                                  | ";" .
+
+ <structBodyOpen>                 = "{" .
+
+ <unionDecl>                      = "union" <unionName> <structTail> .
+
+ <unionName>                      = <ident> .
+
+ <structName>                     = <ident> .
+
+ <structField>                    = [ <fieldConstKw> ] [ <volatileKw> ] <type> <structDeclarator> { "," <structDeclarator> } ";" .
+
+ <fieldConstKw>                   = "const" .
+
+ <structDeclarator>               = <pointerDecl> <fieldName> [ <bitFieldWidth> ] [ <arraySize> [ <arraySizeN> ] ] .
+
+ <bitFieldWidth>                  = ":" <globalNumber> .
+
+ <fieldName>                      = <ident> .
+
+ <typedefDecl>                    = "typedef" <typedefType> <typedefDeclarator> { "," <typedefDeclarator> } ";" 
+                                  | <fnPtrTypedef> .
+
+ <typedefDeclarator>              = <pointerDecl> <typedefTargetName> .
+
+ <fnPtrTypedef>                   = "typedef" <type> <pointerDecl> <fnPtrOpen> "*" { <pointerStar> } <fnPtrName> ")" <fnPtrParams> ";" .
+
+ <fnPtrParams>                    = <voidParams> 
+                                  | <externRealParams> .
+
+ <fnPtrOpen>                      = "(" .
+
+ <fnPtrName>                      = <ident> .
+
+ <typedefType>                    = <anonStructType> 
+                                  | <anonUnionType> 
+                                  | <anonEnumType> 
+                                  | <type> .
+
+ <anonEnumType>                   = "enum" [ <enumTagName> ] <anonEnumOpen> <enumItem> { "," <enumItem> } "}" .
+
+ <enumTagName>                    = <ident> .
+
+ <anonEnumOpen>                   = "{" .
+
+ <anonStructType>                 = "struct" [ <structTagName> ] <anonStructOpen> <structField> { <structField> } "}" .
+
+ <structTagName>                  = <ident> .
+
+ <anonStructOpen>                 = "{" .
+
+ <anonUnionType>                  = "union" [ <unionTagName> ] <anonUnionOpen> <structField> { <structField> } "}" .
+
+ <unionTagName>                   = <ident> .
+
+ <anonUnionOpen>                  = "{" .
+
+ <typedefTargetName>              = <ident> .
+
+ <globalDecl>                     = <externGlobalDecl> 
+                                  | <plainGlobalDecl> .
+
+ <externGlobalDecl>               = "extern" <type> <pointerDecl> <globalName> ";" .
+
+ <plainGlobalDecl>                = [ <staticKw> ] [ <constKw> ] [ <volatileKw> ] <type> <globalDeclarator> { "," <globalDeclarator> } ";" .
+
+ <globalDeclarator>               = <pointerDecl> <globalName> [ <arraySize> { <arraySizeN> } ] [ "=" <globalInit> ] .
+
+ <constKw>                        = "const" .
+
+ <volatileKw>                     = "volatile" .
+
+ <staticKw>                       = "static" .
+
+ <globalInit>                     = <globalValue> 
+                                  | <initList> 
+                                  | <globalStringInit> .
+
+ <globalStringInit>               = "\042" { <character> } "\042" .
+
+ <arraySize>                      = "[" [ <constSize> ] "]" .
+
+ <arraySizeN>                     = "[" <constSize> "]" .
+
+ <constSize>                      = <globalNumber> { <constSizeOp> <globalNumber> } .
+
+ <constSizeOp>                    = "+" 
+                                  | "-" 
+                                  | "*" .
+
+ <globalValue>                    = <globalFloat> 
+                                  | <globalNumber> 
+                                  | <globalNeg> 
+                                  | <globalBool> .
+
+ <globalFloat>                    = <digit> { <digit> } <floatTail> .
+
+ <globalBool>                     = "true" 
+                                  | "false" .
+
+ <globalNeg>                      = "-" ( <globalFloat> 
+                                  | <globalNumber> ) .
+
+ <globalNumber>                   = ( <hexNumber> 
+                                  | <decNumber> ) [ <integerSuffix> ] .
+
+ <funcdef>                        = <funcHead> ( <funcBody> 
+                                  | <protoEnd> ) .
+
+ <funcBody>                       = <funcBodyOpen> { <statement> } "}" .
+
+ <funcBodyOpen>                   = "{" .
+
+ <protoEnd>                       = ";" .
+
+ <funcHead>                       = [ <staticKw> ] [ <modulKw> ] [ <retConstKw> ] <type> <pointerDecl> <defName> <funcParams> .
+
+ <retConstKw>                     = "const" .
+
+ <funcParams>                     = <voidParams> 
+                                  | <krParams> 
+                                  | <normalParams> .
+
+ <krParams>                       = <krOpen> <krName> { "," <krName> } ")" <krDecl> { <krDecl> } .
+
+ <krOpen>                         = "(" .
+
+ <krName>                         = <ident> .
+
+ <krDecl>                         = [ <registerKw> ] [ <constKw> ] <type> <krDeclarator> { "," <krDeclarator> } ";" .
+
+ <krDeclarator>                   = <pointerDecl> <krDeclName> [ <krArray> ] .
+
+ <krDeclName>                     = <ident> .
+
+ <krArray>                        = "[" "]" .
+
+ <voidParams>                     = "(" "void" ")" .
+
+ <normalParams>                   = "(" <paramList> ")" .
+
+ <paramList>                      = [ <param> { "," <param> } [ "," <funcEllipsis> ] ] .
+
+ <funcEllipsis>                   = "..." .
+
+ <param>                          = <fnPtrParam> 
+                                  | <ptrArrayParam> 
+                                  | [ <registerKw> ] [ <constKw> ] [ <volatileKw> ] <type> <pointerDecl> [ <paramDecl> ] .
+
+ <ptrArrayParam>                  = <type> "(" "*" <fnPtrParamName> ")" <arraySizeN> { <arraySizeN> } .
+
+ <fnPtrParam>                     = <type> <pointerDecl> <fnPtrOpen> "*" { <pointerStar> } <fnPtrParamName> ")" <fnPtrParams> .
+
+ <fnPtrParamName>                 = <ident> .
+
+ <paramDecl>                      = <paramName> [ <paramArray> ] .
+
+ <paramArray>                     = "[" [ <constSize> ] "]" { <paramArrayN> } .
+
+ <paramArrayN>                    = "[" [ <constSize> ] "]" .
+
+ <block>                          = <blockOpen> { <statement> } "}" .
+
+ <blockOpen>                      = "{" .
+
+ <statement>                      = <labelStmt> 
+                                  | <unlabeledStmt> .
+
+ <unlabeledStmt>                  = <ifStmt> 
+                                  | <whileStmt> 
+                                  | <forStmt> 
+                                  | <doStmt> 
+                                  | <switchStmt> 
+                                  | <breakStmt> 
+                                  | <continueStmt> 
+                                  | <gotoStmt> 
+                                  | <returnStmt> 
+                                  | <block> 
+                                  | <emptyStmt> 
+                                  | <voidCastStmt> 
+                                  | <vaStmt> 
+                                  | <callStmt> 
+                                  | <incDecStmt> 
+                                  | <assignStmt> 
+                                  | <fnPtrVarDecl> 
+                                  | <staticVarDecl> 
+                                  | <varDecl> .
+
+ <fnPtrVarDecl>                   = <type> <pointerDecl> <fnPtrOpen> "*" { <pointerStar> } <fnPtrVarName> ")" <fnPtrParams> ";" .
+
+ <fnPtrVarName>                   = <ident> .
+
+ <staticVarDecl>                  = <staticKw> [ <constKw> ] [ <volatileKw> ] <type> <pointerDecl> <staticLocalName> [ <staticArrayDim> ] [ "=" <staticInit> ] ";" .
+
+ <staticLocalName>                = <ident> .
+
+ <staticArrayDim>                 = "[" [ <initNumber> ] "]" .
+
+ <staticInit>                     = <globalValue> 
+                                  | <initList> 
+                                  | <staticRuntimeInit> .
+
+ <staticRuntimeInit>              = <expr> .
+
+ <switchStmt>                     = <switchKw> "(" <switchCond> ")" "{" { <caseGroup> } [ <defaultGroup> ] <switchClose> .
+
+ <switchKw>                       = "switch" .
+
+ <switchCond>                     = <expr> .
+
+ <switchClose>                    = "}" .
+
+ <caseGroup>                      = <caseLabelRun> <caseBody> .
+
+ <caseLabelRun>                   = <caseLabel> { <caseLabel> } .
+
+ <caseLabel>                      = "case" <caseValue> ":" .
+
+ <caseValue>                      = <ident> 
+                                  | <caseNeg> 
+                                  | <caseNumber> 
+                                  | <caseChar> .
+
+ <caseChar>                       = "\047" <charLitBody> "\047" .
+
+ <caseNeg>                        = "-" <caseNumber> .
+
+ <caseNumber>                     = ( <hexNumber> 
+                                  | <decNumber> ) [ <integerSuffix> ] .
+
+ <caseBody>                       = { <unlabeledStmt> } .
+
+ <defaultGroup>                   = <defaultLabel> <caseBody> .
+
+ <defaultLabel>                   = "default" ":" .
+
+ <varDecl>                        = [ <registerKw> ] [ <constKw> ] [ <volatileKw> ] <type> <varDeclarator> { "," <varDeclarator> } ";" .
+
+ <registerKw>                     = "register" .
+
+ <varDeclarator>                  = <ptrArrayDecl> 
+                                  | <plainVarDeclarator> .
+
+ <plainVarDeclarator>             = <pointerDecl> <localDecl> [ "=" <varInit> ] .
+
+ <ptrArrayDecl>                   = "(" "*" <localName> ")" <arraySizeN> { <arraySizeN> } .
+
+ <localDecl>                      = <localName> [ <arraySize> { <arraySizeN> } ] .
+
+ <varInit>                        = <arrayStringInit> 
+                                  | <expr> 
+                                  | <initList> .
+
+ <arrayStringInit>                = <stringLit> .
+
+ <initList>                       = "{" [ <initValue> { "," <initValue> } ] "}" .
+
+ <initValue>                      = <initFloat> 
+                                  | <initNumber> 
+                                  | <initNeg> 
+                                  | <initBool> 
+                                  | <initString> 
+                                  | <initList> .
+
+ <initString>                     = "\042" { <character> } "\042" .
+
+ <initBool>                       = "true" 
+                                  | "false" .
+
+ <initNeg>                        = "-" ( <initFloat> 
+                                  | <initNumber> ) .
+
+ <initFloat>                      = <digit> { <digit> } <floatTail> .
+
+ <initNumber>                     = ( <hexNumber> 
+                                  | <decNumber> ) [ <integerSuffix> ] .
+
+ <assignStmt>                     = <chainAssign> 
+                                  | <target> <assignop> <expr> ";" .
+
+ <chainAssign>                    = <target> <assignop> <target> <assignop> <expr> ";" .
+
+ <assignop>                       = "=" 
+                                  | "+=" 
+                                  | "-=" 
+                                  | "*=" 
+                                  | "/=" 
+                                  | "%=" 
+                                  | "<<=" 
+                                  | ">>=" 
+                                  | "&=" 
+                                  | "^=" 
+                                  | "|=" .
+
+ <callStmt>                       = <call> ";" 
+                                  | <indirectCall> ";" .
+
+ <vaStmt>                         = <vaStartCall> ";" 
+                                  | <vaEndCall> ";" .
+
+ <vaStartCall>                    = "va_start" "(" <vaApRef> "," <vaLastName> ")" .
+
+ <vaEndCall>                      = "va_end" "(" <vaApRef> ")" .
+
+ <vaApRef>                        = <ident> .
+
+ <vaLastName>                     = <ident> .
+
+ <vaArgExpr>                      = "va_arg" "(" <vaApRef> "," <type> <pointerDecl> ")" .
+
+ <emptyStmt>                      = ";" .
+
+ <voidCastStmt>                   = <voidCastOpen> <expr> ";" .
+
+ <voidCastOpen>                   = "(" "void" ")" .
+
+ <returnStmt>                     = "return" [ <retVal> ] ";" .
+
+ <retVal>                         = <expr> .
+
+ <ifStmt>                         = <ifKw> "(" <ifCond> ")" <thenPart> [ <elseKw> <elsePart> ] .
+
+ <ifKw>                           = "if" .
+
+ <elseKw>                         = "else" .
+
+ <ifCond>                         = <expr> .
+
+ <thenPart>                       = <statement> .
+
+ <elsePart>                       = <statement> .
+
+ <whileStmt>                      = <whileKw> "(" <whileCond> ")" <whileBody> .
+
+ <whileKw>                        = "while" .
+
+ <whileCond>                      = <expr> .
+
+ <whileBody>                      = <statement> .
+
+ <forStmt>                        = <forKw> "(" [ <forInit> ] <forSep1> [ <forCond> ] <forSep2> [ <forStep> ] <forClose> <forBody> .
+
+ <forKw>                          = "for" .
+
+ <forSep1>                        = ";" .
+
+ <forSep2>                        = ";" .
+
+ <forClose>                       = ")" .
+
+ <forInit>                        = <forInitItem> { <forComma> <forInitItem> } .
+
+ <forInitItem>                    = <target> <assignop> <expr> 
+                                  | <postIncDec> 
+                                  | <preIncDec> .
+
+ <forComma>                       = "," .
+
+ <forCond>                        = <expr> .
+
+ <forStep>                        = <forStepItem> { <forComma> <forStepItem> } .
+
+ <forStepItem>                    = <target> <assignop> <expr> 
+                                  | <postIncDec> 
+                                  | <preIncDec> .
+
+ <forBody>                        = <statement> .
+
+ <doStmt>                         = <doKw> <doBody> <doWhileTok> "(" <doCond> ")" <doClose> .
+
+ <doKw>                           = "do" .
+
+ <doWhileTok>                     = "while" .
+
+ <doCond>                         = <expr> .
+
+ <doClose>                        = ";" .
+
+ <doBody>                         = <statement> .
+
+ <breakStmt>                      = "break" ";" .
+
+ <continueStmt>                   = "continue" ";" .
+
+ <gotoStmt>                       = "goto" <ident> ";" .
+
+ <labelStmt>                      = <ident> ":" .
+
+ <expr>                           = <conditionalExpr> .
+
+ <conditionalExpr>                = <orExpr> [ <qmark> <conditionalTrue> <colon> <conditionalFalse> ] .
+
+ <parenOpen>                      = "(" .
+
+ <parenClose>                     = ")" .
+
+ <commaExpr>                      = <commaItem> { <commaTok> <commaItem> } .
+
+ <commaTok>                       = "," .
+
+ <commaItem>                      = <commaAssign> 
+                                  | <commaValue> .
+
+ <commaAssign>                    = <target> <assignop> <expr> .
+
+ <commaValue>                     = <expr> .
+
+ <qmark>                          = "?" .
+
+ <conditionalTrue>                = <expr> .
+
+ <colon>                          = ":" .
+
+ <conditionalFalse>               = <conditionalExpr> .
+
+ <orExpr>                         = <andExpr> [ <orop> <orExpr> ] .
+
+ <orop>                           = "||" .
+
+ <andExpr>                        = <bitOrExpr> [ <andop> <andExpr> ] .
+
+ <andop>                          = "&&" .
+
+ <bitOrExpr>                      = <bitXorExpr> [ <bitorop> <bitOrExpr> ] .
+
+ <bitorop>                        = "|" .
+
+ <bitXorExpr>                     = <bitAndExpr> [ <bitxorop> <bitXorExpr> ] .
+
+ <bitxorop>                       = "^" .
+
+ <bitAndExpr>                     = <comparison> [ <bitandop> <bitAndExpr> ] .
+
+ <bitandop>                       = "&" .
+
+ <comparison>                     = <shiftExpr> [ <relop> <shiftExpr> ] .
+
+ <shiftExpr>                      = <addExpr> { <shiftop> <shiftRhs> } .
+
+ <shiftRhs>                       = <addExpr> .
+
+ <shiftop>                        = "<<" 
+                                  | ">>" .
+
+ <relop>                          = "<=" 
+                                  | ">=" 
+                                  | "==" 
+                                  | "!=" 
+                                  | "<" 
+                                  | ">" .
+
+ <addExpr>                        = <term> { <addop> <term> } .
+
+ <addop>                          = "+" 
+                                  | "-" .
+
+ <term>                           = <factor> { <mulop> <factor> } .
+
+ <mulop>                          = "*" 
+                                  | "/" 
+                                  | "%" .
+
+ <factor>                         = <sizeofExpr> 
+                                  | <vaArgExpr> 
+                                  | <castExpr> 
+                                  | <preIncDec> 
+                                  | <postIncDec> 
+                                  | <parenOpen> <commaExpr> <parenClose> [ <postfixIndex> ] 
+                                  | <call> [ <postfixIndex> ] [ <callMember> ] 
+                                  | <indirectCall> 
+                                  | <boolLit> 
+                                  | <addressRef> 
+                                  | <derefRef> 
+                                  | <varRef> 
+                                  | <charLit> 
+                                  | <floatLit> 
+                                  | <number> 
+                                  | <stringLit> [ <postfixIndex> ] 
+                                  | <posFactor> 
+                                  | <negFactor> .
+
+ <postfixIndex>                   = <index> .
+
+ <stringLit>                      = <stringPiece> { <stringSep> <stringPiece> } .
+
+ <stringPiece>                    = "\042" { <character> } "\042" .
+
+ <stringSep>                      = { <stringSpace> } .
+
+ <stringSpace>                    = "\040" 
+                                  | "\011" 
+                                  | "\015" 
+                                  | "\012" .
+
+ <charLit>                        = "\047" <charLitBody> "\047" .
+
+ <charLitBody>                    = <charLitEscape> 
+                                  | <charLitPlain> .
+
+ <charLitEscape>                  = "\134" <charLitEscChar> .
+
+ <charLitEscChar>                 = <octEscape> 
+                                  | <hexEscape> 
+                                  | "n" 
+                                  | "t" 
+                                  | "r" 
+                                  | "a" 
+                                  | "b" 
+                                  | "f" 
+                                  | "v" 
+                                  | "\047" 
+                                  | "\042" 
+                                  | "?" 
+                                  | "\134" .
+
+ <octEscape>                      = ( "0"~"7" ) [ ( "0"~"7" ) [ ( "0"~"7" ) ] ] .
+
+ <hexEscape>                      = ( "x" 
+                                  | "X" ) ( "0"~"9" 
+                                  | "a"~"f" 
+                                  | "A"~"F" ) [ ( "0"~"9" 
+                                  | "a"~"f" 
+                                  | "A"~"F" ) ] .
+
+ <charLitPlain>                   = " "~"&" 
+                                  | "("~"[" 
+                                  | "]"~"~" .
+
+ <character>                      = <strEscape> 
+                                  | " "~"!" 
+                                  | "#"~"~" .
+
+ <strEscape>                      = "\134" <strEscChar> .
+
+ <strEscChar>                     = " "~"~" .
+
+ <negFactor>                      = ( "-" 
+                                  | "!" 
+                                  | "~" ) <factor> .
+
+ <posFactor>                      = "+" <factor> .
+
+ <addressRef>                     = "&" <ident> [ <index> ] [ <member> { <member> } ] .
+
+ <sizeofExpr>                     = "sizeof" ( "(" <sizeofArg> ")" 
+                                  | <sizeofVarName> ) .
+
+ <sizeofArg>                      = <sizeofType> 
+                                  | <sizeofVarName> 
+                                  | <sizeofStringLit> .
+
+ <sizeofType>                     = <sizeofBaseType> <pointerDecl> .
+
+ <sizeofBaseType>                 = "unsigned" <unsignedInt> 
+                                  | "int" 
+                                  | <longLongType> 
+                                  | "long" 
+                                  | "char" 
+                                  | "short" 
+                                  | "bool" 
+                                  | "double" 
+                                  | "float" 
+                                  | "struct" <structTypeRef> 
+                                  | "union" <unionTypeRef> 
+                                  | "enum" <enumTypeRef> 
+                                  | "void" .
+
+ <sizeofVarName>                  = { "*" } <ident> .
+
+ <sizeofStringLit>                = <stringPiece> { <stringSep> <stringPiece> } .
+
+ <castExpr>                       = "(" <castType> ")" <castOperand> .
+
+ <castType>                       = { <castQualKw> } <type> <pointerDecl> .
+
+ <castQualKw>                     = "const" 
+                                  | "volatile" .
+
+ <castOperand>                    = <sizeofExpr> 
+                                  | <vaArgExpr> 
+                                  | <castExpr> 
+                                  | <preIncDec> 
+                                  | <postIncDec> 
+                                  | <parenOpen> <commaExpr> <parenClose> 
+                                  | <call> [ <postfixIndex> ] [ <callMember> ] 
+                                  | <indirectCall> 
+                                  | <boolLit> 
+                                  | <addressRef> 
+                                  | <derefRef> 
+                                  | <varRef> 
+                                  | <charLit> 
+                                  | <floatLit> 
+                                  | <number> 
+                                  | <stringLit> [ <postfixIndex> ] 
+                                  | <negFactor> .
+
+ <preIncDec>                      = <incdecOp> <derefIncTarget> 
+                                  | <incdecOp> <memberIncTarget> 
+                                  | <incdecOp> <indexIncTarget> 
+                                  | <incdecOp> <ident> .
+
+ <postIncDec>                     = <derefIncTarget> <incdecOp> 
+                                  | <memberIncTarget> <incdecOp> 
+                                  | <indexIncTarget> <incdecOp> 
+                                  | <ident> <incdecOp> .
+
+ <memberIncTarget>                = <ident> <member> [ <index> ] .
+
+ <indexIncTarget>                 = <ident> <index> .
+
+ <derefIncTarget>                 = "(" "*" <ident> ")" .
+
+ <incdecOp>                       = "++" 
+                                  | "--" .
+
+ <incDecStmt>                     = <preIncDec> ";" 
+                                  | <postIncDec> ";" .
+
+ <derefRef>                       = "*" <factor> .
+
+ <call>                           = <funcName> "(" <argList> ")" .
+
+ <callMember>                     = <member> [ <index> ] .
+
+ <indirectCall>                   = <varRef> <indCallOpen> <argList> ")" .
+
+ <indCallOpen>                    = "(" .
+
+ <argList>                        = [ <arg> { "," <arg> } ] .
+
+ <arg>                            = <expr> .
+
+ <target>                         = <directTarget> 
+                                  | <indirectTarget> .
+
+ <directTarget>                   = <ident> [ <index> { <index> } ] [ <member> [ <index> { <index> } ] { <member> [ <index> { <index> } ] } ] .
+
+ <indirectTarget>                 = "*" <factor> .
+
+ <varRef>                         = <ident> [ <index> { <index> } ] [ <member> [ <index> { <index> } ] { <member> [ <index> { <index> } ] } ] .
+
+ <index>                          = <indexOpen> <expr> "]" .
+
+ <indexOpen>                      = "[" .
+
+ <member>                         = "." <fieldName> 
+                                  | "->" <fieldName> .
+
+ <defName>                        = <ident> .
+
+ <paramName>                      = <ident> .
+
+ <localName>                      = <ident> .
+
+ <globalName>                     = <ident> .
+
+ <funcName>                       = <ident> .
+
+ <type>                           = "unsigned" <unsignedInt> 
+                                  | "signed" <unsignedInt> 
+                                  | "int" 
+                                  | <longLongType> 
+                                  | <longDoubleType> 
+                                  | "long" 
+                                  | "short" 
+                                  | "char" 
+                                  | "bool" 
+                                  | "double" 
+                                  | "float" 
+                                  | "va_list" 
+                                  | "struct" <structTypeRef> 
+                                  | "union" <unionTypeRef> 
+                                  | "enum" <enumTypeRef> 
+                                  | "void" 
+                                  | <typedefRef> .
+
+ <longDoubleType>                 = "long" "double" .
+
+ <longLongType>                   = "long" "long" .
+
+ <unionTypeRef>                   = <ident> .
+
+ <structTypeRef>                  = <ident> .
+
+ <enumTypeRef>                    = <ident> .
+
+ <typedefRef>                     = <ident> .
+
+ <pointerDecl>                    = { <pointerStar> { <ptrQualKw> } } .
+
+ <pointerStar>                    = "*" .
+
+ <ptrQualKw>                      = "const" 
+                                  | "volatile" .
+
+ <unsignedInt>                    = "int" 
+                                  | "char" 
+                                  | "long" 
+                                  | "short" .
+
+ <boolLit>                        = "true" 
+                                  | "false" .
+
+ <ident>                          = <letter> { <letter> 
+                                  | <digit> } .
+
+ <number>                         = ( <hexNumber> 
+                                  | <decNumber> ) [ <integerSuffix> ] .
+
+ <integerSuffix>                  = "u" "l" 
+                                  | "U" "L" 
+                                  | "l" "u" 
+                                  | "L" "U" 
+                                  | "u" 
+                                  | "U" 
+                                  | "l" 
+                                  | "L" .
+
+ <hexNumber>                      = "0" <hexMark> <hexDigit> { <hexDigit> } .
+
+ <hexMark>                        = "x" 
+                                  | "X" .
+
+ <hexDigit>                       = <digit> 
+                                  | "a"~"f" 
+                                  | "A"~"F" .
+
+ <decNumber>                      = <digit> { <digit> } .
+
+ <floatLit>                       = <digit> { <digit> } <floatTail> .
+
+ <floatTail>                      = <floatDotTail> 
+                                  | <floatExp> .
+
+ <floatDotTail>                   = "." { <digit> } [ <floatExp> ] .
+
+ <floatExp>                       = ( "e" 
+                                  | "E" ) [ <floatExpSign> ] <digit> { <digit> } .
+
+ <floatExpSign>                   = "+" 
+                                  | "-" .
+
+ <letter>                         = "a"~"z" 
+                                  | "A"~"Z" 
+                                  | "_" .
+
+ <digit>                          = "0"~"9" .
+
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| Nr  | Rule                            | Mode| NTS/TS                          | Addr | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 0   | <program>                       | NTS | <globalDecl>                    | 204  | 0  | 1  |
+| 1   |                                 | NTS | <structDecl>                    | 120  | 0  | 2  |
+| 2   |                                 | NTS | <unionDecl>                     | 130  | 0  | 3  |
+| 3   |                                 | NTS | <typedefDecl>                   | 151  | 0  | 4  |
+| 4   |                                 | NTS | <enumDecl>                      | 107  | 0  | 5  |
+| 5   |                                 | NTS | <externDecl>                    | 84   | 0  | 6  |
+| 6   |                                 | NTS | <funcdef>                       | 261  | 0  | 7  |
+| 7   |                                 | NTS | <defosDecl>                     | 64   | 0  | 8  |
+| 8   |                                 | NTS | <defmodulEntryDecl>             | 18   | 0  | 9  |
+| 9   |                                 | NTS | <defmodulDecl>                  | 10   | 0  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 10  | <defmodulDecl>                  | TS  | "#defmodul"                     | -    | 11 | F  |
+| 11  |                                 | NTS | <defmodulName>                  | 24   | T  | 12 |
+| 12  |                                 | NTS | <defmodulEdition>               | 30   | T  | 13 |
+| 13  |                                 | NTS | <defmodulStack>                 | 33   | T  | 14 |
+| 14  |                                 | NTS | <defmodulAttr>                  | 36   | T  | 15 |
+| 15  |                                 | NTS | <defmodulType>                  | 39   | T  | 16 |
+| 16  |                                 | NTS | <defmodulNotImpl>               | 60   | T  | 17 |
+| 17  |                                 | NTS | <defmodulUnknown>               | 63   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 18  | <defmodulEntryDecl>             | TS  | "#defmodul"                     | -    | 19 | F  |
+| 19  |                                 | TS  | "ENTRY"                         | -    | 20 | E  |
+| 20  |                                 | NTS | <ident>                         | 963  | 21 | E  |
+| 21  |                                 | NTS | <defmodulEntryTarget>           | 22   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 22  | <defmodulEntryTarget>           | NTS | <ident>                         | 963  | T  | 23 |
+| 23  |                                 | NTS | <defmodulNumber>                | 27   | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 24  | <defmodulName>                  | TS  | "NAME"                          | -    | 25 | F  |
+| 25  |                                 | NTS | <defmodulNameArg>               | 26   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 26  | <defmodulNameArg>               | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 27  | <defmodulNumber>                | NTS | <hexNumber>                     | 981  | 29 | 28 |
+| 28  |                                 | NTS | <decNumber>                     | 990  | 29 | F  |
+| 29  |                                 | NTS | <integerSuffix>                 | 969  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 30  | <defmodulEdition>               | TS  | "EDITION"                       | -    | 31 | F  |
+| 31  |                                 | NTS | <defmodulEditionArg>            | 32   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 32  | <defmodulEditionArg>            | NTS | <defmodulNumber>                | 27   | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 33  | <defmodulStack>                 | TS  | "STACK"                         | -    | 34 | F  |
+| 34  |                                 | NTS | <defmodulStackArg>              | 35   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 35  | <defmodulStackArg>              | NTS | <defmodulNumber>                | 27   | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 36  | <defmodulAttr>                  | TS  | "ATTR"                          | -    | 37 | F  |
+| 37  |                                 | NTS | <defmodulAttrArg>               | 38   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 38  | <defmodulAttrArg>               | NTS | <defmodulNumber>                | 27   | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 39  | <defmodulType>                  | NTS | <defmodulTypeKw>                | 46   | 40 | F  |
+| 40  |                                 | NTS | <defmodulTypeProg>              | 47   | T  | 41 |
+| 41  |                                 | NTS | <defmodulTypeSystem>            | 49   | T  | 42 |
+| 42  |                                 | NTS | <defmodulTypeNoos>              | 50   | T  | 43 |
+| 43  |                                 | NTS | <defmodulTypeDriver>            | 53   | T  | 44 |
+| 44  |                                 | NTS | <defmodulTypeManager>           | 55   | T  | 45 |
+| 45  |                                 | NTS | <defmodulTypeTraphandler>       | 57   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 46  | <defmodulTypeKw>                | TS  | "TYPE"                          | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 47  | <defmodulTypeProg>              | TS  | "PROG"                          | -    | 48 | F  |
+| 48  |                                 | NTS | <defmodulEntryArg>              | 59   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 49  | <defmodulTypeSystem>            | TS  | "SYSTEM"                        | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 50  | <defmodulTypeNoos>              | TS  | "NOOS"                          | -    | 52 | 51 |
+| 51  |                                 | TS  | "BAREMETAL"                     | -    | 52 | F  |
+| 52  |                                 | NTS | <defmodulEntryArg>              | 59   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 53  | <defmodulTypeDriver>            | TS  | "DRIVER"                        | -    | 54 | F  |
+| 54  |                                 | NTS | <ident>                         | 963  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 55  | <defmodulTypeManager>           | TS  | "MANAGER"                       | -    | 56 | F  |
+| 56  |                                 | NTS | <ident>                         | 963  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 57  | <defmodulTypeTraphandler>       | TS  | "TRAPHANDLER"                   | -    | 58 | F  |
+| 58  |                                 | NTS | <ident>                         | 963  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 59  | <defmodulEntryArg>              | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 60  | <defmodulNotImpl>               | TS  | "ORG"                           | -    | 62 | 61 |
+| 61  |                                 | TS  | "ALIGN"                         | -    | 62 | F  |
+| 62  |                                 | NTS | <defmodulNumber>                | 27   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 63  | <defmodulUnknown>               | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 64  | <defosDecl>                     | TS  | "#defos"                        | -    | 65 | F  |
+| 65  |                                 | NTS | <defosArg>                      | 66   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 66  | <defosArg>                      | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 67  | <modulKw>                       | TS  | "modul"                         | -    | 68 | F  |
+| 68  |                                 | NTS | <moduleKind>                    | 69   | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 69  | <moduleKind>                    | NTS | <modulConvention>               | 71   | T  | 70 |
+| 70  |                                 | NTS | <modulSyscall>                  | 75   | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 71  | <modulConvention>               | TS  | "driver"                        | -    | T  | 72 |
+| 72  |                                 | TS  | "interrupt"                     | -    | T  | 73 |
+| 73  |                                 | TS  | "trap"                          | -    | T  | 74 |
+| 74  |                                 | TS  | "naked"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 75  | <modulSyscall>                  | TS  | "syscall"                       | -    | 76 | F  |
+| 76  |                                 | TS  | "("                             | -    | 77 | E  |
+| 77  |                                 | NTS | <defmodulNumber>                | 27   | 78 | E  |
+| 78  |                                 | TS  | ","                             | -    | 79 | E  |
+| 79  |                                 | NTS | <syscallArchetype>              | 81   | 80 | E  |
+| 80  |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 81  | <syscallArchetype>              | TS  | "CALL_D"                        | -    | T  | 82 |
+| 82  |                                 | TS  | "CALL_DA"                       | -    | T  | 83 |
+| 83  |                                 | TS  | "CALL_FORK"                     | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 84  | <externDecl>                    | TS  | "extern"                        | -    | 85 | F  |
+| 85  |                                 | NTS | <type>                          | 922  | 86 | E  |
+| 86  |                                 | NTS | <pointerDecl>                   | 952  | 87 | E  |
+| 87  |                                 | NTS | <externName>                    | 90   | 88 | E  |
+| 88  |                                 | NTS | <externParams>                  | 91   | 89 | E  |
+| 89  |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 90  | <externName>                    | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 91  | <externParams>                  | NTS | <voidParams>                    | 302  | T  | 92 |
+| 92  |                                 | NTS | <externRealParams>              | 93   | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 93  | <externRealParams>              | TS  | "("                             | -    | 94 | F  |
+| 94  |                                 | NTS | <externParamList>               | 96   | 95 | E  |
+| 95  |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 96  | <externParamList>               | NTS | <externParam>                   | 101  | 97 | T  |
+| 97  |                                 | TS  | ","                             | -    | 98 | 99 |
+| 98  |                                 | NTS | <externParam>                   | 101  | 97 | E  |
+| 99  |                                 | TS  | ","                             | -    | 100| T  |
+| 100 |                                 | NTS | <ellipsisTok>                   | 106  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 101 | <externParam>                   | NTS | <constKw>                       | 225  | 102| 102|
+| 102 |                                 | NTS | <volatileKw>                    | 226  | 103| 103|
+| 103 |                                 | NTS | <type>                          | 922  | 104| F  |
+| 104 |                                 | NTS | <pointerDecl>                   | 952  | 105| E  |
+| 105 |                                 | NTS | <ident>                         | 963  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 106 | <ellipsisTok>                   | TS  | "..."                           | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 107 | <enumDecl>                      | TS  | "enum"                          | -    | 108| F  |
+| 108 |                                 | NTS | <ident>                         | 963  | 109| E  |
+| 109 |                                 | TS  | "{"                             | -    | 110| E  |
+| 110 |                                 | NTS | <enumItem>                      | 115  | 111| E  |
+| 111 |                                 | TS  | ","                             | -    | 112| 113|
+| 112 |                                 | NTS | <enumItem>                      | 115  | 111| E  |
+| 113 |                                 | TS  | "}"                             | -    | 114| E  |
+| 114 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 115 | <enumItem>                      | NTS | <ident>                         | 963  | 116| F  |
+| 116 |                                 | TS  | "="                             | -    | 117| T  |
+| 117 |                                 | NTS | <enumValue>                     | 118  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 118 | <enumValue>                     | NTS | <globalNeg>                     | 255  | T  | 119|
+| 119 |                                 | NTS | <globalNumber>                  | 258  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 120 | <structDecl>                    | TS  | "struct"                        | -    | 121| F  |
+| 121 |                                 | NTS | <structName>                    | 134  | 122| E  |
+| 122 |                                 | NTS | <structTail>                    | 123  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 123 | <structTail>                    | NTS | <structBodyOpen>                | 129  | 124| 128|
+| 124 |                                 | NTS | <structField>                   | 135  | 125| E  |
+| 125 |                                 | NTS | <structField>                   | 135  | 125| 126|
+| 126 |                                 | TS  | "}"                             | -    | 127| E  |
+| 127 |                                 | TS  | ";"                             | -    | T  | E  |
+| 128 |                                 | TS  | ";"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 129 | <structBodyOpen>                | TS  | "{"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 130 | <unionDecl>                     | TS  | "union"                         | -    | 131| F  |
+| 131 |                                 | NTS | <unionName>                     | 133  | 132| E  |
+| 132 |                                 | NTS | <structTail>                    | 123  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 133 | <unionName>                     | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 134 | <structName>                    | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 135 | <structField>                   | NTS | <fieldConstKw>                  | 142  | 136| 136|
+| 136 |                                 | NTS | <volatileKw>                    | 226  | 137| 137|
+| 137 |                                 | NTS | <type>                          | 922  | 138| F  |
+| 138 |                                 | NTS | <structDeclarator>              | 143  | 139| E  |
+| 139 |                                 | TS  | ","                             | -    | 140| 141|
+| 140 |                                 | NTS | <structDeclarator>              | 143  | 139| E  |
+| 141 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 142 | <fieldConstKw>                  | TS  | "const"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 143 | <structDeclarator>              | NTS | <pointerDecl>                   | 952  | 144| F  |
+| 144 |                                 | NTS | <fieldName>                     | 150  | 145| E  |
+| 145 |                                 | NTS | <bitFieldWidth>                 | 148  | 146| 146|
+| 146 |                                 | NTS | <arraySize>                     | 234  | 147| T  |
+| 147 |                                 | NTS | <arraySizeN>                    | 237  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 148 | <bitFieldWidth>                 | TS  | ":"                             | -    | 149| F  |
+| 149 |                                 | NTS | <globalNumber>                  | 258  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 150 | <fieldName>                     | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 151 | <typedefDecl>                   | TS  | "typedef"                       | -    | 152| 157|
+| 152 |                                 | NTS | <typedefType>                   | 174  | 153| E  |
+| 153 |                                 | NTS | <typedefDeclarator>             | 158  | 154| E  |
+| 154 |                                 | TS  | ","                             | -    | 155| 156|
+| 155 |                                 | NTS | <typedefDeclarator>             | 158  | 154| E  |
+| 156 |                                 | TS  | ";"                             | -    | T  | E  |
+| 157 |                                 | NTS | <fnPtrTypedef>                  | 160  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 158 | <typedefDeclarator>             | NTS | <pointerDecl>                   | 952  | 159| F  |
+| 159 |                                 | NTS | <typedefTargetName>             | 203  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 160 | <fnPtrTypedef>                  | TS  | "typedef"                       | -    | 161| F  |
+| 161 |                                 | NTS | <type>                          | 922  | 162| E  |
+| 162 |                                 | NTS | <pointerDecl>                   | 952  | 163| E  |
+| 163 |                                 | NTS | <fnPtrOpen>                     | 172  | 164| E  |
+| 164 |                                 | TS  | "*"                             | -    | 165| E  |
+| 165 |                                 | NTS | <pointerStar>                   | 954  | 165| 166|
+| 166 |                                 | NTS | <fnPtrName>                     | 173  | 167| E  |
+| 167 |                                 | TS  | ")"                             | -    | 168| E  |
+| 168 |                                 | NTS | <fnPtrParams>                   | 170  | 169| E  |
+| 169 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 170 | <fnPtrParams>                   | NTS | <voidParams>                    | 302  | T  | 171|
+| 171 |                                 | NTS | <externRealParams>              | 93   | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 172 | <fnPtrOpen>                     | TS  | "("                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 173 | <fnPtrName>                     | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 174 | <typedefType>                   | NTS | <anonStructType>                | 187  | T  | 175|
+| 175 |                                 | NTS | <anonUnionType>                 | 195  | T  | 176|
+| 176 |                                 | NTS | <anonEnumType>                  | 178  | T  | 177|
+| 177 |                                 | NTS | <type>                          | 922  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 178 | <anonEnumType>                  | TS  | "enum"                          | -    | 179| F  |
+| 179 |                                 | NTS | <enumTagName>                   | 185  | 180| 180|
+| 180 |                                 | NTS | <anonEnumOpen>                  | 186  | 181| E  |
+| 181 |                                 | NTS | <enumItem>                      | 115  | 182| E  |
+| 182 |                                 | TS  | ","                             | -    | 183| 184|
+| 183 |                                 | NTS | <enumItem>                      | 115  | 182| E  |
+| 184 |                                 | TS  | "}"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 185 | <enumTagName>                   | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 186 | <anonEnumOpen>                  | TS  | "{"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 187 | <anonStructType>                | TS  | "struct"                        | -    | 188| F  |
+| 188 |                                 | NTS | <structTagName>                 | 193  | 189| 189|
+| 189 |                                 | NTS | <anonStructOpen>                | 194  | 190| E  |
+| 190 |                                 | NTS | <structField>                   | 135  | 191| E  |
+| 191 |                                 | NTS | <structField>                   | 135  | 191| 192|
+| 192 |                                 | TS  | "}"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 193 | <structTagName>                 | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 194 | <anonStructOpen>                | TS  | "{"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 195 | <anonUnionType>                 | TS  | "union"                         | -    | 196| F  |
+| 196 |                                 | NTS | <unionTagName>                  | 201  | 197| 197|
+| 197 |                                 | NTS | <anonUnionOpen>                 | 202  | 198| E  |
+| 198 |                                 | NTS | <structField>                   | 135  | 199| E  |
+| 199 |                                 | NTS | <structField>                   | 135  | 199| 200|
+| 200 |                                 | TS  | "}"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 201 | <unionTagName>                  | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 202 | <anonUnionOpen>                 | TS  | "{"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 203 | <typedefTargetName>             | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 204 | <globalDecl>                    | NTS | <externGlobalDecl>              | 206  | T  | 205|
+| 205 |                                 | NTS | <plainGlobalDecl>               | 211  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 206 | <externGlobalDecl>              | TS  | "extern"                        | -    | 207| F  |
+| 207 |                                 | NTS | <type>                          | 922  | 208| E  |
+| 208 |                                 | NTS | <pointerDecl>                   | 952  | 209| E  |
+| 209 |                                 | NTS | <globalName>                    | 920  | 210| E  |
+| 210 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 211 | <plainGlobalDecl>               | NTS | <staticKw>                      | 227  | 212| 212|
+| 212 |                                 | NTS | <constKw>                       | 225  | 213| 213|
+| 213 |                                 | NTS | <volatileKw>                    | 226  | 214| 214|
+| 214 |                                 | NTS | <type>                          | 922  | 215| F  |
+| 215 |                                 | NTS | <globalDeclarator>              | 219  | 216| E  |
+| 216 |                                 | TS  | ","                             | -    | 217| 218|
+| 217 |                                 | NTS | <globalDeclarator>              | 219  | 216| E  |
+| 218 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 219 | <globalDeclarator>              | NTS | <pointerDecl>                   | 952  | 220| F  |
+| 220 |                                 | NTS | <globalName>                    | 920  | 221| E  |
+| 221 |                                 | NTS | <arraySize>                     | 234  | 222| 223|
+| 222 |                                 | NTS | <arraySizeN>                    | 237  | 222| 223|
+| 223 |                                 | TS  | "="                             | -    | 224| T  |
+| 224 |                                 | NTS | <globalInit>                    | 228  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 225 | <constKw>                       | TS  | "const"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 226 | <volatileKw>                    | TS  | "volatile"                      | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 227 | <staticKw>                      | TS  | "static"                        | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 228 | <globalInit>                    | NTS | <globalValue>                   | 246  | T  | 229|
+| 229 |                                 | NTS | <initList>                      | 463  | T  | 230|
+| 230 |                                 | NTS | <globalStringInit>              | 231  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 231 | <globalStringInit>              | TS  | """                             | -    | 232| F  |
+| 232 |                                 | NTS | <character>                     | 759  | 232| 233|
+| 233 |                                 | TS  | """                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 234 | <arraySize>                     | TS  | "["                             | -    | 235| F  |
+| 235 |                                 | NTS | <constSize>                     | 240  | 236| 236|
+| 236 |                                 | TS  | "]"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 237 | <arraySizeN>                    | TS  | "["                             | -    | 238| F  |
+| 238 |                                 | NTS | <constSize>                     | 240  | 239| E  |
+| 239 |                                 | TS  | "]"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 240 | <constSize>                     | NTS | <globalNumber>                  | 258  | 241| F  |
+| 241 |                                 | NTS | <constSizeOp>                   | 243  | 242| T  |
+| 242 |                                 | NTS | <globalNumber>                  | 258  | 241| E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 243 | <constSizeOp>                   | TS  | "+"                             | -    | T  | 244|
+| 244 |                                 | TS  | "-"                             | -    | T  | 245|
+| 245 |                                 | TS  | "*"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 246 | <globalValue>                   | NTS | <globalFloat>                   | 250  | T  | 247|
+| 247 |                                 | NTS | <globalNumber>                  | 258  | T  | 248|
+| 248 |                                 | NTS | <globalNeg>                     | 255  | T  | 249|
+| 249 |                                 | NTS | <globalBool>                    | 253  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 250 | <globalFloat>                   | NTS | <digit>                         | 1010 | 251| F  |
+| 251 |                                 | NTS | <digit>                         | 1010 | 251| 252|
+| 252 |                                 | NTS | <floatTail>                     | 995  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 253 | <globalBool>                    | TS  | "true"                          | -    | T  | 254|
+| 254 |                                 | TS  | "false"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 255 | <globalNeg>                     | TS  | "-"                             | -    | 256| F  |
+| 256 |                                 | NTS | <globalFloat>                   | 250  | T  | 257|
+| 257 |                                 | NTS | <globalNumber>                  | 258  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 258 | <globalNumber>                  | NTS | <hexNumber>                     | 981  | 260| 259|
+| 259 |                                 | NTS | <decNumber>                     | 990  | 260| F  |
+| 260 |                                 | NTS | <integerSuffix>                 | 969  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 261 | <funcdef>                       | NTS | <funcHead>                      | 269  | 262| F  |
+| 262 |                                 | NTS | <funcBody>                      | 264  | T  | 263|
+| 263 |                                 | NTS | <protoEnd>                      | 268  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 264 | <funcBody>                      | NTS | <funcBodyOpen>                  | 267  | 265| F  |
+| 265 |                                 | NTS | <statement>                     | 351  | 265| 266|
+| 266 |                                 | TS  | "}"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 267 | <funcBodyOpen>                  | TS  | "{"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 268 | <protoEnd>                      | TS  | ";"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 269 | <funcHead>                      | NTS | <staticKw>                      | 227  | 270| 270|
+| 270 |                                 | NTS | <modulKw>                       | 67   | 271| 271|
+| 271 |                                 | NTS | <retConstKw>                    | 276  | 272| 272|
+| 272 |                                 | NTS | <type>                          | 922  | 273| F  |
+| 273 |                                 | NTS | <pointerDecl>                   | 952  | 274| E  |
+| 274 |                                 | NTS | <defName>                       | 917  | 275| E  |
+| 275 |                                 | NTS | <funcParams>                    | 277  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 276 | <retConstKw>                    | TS  | "const"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 277 | <funcParams>                    | NTS | <voidParams>                    | 302  | T  | 278|
+| 278 |                                 | NTS | <krParams>                      | 280  | T  | 279|
+| 279 |                                 | NTS | <normalParams>                  | 305  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 280 | <krParams>                      | NTS | <krOpen>                        | 287  | 281| F  |
+| 281 |                                 | NTS | <krName>                        | 288  | 282| E  |
+| 282 |                                 | TS  | ","                             | -    | 283| 284|
+| 283 |                                 | NTS | <krName>                        | 288  | 282| E  |
+| 284 |                                 | TS  | ")"                             | -    | 285| E  |
+| 285 |                                 | NTS | <krDecl>                        | 289  | 286| E  |
+| 286 |                                 | NTS | <krDecl>                        | 289  | 286| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 287 | <krOpen>                        | TS  | "("                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 288 | <krName>                        | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 289 | <krDecl>                        | NTS | <registerKw>                    | 443  | 290| 290|
+| 290 |                                 | NTS | <constKw>                       | 225  | 291| 291|
+| 291 |                                 | NTS | <type>                          | 922  | 292| F  |
+| 292 |                                 | NTS | <krDeclarator>                  | 296  | 293| E  |
+| 293 |                                 | TS  | ","                             | -    | 294| 295|
+| 294 |                                 | NTS | <krDeclarator>                  | 296  | 293| E  |
+| 295 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 296 | <krDeclarator>                  | NTS | <pointerDecl>                   | 952  | 297| F  |
+| 297 |                                 | NTS | <krDeclName>                    | 299  | 298| E  |
+| 298 |                                 | NTS | <krArray>                       | 300  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 299 | <krDeclName>                    | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 300 | <krArray>                       | TS  | "["                             | -    | 301| F  |
+| 301 |                                 | TS  | "]"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 302 | <voidParams>                    | TS  | "("                             | -    | 303| F  |
+| 303 |                                 | TS  | "void"                          | -    | 304| E  |
+| 304 |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 305 | <normalParams>                  | TS  | "("                             | -    | 306| F  |
+| 306 |                                 | NTS | <paramList>                     | 308  | 307| E  |
+| 307 |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 308 | <paramList>                     | NTS | <param>                         | 314  | 309| T  |
+| 309 |                                 | TS  | ","                             | -    | 310| 311|
+| 310 |                                 | NTS | <param>                         | 314  | 309| E  |
+| 311 |                                 | TS  | ","                             | -    | 312| T  |
+| 312 |                                 | NTS | <funcEllipsis>                  | 313  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 313 | <funcEllipsis>                  | TS  | "..."                           | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 314 | <param>                         | NTS | <fnPtrParam>                    | 329  | T  | 315|
+| 315 |                                 | NTS | <ptrArrayParam>                 | 322  | T  | 316|
+| 316 |                                 | NTS | <registerKw>                    | 443  | 317| 317|
+| 317 |                                 | NTS | <constKw>                       | 225  | 318| 318|
+| 318 |                                 | NTS | <volatileKw>                    | 226  | 319| 319|
+| 319 |                                 | NTS | <type>                          | 922  | 320| F  |
+| 320 |                                 | NTS | <pointerDecl>                   | 952  | 321| E  |
+| 321 |                                 | NTS | <paramDecl>                     | 338  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 322 | <ptrArrayParam>                 | NTS | <type>                          | 922  | 323| F  |
+| 323 |                                 | TS  | "("                             | -    | 324| E  |
+| 324 |                                 | TS  | "*"                             | -    | 325| E  |
+| 325 |                                 | NTS | <fnPtrParamName>                | 337  | 326| E  |
+| 326 |                                 | TS  | ")"                             | -    | 327| E  |
+| 327 |                                 | NTS | <arraySizeN>                    | 237  | 328| E  |
+| 328 |                                 | NTS | <arraySizeN>                    | 237  | 328| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 329 | <fnPtrParam>                    | NTS | <type>                          | 922  | 330| F  |
+| 330 |                                 | NTS | <pointerDecl>                   | 952  | 331| E  |
+| 331 |                                 | NTS | <fnPtrOpen>                     | 172  | 332| E  |
+| 332 |                                 | TS  | "*"                             | -    | 333| E  |
+| 333 |                                 | NTS | <pointerStar>                   | 954  | 333| 334|
+| 334 |                                 | NTS | <fnPtrParamName>                | 337  | 335| E  |
+| 335 |                                 | TS  | ")"                             | -    | 336| E  |
+| 336 |                                 | NTS | <fnPtrParams>                   | 170  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 337 | <fnPtrParamName>                | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 338 | <paramDecl>                     | NTS | <paramName>                     | 918  | 339| F  |
+| 339 |                                 | NTS | <paramArray>                    | 340  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 340 | <paramArray>                    | TS  | "["                             | -    | 341| F  |
+| 341 |                                 | NTS | <constSize>                     | 240  | 342| 342|
+| 342 |                                 | TS  | "]"                             | -    | 343| E  |
+| 343 |                                 | NTS | <paramArrayN>                   | 344  | 343| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 344 | <paramArrayN>                   | TS  | "["                             | -    | 345| F  |
+| 345 |                                 | NTS | <constSize>                     | 240  | 346| 346|
+| 346 |                                 | TS  | "]"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 347 | <block>                         | NTS | <blockOpen>                     | 350  | 348| F  |
+| 348 |                                 | NTS | <statement>                     | 351  | 348| 349|
+| 349 |                                 | TS  | "}"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 350 | <blockOpen>                     | TS  | "{"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 351 | <statement>                     | NTS | <labelStmt>                     | 619  | T  | 352|
+| 352 |                                 | NTS | <unlabeledStmt>                 | 353  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 353 | <unlabeledStmt>                 | NTS | <ifStmt>                        | 548  | T  | 354|
+| 354 |                                 | NTS | <whileStmt>                     | 560  | T  | 355|
+| 355 |                                 | NTS | <forStmt>                       | 568  | T  | 356|
+| 356 |                                 | NTS | <doStmt>                        | 600  | T  | 357|
+| 357 |                                 | NTS | <switchStmt>                    | 400  | T  | 358|
+| 358 |                                 | NTS | <breakStmt>                     | 612  | T  | 359|
+| 359 |                                 | NTS | <continueStmt>                  | 614  | T  | 360|
+| 360 |                                 | NTS | <gotoStmt>                      | 616  | T  | 361|
+| 361 |                                 | NTS | <returnStmt>                    | 544  | T  | 362|
+| 362 |                                 | NTS | <block>                         | 347  | T  | 363|
+| 363 |                                 | NTS | <emptyStmt>                     | 537  | T  | 364|
+| 364 |                                 | NTS | <voidCastStmt>                  | 538  | T  | 365|
+| 365 |                                 | NTS | <vaStmt>                        | 514  | T  | 366|
+| 366 |                                 | NTS | <callStmt>                      | 510  | T  | 367|
+| 367 |                                 | NTS | <incDecStmt>                    | 866  | T  | 368|
+| 368 |                                 | NTS | <assignStmt>                    | 488  | T  | 369|
+| 369 |                                 | NTS | <fnPtrVarDecl>                  | 372  | T  | 370|
+| 370 |                                 | NTS | <staticVarDecl>                 | 382  | T  | 371|
+| 371 |                                 | NTS | <varDecl>                       | 435  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 372 | <fnPtrVarDecl>                  | NTS | <type>                          | 922  | 373| F  |
+| 373 |                                 | NTS | <pointerDecl>                   | 952  | 374| E  |
+| 374 |                                 | NTS | <fnPtrOpen>                     | 172  | 375| E  |
+| 375 |                                 | TS  | "*"                             | -    | 376| E  |
+| 376 |                                 | NTS | <pointerStar>                   | 954  | 376| 377|
+| 377 |                                 | NTS | <fnPtrVarName>                  | 381  | 378| E  |
+| 378 |                                 | TS  | ")"                             | -    | 379| E  |
+| 379 |                                 | NTS | <fnPtrParams>                   | 170  | 380| E  |
+| 380 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 381 | <fnPtrVarName>                  | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 382 | <staticVarDecl>                 | NTS | <staticKw>                      | 227  | 383| F  |
+| 383 |                                 | NTS | <constKw>                       | 225  | 384| 384|
+| 384 |                                 | NTS | <volatileKw>                    | 226  | 385| 385|
+| 385 |                                 | NTS | <type>                          | 922  | 386| E  |
+| 386 |                                 | NTS | <pointerDecl>                   | 952  | 387| E  |
+| 387 |                                 | NTS | <staticLocalName>               | 392  | 388| E  |
+| 388 |                                 | NTS | <staticArrayDim>                | 393  | 389| 389|
+| 389 |                                 | TS  | "="                             | -    | 390| 391|
+| 390 |                                 | NTS | <staticInit>                    | 396  | 391| E  |
+| 391 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 392 | <staticLocalName>               | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 393 | <staticArrayDim>                | TS  | "["                             | -    | 394| F  |
+| 394 |                                 | NTS | <initNumber>                    | 485  | 395| 395|
+| 395 |                                 | TS  | "]"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 396 | <staticInit>                    | NTS | <globalValue>                   | 246  | T  | 397|
+| 397 |                                 | NTS | <initList>                      | 463  | T  | 398|
+| 398 |                                 | NTS | <staticRuntimeInit>             | 399  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 399 | <staticRuntimeInit>             | NTS | <expr>                          | 621  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 400 | <switchStmt>                    | NTS | <switchKw>                      | 408  | 401| F  |
+| 401 |                                 | TS  | "("                             | -    | 402| E  |
+| 402 |                                 | NTS | <switchCond>                    | 409  | 403| E  |
+| 403 |                                 | TS  | ")"                             | -    | 404| E  |
+| 404 |                                 | TS  | "{"                             | -    | 405| E  |
+| 405 |                                 | NTS | <caseGroup>                     | 411  | 405| 406|
+| 406 |                                 | NTS | <defaultGroup>                  | 431  | 407| 407|
+| 407 |                                 | NTS | <switchClose>                   | 410  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 408 | <switchKw>                      | TS  | "switch"                        | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 409 | <switchCond>                    | NTS | <expr>                          | 621  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 410 | <switchClose>                   | TS  | "}"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 411 | <caseGroup>                     | NTS | <caseLabelRun>                  | 413  | 412| F  |
+| 412 |                                 | NTS | <caseBody>                      | 430  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 413 | <caseLabelRun>                  | NTS | <caseLabel>                     | 415  | 414| F  |
+| 414 |                                 | NTS | <caseLabel>                     | 415  | 414| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 415 | <caseLabel>                     | TS  | "case"                          | -    | 416| F  |
+| 416 |                                 | NTS | <caseValue>                     | 418  | 417| E  |
+| 417 |                                 | TS  | ":"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 418 | <caseValue>                     | NTS | <ident>                         | 963  | T  | 419|
+| 419 |                                 | NTS | <caseNeg>                       | 425  | T  | 420|
+| 420 |                                 | NTS | <caseNumber>                    | 427  | T  | 421|
+| 421 |                                 | NTS | <caseChar>                      | 422  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 422 | <caseChar>                      | TS  | "'"                             | -    | 423| F  |
+| 423 |                                 | NTS | <charLitBody>                   | 728  | 424| E  |
+| 424 |                                 | TS  | "'"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 425 | <caseNeg>                       | TS  | "-"                             | -    | 426| F  |
+| 426 |                                 | NTS | <caseNumber>                    | 427  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 427 | <caseNumber>                    | NTS | <hexNumber>                     | 981  | 429| 428|
+| 428 |                                 | NTS | <decNumber>                     | 990  | 429| F  |
+| 429 |                                 | NTS | <integerSuffix>                 | 969  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 430 | <caseBody>                      | NTS | <unlabeledStmt>                 | 353  | 430| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 431 | <defaultGroup>                  | NTS | <defaultLabel>                  | 433  | 432| F  |
+| 432 |                                 | NTS | <caseBody>                      | 430  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 433 | <defaultLabel>                  | TS  | "default"                       | -    | 434| F  |
+| 434 |                                 | TS  | ":"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 435 | <varDecl>                       | NTS | <registerKw>                    | 443  | 436| 436|
+| 436 |                                 | NTS | <constKw>                       | 225  | 437| 437|
+| 437 |                                 | NTS | <volatileKw>                    | 226  | 438| 438|
+| 438 |                                 | NTS | <type>                          | 922  | 439| F  |
+| 439 |                                 | NTS | <varDeclarator>                 | 444  | 440| E  |
+| 440 |                                 | TS  | ","                             | -    | 441| 442|
+| 441 |                                 | NTS | <varDeclarator>                 | 444  | 440| E  |
+| 442 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 443 | <registerKw>                    | TS  | "register"                      | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 444 | <varDeclarator>                 | NTS | <ptrArrayDecl>                  | 450  | T  | 445|
+| 445 |                                 | NTS | <plainVarDeclarator>            | 446  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 446 | <plainVarDeclarator>            | NTS | <pointerDecl>                   | 952  | 447| F  |
+| 447 |                                 | NTS | <localDecl>                     | 456  | 448| E  |
+| 448 |                                 | TS  | "="                             | -    | 449| T  |
+| 449 |                                 | NTS | <varInit>                       | 459  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 450 | <ptrArrayDecl>                  | TS  | "("                             | -    | 451| F  |
+| 451 |                                 | TS  | "*"                             | -    | 452| E  |
+| 452 |                                 | NTS | <localName>                     | 919  | 453| E  |
+| 453 |                                 | TS  | ")"                             | -    | 454| E  |
+| 454 |                                 | NTS | <arraySizeN>                    | 237  | 455| E  |
+| 455 |                                 | NTS | <arraySizeN>                    | 237  | 455| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 456 | <localDecl>                     | NTS | <localName>                     | 919  | 457| F  |
+| 457 |                                 | NTS | <arraySize>                     | 234  | 458| T  |
+| 458 |                                 | NTS | <arraySizeN>                    | 237  | 458| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 459 | <varInit>                       | NTS | <arrayStringInit>               | 462  | T  | 460|
+| 460 |                                 | NTS | <expr>                          | 621  | T  | 461|
+| 461 |                                 | NTS | <initList>                      | 463  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 462 | <arrayStringInit>               | NTS | <stringLit>                     | 714  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 463 | <initList>                      | TS  | "{"                             | -    | 464| F  |
+| 464 |                                 | NTS | <initValue>                     | 468  | 465| 467|
+| 465 |                                 | TS  | ","                             | -    | 466| 467|
+| 466 |                                 | NTS | <initValue>                     | 468  | 465| E  |
+| 467 |                                 | TS  | "}"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 468 | <initValue>                     | NTS | <initFloat>                     | 482  | T  | 469|
+| 469 |                                 | NTS | <initNumber>                    | 485  | T  | 470|
+| 470 |                                 | NTS | <initNeg>                       | 479  | T  | 471|
+| 471 |                                 | NTS | <initBool>                      | 477  | T  | 472|
+| 472 |                                 | NTS | <initString>                    | 474  | T  | 473|
+| 473 |                                 | NTS | <initList>                      | 463  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 474 | <initString>                    | TS  | """                             | -    | 475| F  |
+| 475 |                                 | NTS | <character>                     | 759  | 475| 476|
+| 476 |                                 | TS  | """                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 477 | <initBool>                      | TS  | "true"                          | -    | T  | 478|
+| 478 |                                 | TS  | "false"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 479 | <initNeg>                       | TS  | "-"                             | -    | 480| F  |
+| 480 |                                 | NTS | <initFloat>                     | 482  | T  | 481|
+| 481 |                                 | NTS | <initNumber>                    | 485  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 482 | <initFloat>                     | NTS | <digit>                         | 1010 | 483| F  |
+| 483 |                                 | NTS | <digit>                         | 1010 | 483| 484|
+| 484 |                                 | NTS | <floatTail>                     | 995  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 485 | <initNumber>                    | NTS | <hexNumber>                     | 981  | 487| 486|
+| 486 |                                 | NTS | <decNumber>                     | 990  | 487| F  |
+| 487 |                                 | NTS | <integerSuffix>                 | 969  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 488 | <assignStmt>                    | NTS | <chainAssign>                   | 493  | T  | 489|
+| 489 |                                 | NTS | <target>                        | 887  | 490| F  |
+| 490 |                                 | NTS | <assignop>                      | 499  | 491| E  |
+| 491 |                                 | NTS | <expr>                          | 621  | 492| E  |
+| 492 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 493 | <chainAssign>                   | NTS | <target>                        | 887  | 494| F  |
+| 494 |                                 | NTS | <assignop>                      | 499  | 495| E  |
+| 495 |                                 | NTS | <target>                        | 887  | 496| E  |
+| 496 |                                 | NTS | <assignop>                      | 499  | 497| E  |
+| 497 |                                 | NTS | <expr>                          | 621  | 498| E  |
+| 498 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 499 | <assignop>                      | TS  | "="                             | -    | T  | 500|
+| 500 |                                 | TS  | "+="                            | -    | T  | 501|
+| 501 |                                 | TS  | "-="                            | -    | T  | 502|
+| 502 |                                 | TS  | "*="                            | -    | T  | 503|
+| 503 |                                 | TS  | "/="                            | -    | T  | 504|
+| 504 |                                 | TS  | "%="                            | -    | T  | 505|
+| 505 |                                 | TS  | "<<="                           | -    | T  | 506|
+| 506 |                                 | TS  | ">>="                           | -    | T  | 507|
+| 507 |                                 | TS  | "&="                            | -    | T  | 508|
+| 508 |                                 | TS  | "^="                            | -    | T  | 509|
+| 509 |                                 | TS  | "|="                            | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 510 | <callStmt>                      | NTS | <call>                          | 872  | 511| 512|
+| 511 |                                 | TS  | ";"                             | -    | T  | E  |
+| 512 |                                 | NTS | <indirectCall>                  | 878  | 513| F  |
+| 513 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 514 | <vaStmt>                        | NTS | <vaStartCall>                   | 518  | 515| 516|
+| 515 |                                 | TS  | ";"                             | -    | T  | E  |
+| 516 |                                 | NTS | <vaEndCall>                     | 524  | 517| F  |
+| 517 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 518 | <vaStartCall>                   | TS  | "va_start"                      | -    | 519| F  |
+| 519 |                                 | TS  | "("                             | -    | 520| E  |
+| 520 |                                 | NTS | <vaApRef>                       | 528  | 521| E  |
+| 521 |                                 | TS  | ","                             | -    | 522| E  |
+| 522 |                                 | NTS | <vaLastName>                    | 529  | 523| E  |
+| 523 |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 524 | <vaEndCall>                     | TS  | "va_end"                        | -    | 525| F  |
+| 525 |                                 | TS  | "("                             | -    | 526| E  |
+| 526 |                                 | NTS | <vaApRef>                       | 528  | 527| E  |
+| 527 |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 528 | <vaApRef>                       | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 529 | <vaLastName>                    | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 530 | <vaArgExpr>                     | TS  | "va_arg"                        | -    | 531| F  |
+| 531 |                                 | TS  | "("                             | -    | 532| E  |
+| 532 |                                 | NTS | <vaApRef>                       | 528  | 533| E  |
+| 533 |                                 | TS  | ","                             | -    | 534| E  |
+| 534 |                                 | NTS | <type>                          | 922  | 535| E  |
+| 535 |                                 | NTS | <pointerDecl>                   | 952  | 536| E  |
+| 536 |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 537 | <emptyStmt>                     | TS  | ";"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 538 | <voidCastStmt>                  | NTS | <voidCastOpen>                  | 541  | 539| F  |
+| 539 |                                 | NTS | <expr>                          | 621  | 540| E  |
+| 540 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 541 | <voidCastOpen>                  | TS  | "("                             | -    | 542| F  |
+| 542 |                                 | TS  | "void"                          | -    | 543| E  |
+| 543 |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 544 | <returnStmt>                    | TS  | "return"                        | -    | 545| F  |
+| 545 |                                 | NTS | <retVal>                        | 547  | 546| 546|
+| 546 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 547 | <retVal>                        | NTS | <expr>                          | 621  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 548 | <ifStmt>                        | NTS | <ifKw>                          | 555  | 549| F  |
+| 549 |                                 | TS  | "("                             | -    | 550| E  |
+| 550 |                                 | NTS | <ifCond>                        | 557  | 551| E  |
+| 551 |                                 | TS  | ")"                             | -    | 552| E  |
+| 552 |                                 | NTS | <thenPart>                      | 558  | 553| E  |
+| 553 |                                 | NTS | <elseKw>                        | 556  | 554| T  |
+| 554 |                                 | NTS | <elsePart>                      | 559  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 555 | <ifKw>                          | TS  | "if"                            | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 556 | <elseKw>                        | TS  | "else"                          | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 557 | <ifCond>                        | NTS | <expr>                          | 621  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 558 | <thenPart>                      | NTS | <statement>                     | 351  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 559 | <elsePart>                      | NTS | <statement>                     | 351  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 560 | <whileStmt>                     | NTS | <whileKw>                       | 565  | 561| F  |
+| 561 |                                 | TS  | "("                             | -    | 562| E  |
+| 562 |                                 | NTS | <whileCond>                     | 566  | 563| E  |
+| 563 |                                 | TS  | ")"                             | -    | 564| E  |
+| 564 |                                 | NTS | <whileBody>                     | 567  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 565 | <whileKw>                       | TS  | "while"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 566 | <whileCond>                     | NTS | <expr>                          | 621  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 567 | <whileBody>                     | NTS | <statement>                     | 351  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 568 | <forStmt>                       | NTS | <forKw>                         | 577  | 569| F  |
+| 569 |                                 | TS  | "("                             | -    | 570| E  |
+| 570 |                                 | NTS | <forInit>                       | 581  | 571| 571|
+| 571 |                                 | NTS | <forSep1>                       | 578  | 572| E  |
+| 572 |                                 | NTS | <forCond>                       | 590  | 573| 573|
+| 573 |                                 | NTS | <forSep2>                       | 579  | 574| E  |
+| 574 |                                 | NTS | <forStep>                       | 591  | 575| 575|
+| 575 |                                 | NTS | <forClose>                      | 580  | 576| E  |
+| 576 |                                 | NTS | <forBody>                       | 599  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 577 | <forKw>                         | TS  | "for"                           | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 578 | <forSep1>                       | TS  | ";"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 579 | <forSep2>                       | TS  | ";"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 580 | <forClose>                      | TS  | ")"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 581 | <forInit>                       | NTS | <forInitItem>                   | 584  | 582| F  |
+| 582 |                                 | NTS | <forComma>                      | 589  | 583| T  |
+| 583 |                                 | NTS | <forInitItem>                   | 584  | 582| E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 584 | <forInitItem>                   | NTS | <target>                        | 887  | 585| 587|
+| 585 |                                 | NTS | <assignop>                      | 499  | 586| E  |
+| 586 |                                 | NTS | <expr>                          | 621  | T  | E  |
+| 587 |                                 | NTS | <postIncDec>                    | 847  | T  | 588|
+| 588 |                                 | NTS | <preIncDec>                     | 839  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 589 | <forComma>                      | TS  | ","                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 590 | <forCond>                       | NTS | <expr>                          | 621  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 591 | <forStep>                       | NTS | <forStepItem>                   | 594  | 592| F  |
+| 592 |                                 | NTS | <forComma>                      | 589  | 593| T  |
+| 593 |                                 | NTS | <forStepItem>                   | 594  | 592| E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 594 | <forStepItem>                   | NTS | <target>                        | 887  | 595| 597|
+| 595 |                                 | NTS | <assignop>                      | 499  | 596| E  |
+| 596 |                                 | NTS | <expr>                          | 621  | T  | E  |
+| 597 |                                 | NTS | <postIncDec>                    | 847  | T  | 598|
+| 598 |                                 | NTS | <preIncDec>                     | 839  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 599 | <forBody>                       | NTS | <statement>                     | 351  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 600 | <doStmt>                        | NTS | <doKw>                          | 607  | 601| F  |
+| 601 |                                 | NTS | <doBody>                        | 611  | 602| E  |
+| 602 |                                 | NTS | <doWhileTok>                    | 608  | 603| E  |
+| 603 |                                 | TS  | "("                             | -    | 604| E  |
+| 604 |                                 | NTS | <doCond>                        | 609  | 605| E  |
+| 605 |                                 | TS  | ")"                             | -    | 606| E  |
+| 606 |                                 | NTS | <doClose>                       | 610  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 607 | <doKw>                          | TS  | "do"                            | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 608 | <doWhileTok>                    | TS  | "while"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 609 | <doCond>                        | NTS | <expr>                          | 621  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 610 | <doClose>                       | TS  | ";"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 611 | <doBody>                        | NTS | <statement>                     | 351  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 612 | <breakStmt>                     | TS  | "break"                         | -    | 613| F  |
+| 613 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 614 | <continueStmt>                  | TS  | "continue"                      | -    | 615| F  |
+| 615 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 616 | <gotoStmt>                      | TS  | "goto"                          | -    | 617| F  |
+| 617 |                                 | NTS | <ident>                         | 963  | 618| E  |
+| 618 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 619 | <labelStmt>                     | NTS | <ident>                         | 963  | 620| F  |
+| 620 |                                 | TS  | ":"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 621 | <expr>                          | NTS | <conditionalExpr>               | 622  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 622 | <conditionalExpr>               | NTS | <orExpr>                        | 643  | 623| F  |
+| 623 |                                 | NTS | <qmark>                         | 639  | 624| T  |
+| 624 |                                 | NTS | <conditionalTrue>               | 640  | 625| E  |
+| 625 |                                 | NTS | <colon>                         | 641  | 626| E  |
+| 626 |                                 | NTS | <conditionalFalse>              | 642  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 627 | <parenOpen>                     | TS  | "("                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 628 | <parenClose>                    | TS  | ")"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 629 | <commaExpr>                     | NTS | <commaItem>                     | 633  | 630| F  |
+| 630 |                                 | NTS | <commaTok>                      | 632  | 631| T  |
+| 631 |                                 | NTS | <commaItem>                     | 633  | 630| E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 632 | <commaTok>                      | TS  | ","                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 633 | <commaItem>                     | NTS | <commaAssign>                   | 635  | T  | 634|
+| 634 |                                 | NTS | <commaValue>                    | 638  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 635 | <commaAssign>                   | NTS | <target>                        | 887  | 636| F  |
+| 636 |                                 | NTS | <assignop>                      | 499  | 637| E  |
+| 637 |                                 | NTS | <expr>                          | 621  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 638 | <commaValue>                    | NTS | <expr>                          | 621  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 639 | <qmark>                         | TS  | "?"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 640 | <conditionalTrue>               | NTS | <expr>                          | 621  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 641 | <colon>                         | TS  | ":"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 642 | <conditionalFalse>              | NTS | <conditionalExpr>               | 622  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 643 | <orExpr>                        | NTS | <andExpr>                       | 647  | 644| F  |
+| 644 |                                 | NTS | <orop>                          | 646  | 645| T  |
+| 645 |                                 | NTS | <orExpr>                        | 643  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 646 | <orop>                          | TS  | "||"                            | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 647 | <andExpr>                       | NTS | <bitOrExpr>                     | 651  | 648| F  |
+| 648 |                                 | NTS | <andop>                         | 650  | 649| T  |
+| 649 |                                 | NTS | <andExpr>                       | 647  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 650 | <andop>                         | TS  | "&&"                            | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 651 | <bitOrExpr>                     | NTS | <bitXorExpr>                    | 655  | 652| F  |
+| 652 |                                 | NTS | <bitorop>                       | 654  | 653| T  |
+| 653 |                                 | NTS | <bitOrExpr>                     | 651  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 654 | <bitorop>                       | TS  | "|"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 655 | <bitXorExpr>                    | NTS | <bitAndExpr>                    | 659  | 656| F  |
+| 656 |                                 | NTS | <bitxorop>                      | 658  | 657| T  |
+| 657 |                                 | NTS | <bitXorExpr>                    | 655  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 658 | <bitxorop>                      | TS  | "^"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 659 | <bitAndExpr>                    | NTS | <comparison>                    | 663  | 660| F  |
+| 660 |                                 | NTS | <bitandop>                      | 662  | 661| T  |
+| 661 |                                 | NTS | <bitAndExpr>                    | 659  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 662 | <bitandop>                      | TS  | "&"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 663 | <comparison>                    | NTS | <shiftExpr>                     | 666  | 664| F  |
+| 664 |                                 | NTS | <relop>                         | 672  | 665| T  |
+| 665 |                                 | NTS | <shiftExpr>                     | 666  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 666 | <shiftExpr>                     | NTS | <addExpr>                       | 678  | 667| F  |
+| 667 |                                 | NTS | <shiftop>                       | 670  | 668| T  |
+| 668 |                                 | NTS | <shiftRhs>                      | 669  | 667| E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 669 | <shiftRhs>                      | NTS | <addExpr>                       | 678  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 670 | <shiftop>                       | TS  | "<<"                            | -    | T  | 671|
+| 671 |                                 | TS  | ">>"                            | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 672 | <relop>                         | TS  | "<="                            | -    | T  | 673|
+| 673 |                                 | TS  | ">="                            | -    | T  | 674|
+| 674 |                                 | TS  | "=="                            | -    | T  | 675|
+| 675 |                                 | TS  | "!="                            | -    | T  | 676|
+| 676 |                                 | TS  | "<"                             | -    | T  | 677|
+| 677 |                                 | TS  | ">"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 678 | <addExpr>                       | NTS | <term>                          | 683  | 679| F  |
+| 679 |                                 | NTS | <addop>                         | 681  | 680| T  |
+| 680 |                                 | NTS | <term>                          | 683  | 679| E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 681 | <addop>                         | TS  | "+"                             | -    | T  | 682|
+| 682 |                                 | TS  | "-"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 683 | <term>                          | NTS | <factor>                        | 689  | 684| F  |
+| 684 |                                 | NTS | <mulop>                         | 686  | 685| T  |
+| 685 |                                 | NTS | <factor>                        | 689  | 684| E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 686 | <mulop>                         | TS  | "*"                             | -    | T  | 687|
+| 687 |                                 | TS  | "/"                             | -    | T  | 688|
+| 688 |                                 | TS  | "%"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 689 | <factor>                        | NTS | <sizeofExpr>                    | 776  | T  | 690|
+| 690 |                                 | NTS | <vaArgExpr>                     | 530  | T  | 691|
+| 691 |                                 | NTS | <castExpr>                      | 808  | T  | 692|
+| 692 |                                 | NTS | <preIncDec>                     | 839  | T  | 693|
+| 693 |                                 | NTS | <postIncDec>                    | 847  | T  | 694|
+| 694 |                                 | NTS | <parenOpen>                     | 627  | 695| 698|
+| 695 |                                 | NTS | <commaExpr>                     | 629  | 696| E  |
+| 696 |                                 | NTS | <parenClose>                    | 628  | 697| E  |
+| 697 |                                 | NTS | <postfixIndex>                  | 713  | T  | 698|
+| 698 |                                 | NTS | <call>                          | 872  | 699| 701|
+| 699 |                                 | NTS | <postfixIndex>                  | 713  | 700| 700|
+| 700 |                                 | NTS | <callMember>                    | 876  | T  | 701|
+| 701 |                                 | NTS | <indirectCall>                  | 878  | T  | 702|
+| 702 |                                 | NTS | <boolLit>                       | 961  | T  | 703|
+| 703 |                                 | NTS | <addressRef>                    | 771  | T  | 704|
+| 704 |                                 | NTS | <derefRef>                      | 870  | T  | 705|
+| 705 |                                 | NTS | <varRef>                        | 900  | T  | 706|
+| 706 |                                 | NTS | <charLit>                       | 725  | T  | 707|
+| 707 |                                 | NTS | <floatLit>                      | 992  | T  | 708|
+| 708 |                                 | NTS | <number>                        | 966  | T  | 709|
+| 709 |                                 | NTS | <stringLit>                     | 714  | 710| 711|
+| 710 |                                 | NTS | <postfixIndex>                  | 713  | T  | 711|
+| 711 |                                 | NTS | <posFactor>                     | 769  | T  | 712|
+| 712 |                                 | NTS | <negFactor>                     | 765  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 713 | <postfixIndex>                  | NTS | <index>                         | 909  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 714 | <stringLit>                     | NTS | <stringPiece>                   | 717  | 715| F  |
+| 715 |                                 | NTS | <stringSep>                     | 720  | 716| T  |
+| 716 |                                 | NTS | <stringPiece>                   | 717  | 715| E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 717 | <stringPiece>                   | TS  | """                             | -    | 718| F  |
+| 718 |                                 | NTS | <character>                     | 759  | 718| 719|
+| 719 |                                 | TS  | """                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 720 | <stringSep>                     | NTS | <stringSpace>                   | 721  | 720| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 721 | <stringSpace>                   | TS  | " "                             | -    | T  | 722|
+| 722 |                                 | TS  | "	"                             | -    | T  | 723|
+| 723 |                                 | TS  | ""                             | -    | T  | 724|
+| 724 |                                 | TS  | "
+"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 725 | <charLit>                       | TS  | "'"                             | -    | 726| F  |
+| 726 |                                 | NTS | <charLitBody>                   | 728  | 727| E  |
+| 727 |                                 | TS  | "'"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 728 | <charLitBody>                   | NTS | <charLitEscape>                 | 730  | T  | 729|
+| 729 |                                 | NTS | <charLitPlain>                  | 756  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 730 | <charLitEscape>                 | TS  | "\"                             | -    | 731| F  |
+| 731 |                                 | NTS | <charLitEscChar>                | 732  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 732 | <charLitEscChar>                | NTS | <octEscape>                     | 745  | T  | 733|
+| 733 |                                 | NTS | <hexEscape>                     | 748  | T  | 734|
+| 734 |                                 | TS  | "n"                             | -    | T  | 735|
+| 735 |                                 | TS  | "t"                             | -    | T  | 736|
+| 736 |                                 | TS  | "r"                             | -    | T  | 737|
+| 737 |                                 | TS  | "a"                             | -    | T  | 738|
+| 738 |                                 | TS  | "b"                             | -    | T  | 739|
+| 739 |                                 | TS  | "f"                             | -    | T  | 740|
+| 740 |                                 | TS  | "v"                             | -    | T  | 741|
+| 741 |                                 | TS  | "'"                             | -    | T  | 742|
+| 742 |                                 | TS  | """                             | -    | T  | 743|
+| 743 |                                 | TS  | "?"                             | -    | T  | 744|
+| 744 |                                 | TS  | "\"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 745 | <octEscape>                     | RNG | "0"~"7"                         | -    | 746| F  |
+| 746 |                                 | RNG | "0"~"7"                         | -    | 747| T  |
+| 747 |                                 | RNG | "0"~"7"                         | -    | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 748 | <hexEscape>                     | TS  | "x"                             | -    | 750| 749|
+| 749 |                                 | TS  | "X"                             | -    | 750| F  |
+| 750 |                                 | RNG | "0"~"9"                         | -    | 753| 751|
+| 751 |                                 | RNG | "a"~"f"                         | -    | 753| 752|
+| 752 |                                 | RNG | "A"~"F"                         | -    | 753| E  |
+| 753 |                                 | RNG | "0"~"9"                         | -    | T  | 754|
+| 754 |                                 | RNG | "a"~"f"                         | -    | T  | 755|
+| 755 |                                 | RNG | "A"~"F"                         | -    | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 756 | <charLitPlain>                  | RNG | " "~"&"                         | -    | T  | 757|
+| 757 |                                 | RNG | "("~"["                         | -    | T  | 758|
+| 758 |                                 | RNG | "]"~"~"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 759 | <character>                     | NTS | <strEscape>                     | 762  | T  | 760|
+| 760 |                                 | RNG | " "~"!"                         | -    | T  | 761|
+| 761 |                                 | RNG | "#"~"~"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 762 | <strEscape>                     | TS  | "\"                             | -    | 763| F  |
+| 763 |                                 | NTS | <strEscChar>                    | 764  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 764 | <strEscChar>                    | RNG | " "~"~"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 765 | <negFactor>                     | TS  | "-"                             | -    | 768| 766|
+| 766 |                                 | TS  | "!"                             | -    | 768| 767|
+| 767 |                                 | TS  | "~"                             | -    | 768| F  |
+| 768 |                                 | NTS | <factor>                        | 689  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 769 | <posFactor>                     | TS  | "+"                             | -    | 770| F  |
+| 770 |                                 | NTS | <factor>                        | 689  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 771 | <addressRef>                    | TS  | "&"                             | -    | 772| F  |
+| 772 |                                 | NTS | <ident>                         | 963  | 773| E  |
+| 773 |                                 | NTS | <index>                         | 909  | 774| 774|
+| 774 |                                 | NTS | <member>                        | 913  | 775| T  |
+| 775 |                                 | NTS | <member>                        | 913  | 775| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 776 | <sizeofExpr>                    | TS  | "sizeof"                        | -    | 777| F  |
+| 777 |                                 | TS  | "("                             | -    | 778| 780|
+| 778 |                                 | NTS | <sizeofArg>                     | 781  | 779| E  |
+| 779 |                                 | TS  | ")"                             | -    | T  | E  |
+| 780 |                                 | NTS | <sizeofVarName>                 | 803  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 781 | <sizeofArg>                     | NTS | <sizeofType>                    | 784  | T  | 782|
+| 782 |                                 | NTS | <sizeofVarName>                 | 803  | T  | 783|
+| 783 |                                 | NTS | <sizeofStringLit>               | 805  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 784 | <sizeofType>                    | NTS | <sizeofBaseType>                | 786  | 785| F  |
+| 785 |                                 | NTS | <pointerDecl>                   | 952  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 786 | <sizeofBaseType>                | TS  | "unsigned"                      | -    | 787| 788|
+| 787 |                                 | NTS | <unsignedInt>                   | 957  | T  | E  |
+| 788 |                                 | TS  | "int"                           | -    | T  | 789|
+| 789 |                                 | NTS | <longLongType>                  | 946  | T  | 790|
+| 790 |                                 | TS  | "long"                          | -    | T  | 791|
+| 791 |                                 | TS  | "char"                          | -    | T  | 792|
+| 792 |                                 | TS  | "short"                         | -    | T  | 793|
+| 793 |                                 | TS  | "bool"                          | -    | T  | 794|
+| 794 |                                 | TS  | "double"                        | -    | T  | 795|
+| 795 |                                 | TS  | "float"                         | -    | T  | 796|
+| 796 |                                 | TS  | "struct"                        | -    | 797| 798|
+| 797 |                                 | NTS | <structTypeRef>                 | 949  | T  | E  |
+| 798 |                                 | TS  | "union"                         | -    | 799| 800|
+| 799 |                                 | NTS | <unionTypeRef>                  | 948  | T  | E  |
+| 800 |                                 | TS  | "enum"                          | -    | 801| 802|
+| 801 |                                 | NTS | <enumTypeRef>                   | 950  | T  | E  |
+| 802 |                                 | TS  | "void"                          | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 803 | <sizeofVarName>                 | TS  | "*"                             | -    | 803| 804|
+| 804 |                                 | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 805 | <sizeofStringLit>               | NTS | <stringPiece>                   | 717  | 806| F  |
+| 806 |                                 | NTS | <stringSep>                     | 720  | 807| T  |
+| 807 |                                 | NTS | <stringPiece>                   | 717  | 806| E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 808 | <castExpr>                      | TS  | "("                             | -    | 809| F  |
+| 809 |                                 | NTS | <castType>                      | 812  | 810| E  |
+| 810 |                                 | TS  | ")"                             | -    | 811| E  |
+| 811 |                                 | NTS | <castOperand>                   | 817  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 812 | <castType>                      | NTS | <castQualKw>                    | 815  | 812| 813|
+| 813 |                                 | NTS | <type>                          | 922  | 814| F  |
+| 814 |                                 | NTS | <pointerDecl>                   | 952  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 815 | <castQualKw>                    | TS  | "const"                         | -    | T  | 816|
+| 816 |                                 | TS  | "volatile"                      | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 817 | <castOperand>                   | NTS | <sizeofExpr>                    | 776  | T  | 818|
+| 818 |                                 | NTS | <vaArgExpr>                     | 530  | T  | 819|
+| 819 |                                 | NTS | <castExpr>                      | 808  | T  | 820|
+| 820 |                                 | NTS | <preIncDec>                     | 839  | T  | 821|
+| 821 |                                 | NTS | <postIncDec>                    | 847  | T  | 822|
+| 822 |                                 | NTS | <parenOpen>                     | 627  | 823| 825|
+| 823 |                                 | NTS | <commaExpr>                     | 629  | 824| E  |
+| 824 |                                 | NTS | <parenClose>                    | 628  | T  | E  |
+| 825 |                                 | NTS | <call>                          | 872  | 826| 828|
+| 826 |                                 | NTS | <postfixIndex>                  | 713  | 827| 827|
+| 827 |                                 | NTS | <callMember>                    | 876  | T  | 828|
+| 828 |                                 | NTS | <indirectCall>                  | 878  | T  | 829|
+| 829 |                                 | NTS | <boolLit>                       | 961  | T  | 830|
+| 830 |                                 | NTS | <addressRef>                    | 771  | T  | 831|
+| 831 |                                 | NTS | <derefRef>                      | 870  | T  | 832|
+| 832 |                                 | NTS | <varRef>                        | 900  | T  | 833|
+| 833 |                                 | NTS | <charLit>                       | 725  | T  | 834|
+| 834 |                                 | NTS | <floatLit>                      | 992  | T  | 835|
+| 835 |                                 | NTS | <number>                        | 966  | T  | 836|
+| 836 |                                 | NTS | <stringLit>                     | 714  | 837| 838|
+| 837 |                                 | NTS | <postfixIndex>                  | 713  | T  | 838|
+| 838 |                                 | NTS | <negFactor>                     | 765  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 839 | <preIncDec>                     | NTS | <incdecOp>                      | 864  | 840| 841|
+| 840 |                                 | NTS | <derefIncTarget>                | 860  | T  | E  |
+| 841 |                                 | NTS | <incdecOp>                      | 864  | 842| 843|
+| 842 |                                 | NTS | <memberIncTarget>               | 855  | T  | E  |
+| 843 |                                 | NTS | <incdecOp>                      | 864  | 844| 845|
+| 844 |                                 | NTS | <indexIncTarget>                | 858  | T  | E  |
+| 845 |                                 | NTS | <incdecOp>                      | 864  | 846| F  |
+| 846 |                                 | NTS | <ident>                         | 963  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 847 | <postIncDec>                    | NTS | <derefIncTarget>                | 860  | 848| 849|
+| 848 |                                 | NTS | <incdecOp>                      | 864  | T  | E  |
+| 849 |                                 | NTS | <memberIncTarget>               | 855  | 850| 851|
+| 850 |                                 | NTS | <incdecOp>                      | 864  | T  | E  |
+| 851 |                                 | NTS | <indexIncTarget>                | 858  | 852| 853|
+| 852 |                                 | NTS | <incdecOp>                      | 864  | T  | E  |
+| 853 |                                 | NTS | <ident>                         | 963  | 854| F  |
+| 854 |                                 | NTS | <incdecOp>                      | 864  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 855 | <memberIncTarget>               | NTS | <ident>                         | 963  | 856| F  |
+| 856 |                                 | NTS | <member>                        | 913  | 857| E  |
+| 857 |                                 | NTS | <index>                         | 909  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 858 | <indexIncTarget>                | NTS | <ident>                         | 963  | 859| F  |
+| 859 |                                 | NTS | <index>                         | 909  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 860 | <derefIncTarget>                | TS  | "("                             | -    | 861| F  |
+| 861 |                                 | TS  | "*"                             | -    | 862| E  |
+| 862 |                                 | NTS | <ident>                         | 963  | 863| E  |
+| 863 |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 864 | <incdecOp>                      | TS  | "++"                            | -    | T  | 865|
+| 865 |                                 | TS  | "--"                            | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 866 | <incDecStmt>                    | NTS | <preIncDec>                     | 839  | 867| 868|
+| 867 |                                 | TS  | ";"                             | -    | T  | E  |
+| 868 |                                 | NTS | <postIncDec>                    | 847  | 869| F  |
+| 869 |                                 | TS  | ";"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 870 | <derefRef>                      | TS  | "*"                             | -    | 871| F  |
+| 871 |                                 | NTS | <factor>                        | 689  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 872 | <call>                          | NTS | <funcName>                      | 921  | 873| F  |
+| 873 |                                 | TS  | "("                             | -    | 874| E  |
+| 874 |                                 | NTS | <argList>                       | 883  | 875| E  |
+| 875 |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 876 | <callMember>                    | NTS | <member>                        | 913  | 877| F  |
+| 877 |                                 | NTS | <index>                         | 909  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 878 | <indirectCall>                  | NTS | <varRef>                        | 900  | 879| F  |
+| 879 |                                 | NTS | <indCallOpen>                   | 882  | 880| E  |
+| 880 |                                 | NTS | <argList>                       | 883  | 881| E  |
+| 881 |                                 | TS  | ")"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 882 | <indCallOpen>                   | TS  | "("                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 883 | <argList>                       | NTS | <arg>                           | 886  | 884| T  |
+| 884 |                                 | TS  | ","                             | -    | 885| T  |
+| 885 |                                 | NTS | <arg>                           | 886  | 884| E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 886 | <arg>                           | NTS | <expr>                          | 621  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 887 | <target>                        | NTS | <directTarget>                  | 889  | T  | 888|
+| 888 |                                 | NTS | <indirectTarget>                | 898  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 889 | <directTarget>                  | NTS | <ident>                         | 963  | 890| F  |
+| 890 |                                 | NTS | <index>                         | 909  | 891| 892|
+| 891 |                                 | NTS | <index>                         | 909  | 891| 892|
+| 892 |                                 | NTS | <member>                        | 913  | 893| T  |
+| 893 |                                 | NTS | <index>                         | 909  | 894| 895|
+| 894 |                                 | NTS | <index>                         | 909  | 894| 895|
+| 895 |                                 | NTS | <member>                        | 913  | 896| T  |
+| 896 |                                 | NTS | <index>                         | 909  | 897| T  |
+| 897 |                                 | NTS | <index>                         | 909  | 897| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 898 | <indirectTarget>                | TS  | "*"                             | -    | 899| F  |
+| 899 |                                 | NTS | <factor>                        | 689  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 900 | <varRef>                        | NTS | <ident>                         | 963  | 901| F  |
+| 901 |                                 | NTS | <index>                         | 909  | 902| 903|
+| 902 |                                 | NTS | <index>                         | 909  | 902| 903|
+| 903 |                                 | NTS | <member>                        | 913  | 904| T  |
+| 904 |                                 | NTS | <index>                         | 909  | 905| 906|
+| 905 |                                 | NTS | <index>                         | 909  | 905| 906|
+| 906 |                                 | NTS | <member>                        | 913  | 907| T  |
+| 907 |                                 | NTS | <index>                         | 909  | 908| T  |
+| 908 |                                 | NTS | <index>                         | 909  | 908| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 909 | <index>                         | NTS | <indexOpen>                     | 912  | 910| F  |
+| 910 |                                 | NTS | <expr>                          | 621  | 911| E  |
+| 911 |                                 | TS  | "]"                             | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 912 | <indexOpen>                     | TS  | "["                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 913 | <member>                        | TS  | "."                             | -    | 914| 915|
+| 914 |                                 | NTS | <fieldName>                     | 150  | T  | E  |
+| 915 |                                 | TS  | "->"                            | -    | 916| F  |
+| 916 |                                 | NTS | <fieldName>                     | 150  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 917 | <defName>                       | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 918 | <paramName>                     | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 919 | <localName>                     | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 920 | <globalName>                    | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 921 | <funcName>                      | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 922 | <type>                          | TS  | "unsigned"                      | -    | 923| 924|
+| 923 |                                 | NTS | <unsignedInt>                   | 957  | T  | E  |
+| 924 |                                 | TS  | "signed"                        | -    | 925| 926|
+| 925 |                                 | NTS | <unsignedInt>                   | 957  | T  | E  |
+| 926 |                                 | TS  | "int"                           | -    | T  | 927|
+| 927 |                                 | NTS | <longLongType>                  | 946  | T  | 928|
+| 928 |                                 | NTS | <longDoubleType>                | 944  | T  | 929|
+| 929 |                                 | TS  | "long"                          | -    | T  | 930|
+| 930 |                                 | TS  | "short"                         | -    | T  | 931|
+| 931 |                                 | TS  | "char"                          | -    | T  | 932|
+| 932 |                                 | TS  | "bool"                          | -    | T  | 933|
+| 933 |                                 | TS  | "double"                        | -    | T  | 934|
+| 934 |                                 | TS  | "float"                         | -    | T  | 935|
+| 935 |                                 | TS  | "va_list"                       | -    | T  | 936|
+| 936 |                                 | TS  | "struct"                        | -    | 937| 938|
+| 937 |                                 | NTS | <structTypeRef>                 | 949  | T  | E  |
+| 938 |                                 | TS  | "union"                         | -    | 939| 940|
+| 939 |                                 | NTS | <unionTypeRef>                  | 948  | T  | E  |
+| 940 |                                 | TS  | "enum"                          | -    | 941| 942|
+| 941 |                                 | NTS | <enumTypeRef>                   | 950  | T  | E  |
+| 942 |                                 | TS  | "void"                          | -    | T  | 943|
+| 943 |                                 | NTS | <typedefRef>                    | 951  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 944 | <longDoubleType>                | TS  | "long"                          | -    | 945| F  |
+| 945 |                                 | TS  | "double"                        | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 946 | <longLongType>                  | TS  | "long"                          | -    | 947| F  |
+| 947 |                                 | TS  | "long"                          | -    | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 948 | <unionTypeRef>                  | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 949 | <structTypeRef>                 | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 950 | <enumTypeRef>                   | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 951 | <typedefRef>                    | NTS | <ident>                         | 963  | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 952 | <pointerDecl>                   | NTS | <pointerStar>                   | 954  | 953| T  |
+| 953 |                                 | NTS | <ptrQualKw>                     | 955  | 953| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 954 | <pointerStar>                   | TS  | "*"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 955 | <ptrQualKw>                     | TS  | "const"                         | -    | T  | 956|
+| 956 |                                 | TS  | "volatile"                      | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 957 | <unsignedInt>                   | TS  | "int"                           | -    | T  | 958|
+| 958 |                                 | TS  | "char"                          | -    | T  | 959|
+| 959 |                                 | TS  | "long"                          | -    | T  | 960|
+| 960 |                                 | TS  | "short"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 961 | <boolLit>                       | TS  | "true"                          | -    | T  | 962|
+| 962 |                                 | TS  | "false"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 963 | <ident>                         | NTS | <letter>                        | 1007 | 964| F  |
+| 964 |                                 | NTS | <letter>                        | 1007 | 964| 965|
+| 965 |                                 | NTS | <digit>                         | 1010 | 964| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 966 | <number>                        | NTS | <hexNumber>                     | 981  | 968| 967|
+| 967 |                                 | NTS | <decNumber>                     | 990  | 968| F  |
+| 968 |                                 | NTS | <integerSuffix>                 | 969  | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 969 | <integerSuffix>                 | TS  | "u"                             | -    | 970| 971|
+| 970 |                                 | TS  | "l"                             | -    | T  | E  |
+| 971 |                                 | TS  | "U"                             | -    | 972| 973|
+| 972 |                                 | TS  | "L"                             | -    | T  | E  |
+| 973 |                                 | TS  | "l"                             | -    | 974| 975|
+| 974 |                                 | TS  | "u"                             | -    | T  | E  |
+| 975 |                                 | TS  | "L"                             | -    | 976| 977|
+| 976 |                                 | TS  | "U"                             | -    | T  | E  |
+| 977 |                                 | TS  | "u"                             | -    | T  | 978|
+| 978 |                                 | TS  | "U"                             | -    | T  | 979|
+| 979 |                                 | TS  | "l"                             | -    | T  | 980|
+| 980 |                                 | TS  | "L"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 981 | <hexNumber>                     | TS  | "0"                             | -    | 982| F  |
+| 982 |                                 | NTS | <hexMark>                       | 985  | 983| E  |
+| 983 |                                 | NTS | <hexDigit>                      | 987  | 984| E  |
+| 984 |                                 | NTS | <hexDigit>                      | 987  | 984| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 985 | <hexMark>                       | TS  | "x"                             | -    | T  | 986|
+| 986 |                                 | TS  | "X"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 987 | <hexDigit>                      | NTS | <digit>                         | 1010 | T  | 988|
+| 988 |                                 | RNG | "a"~"f"                         | -    | T  | 989|
+| 989 |                                 | RNG | "A"~"F"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 990 | <decNumber>                     | NTS | <digit>                         | 1010 | 991| F  |
+| 991 |                                 | NTS | <digit>                         | 1010 | 991| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 992 | <floatLit>                      | NTS | <digit>                         | 1010 | 993| F  |
+| 993 |                                 | NTS | <digit>                         | 1010 | 993| 994|
+| 994 |                                 | NTS | <floatTail>                     | 995  | T  | E  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 995 | <floatTail>                     | NTS | <floatDotTail>                  | 997  | T  | 996|
+| 996 |                                 | NTS | <floatExp>                      | 1000 | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 997 | <floatDotTail>                  | TS  | "."                             | -    | 998| F  |
+| 998 |                                 | NTS | <digit>                         | 1010 | 998| 999|
+| 999 |                                 | NTS | <floatExp>                      | 1000 | T  | T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 1000| <floatExp>                      | TS  | "e"                             | -    | 1002| 1001|
+| 1001|                                 | TS  | "E"                             | -    | 1002| F  |
+| 1002|                                 | NTS | <floatExpSign>                  | 1005 | 1003| 1003|
+| 1003|                                 | NTS | <digit>                         | 1010 | 1004| E  |
+| 1004|                                 | NTS | <digit>                         | 1010 | 1004| T  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 1005| <floatExpSign>                  | TS  | "+"                             | -    | T  | 1006|
+| 1006|                                 | TS  | "-"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 1007| <letter>                        | RNG | "a"~"z"                         | -    | T  | 1008|
+| 1008|                                 | RNG | "A"~"Z"                         | -    | T  | 1009|
+| 1009|                                 | TS  | "_"                             | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+
+| 1010| <digit>                         | RNG | "0"~"9"                         | -    | T  | F  |
++-----+---------------------------------+-----+---------------------------------+------+----+----+

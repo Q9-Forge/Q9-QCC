@@ -1,0 +1,52 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        fnptr_global_call.tc
+ *
+ * Description: Exercise a function pointer stored in global data.
+ * Owner:       Q9-Forge
+ * Version:     0.10
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-11-27| 0.10| Document test purpose and functions                                      | codex
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+typedef void (*ActionFn)(const char*, const char*);
+
+static ActionFn callback;
+static const char* first;
+static const char* last;
+static int seen;
+
+extern int printf(const char*, ...);
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    mark
+ * Description: Record whether the supplied range matches the expected characters.
+ * Parameter:   const char *start                     first position
+ *              const char *end                       last position
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void mark(const char* start, const char* end) {
+    if (start && end && start[0] == 'A' && end[0] == 'Z') {
+        seen = 1;
+    }
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the regression case.
+ * Parameter:   unspecified                           no parameters declared
+ * Return:      int                                   test result
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+    callback = mark;
+    first = "A";
+    last = "Z";
+    callback(first, last);
+    printf("global-fn: %d\n", seen);
+    return seen ? 0 : 1;
+}

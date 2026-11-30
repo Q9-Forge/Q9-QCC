@@ -1,0 +1,45 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_strpbrk.a
+*
+* Description: Find the first string byte belonging to a set.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qstrpbrk,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    strpbrk
+* Description: Find the first string byte belonging to a set.
+* Parameter:   d0: string; d1: accepted byte set
+* Return:      d0: matching address, or zero
+*-------------------------------------------------------------------------------------------------
+strpbrk:
+         move.l d2,-(a7)
+         movea.l d0,a0
+         moveq #0,d0
+sp_next
+         move.b (a0),d2
+         beq sp_done
+         movea.l d1,a1
+sp_set
+         tst.b (a1)
+         beq sp_advance
+         cmp.b (a1)+,d2
+         beq sp_found
+         bra sp_set
+sp_advance
+         addq.l #1,a0
+         bra sp_next
+sp_found
+         move.l a0,d0
+sp_done
+         move.l (a7)+,d2
+         rts
+         ends

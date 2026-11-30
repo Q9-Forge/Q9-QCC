@@ -1,0 +1,338 @@
+*-------------------------------------------------------------------------------------------------
+* File:        str.a
+*
+* Description: ABI adapters for the string and memory functions; the C bodies are in str.c.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-07| 0.10| Initial version                                                          | afoe
+* 26-09-07| 0.11| strcmp, strcat, strncpy, strrchr, strtok, strtol, memset, memcpy         | afoe
+* 26-09-11| 0.12| English source header                                                    | cla
+* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* Adapter scheme: on entry d0 holds argument 1, d1 argument 2 and further arguments follow the
+* return address on the stack. The adapter stores d1 in the return address slot and pushes d0 above
+* it, so all arguments are contiguous; the C body then takes a single "int *a" and reads a[0],
+* a[1], ... The return address is kept on the stack, not in a register. The caller removes its own
+* stack arguments as usual.
+*
+* This also applies to one-argument functions such as strlen: the body reads only a[0] and never
+* sees what the adapter stored from d1. A separate one-argument adapter would be shorter but would
+* add a second form.
+
+         psect   qstr,0,0,0,0,0
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strlen
+* Description: Return the length of a NUL-terminated string (C body tc_qs_len).
+* Parameter:   d0: string
+* Return:      d0: length
+*-------------------------------------------------------------------------------------------------
+strlen:
+         move.l  (a7),a1                 * save the return address
+         move.l  d1,(a7)                 * argument 2 into the return address slot
+         move.l  d0,-(a7)                * argument 1 above it
+         move.l  a1,-(a7)                * keep the return address
+         pea     4(a7)                   * &args
+         bsr     tc_qs_len
+         addq.l  #4,a7                   * drop &args
+         move.l  (a7)+,a1                * restore the return address
+         addq.l  #8,a7                   * drop arguments 1 and 2
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strchr
+* Description: Find the first occurrence of a byte (C body tc_qs_chr).
+* Parameter:   d0: string; d1: byte
+* Return:      d0: address of the match, or NULL
+*-------------------------------------------------------------------------------------------------
+strchr:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_chr
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strncmp
+* Description: Compare at most n bytes of two strings (C body tc_qs_ncmp).
+* Parameter:   d0, d1: strings; stack: n
+* Return:      d0: negative, zero or positive
+*-------------------------------------------------------------------------------------------------
+strncmp:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_ncmp
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strcmp
+* Description: Compare two strings (C body tc_qs_cmp).
+* Parameter:   d0, d1: strings
+* Return:      d0: negative, zero or positive
+*-------------------------------------------------------------------------------------------------
+strcmp:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_cmp
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strcat
+* Description: Append a string to another (C body tc_qs_cat).
+* Parameter:   d0: destination; d1: source
+* Return:      d0: destination
+*-------------------------------------------------------------------------------------------------
+strcat:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_cat
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strncpy
+* Description: Copy at most n bytes, padding with NULs (C body tc_qs_ncpy).
+* Parameter:   d0: destination; d1: source; stack: n
+* Return:      d0: destination
+*-------------------------------------------------------------------------------------------------
+strncpy:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_ncpy
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strrchr
+* Description: Find the last occurrence of a byte (C body tc_qs_rchr).
+* Parameter:   d0: string; d1: byte
+* Return:      d0: address of the match, or NULL
+*-------------------------------------------------------------------------------------------------
+strrchr:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_rchr
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strtok
+* Description: Return the next delimiter-separated token (C body tc_qs_tok).
+* Parameter:   d0: string or NULL to continue; d1: delimiter set
+* Return:      d0: token, or NULL
+*-------------------------------------------------------------------------------------------------
+strtok:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_tok
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strtol
+* Description: Convert a string to a long value (C body tc_qs_tol).
+* Parameter:   d0: string; d1: end pointer address or NULL; stack: base
+* Return:      d0: value
+*-------------------------------------------------------------------------------------------------
+strtol:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_tol
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strtoul
+* Description: Convert a string to an unsigned long value. Uses the same parser as strtol; on this
+*              32-bit ABI the unsigned representation is identical and callers interpret the
+*              returned bits.
+* Parameter:   d0: string; d1: end pointer address or NULL; stack: base
+* Return:      d0: value
+*-------------------------------------------------------------------------------------------------
+strtoul:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_tol
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    memset
+* Description: Fill a byte range with one value (C body tc_qs_set).
+* Parameter:   d0: destination; d1: value; stack: count
+* Return:      d0: destination
+*-------------------------------------------------------------------------------------------------
+memset:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_set
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    memcpy
+* Description: Copy a byte range (C body tc_qs_cpy).
+* Parameter:   d0: destination; d1: source; stack: count
+* Return:      d0: destination
+*-------------------------------------------------------------------------------------------------
+memcpy:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_cpy
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    tolower
+* Description: Convert an ASCII uppercase letter to lowercase (C body tc_qs_lower).
+* Parameter:   d0: character
+* Return:      d0: converted character
+*-------------------------------------------------------------------------------------------------
+tolower:
+         move.l  (a7),a1                 * save the return address
+         move.l  d1,(a7)                 * argument 2 into the return address slot
+         move.l  d0,-(a7)                * argument 1 above it
+         move.l  a1,-(a7)                * keep the return address
+         pea     4(a7)                   * &args
+         bsr     tc_qs_lower
+         addq.l  #4,a7                   * drop &args
+         move.l  (a7)+,a1                * restore the return address
+         addq.l  #8,a7                   * drop arguments 1 and 2
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strstr
+* Description: Find a substring (C body tc_strstr).
+* Parameter:   d0: haystack; d1: needle
+* Return:      d0: address of the match, or NULL
+*-------------------------------------------------------------------------------------------------
+strstr:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_strstr
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    strcpy
+* Description: Copy a string including the NUL (C body tc_qs_scpy).
+* Parameter:   d0: destination; d1: source
+* Return:      d0: destination
+*-------------------------------------------------------------------------------------------------
+strcpy:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_scpy
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    toupper
+* Description: Convert an ASCII lowercase letter to uppercase (C body tc_qs_upper).
+* Parameter:   d0: character
+* Return:      d0: converted character
+*-------------------------------------------------------------------------------------------------
+toupper:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_upper
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+
+         ends

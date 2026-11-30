@@ -1,0 +1,79 @@
+//-------------------------------------------------------------------------------------------------
+// File:        dynvar.qt
+//
+// Description: Quant9 draft notes on base types, variant types and dynamic variables.
+// Owner:       afoe
+// Version:     0.20
+//
+// This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+//
+// Edition History
+//---------+-----+--------------------------------------------------------------------------+------
+// Date    | Ver.| Description                                                              | By
+//---------+-----+--------------------------------------------------------------------------+------
+// 26-11-26| 0.10| Initial version                                                          | afoe
+// 26-11-29| 0.20| File header added, comments in English                                   | cla
+//---------+-----+--------------------------------------------------------------------------+------
+// Base types
+//
+//    
+//
+//     All types are written completely in upper case
+77
+//     Base types
+//         Name                  Constant 
+//         CHARACTER             `C`  or      0-255
+//         STRING                "Hello World"             null-terminated string
+//         INTEGER               numeric values, 63 bits with sign
+//         POINTER TO <TYPE>
+//         ARRAY TO <Type>
+//         STRUCT { ... }
+//         UNION  { ... }
+//         CLASS
+//
+//     Variant types
+//         <NewVariantType> = INTEGER[minIndex .. maxIndex]         value range
+//         <NewVariantType> = INTERGER:8 
+//
+//     New types
+//         <newTyoe> = typedef <INNTBEREICH> = 
+//
+//
+
+
+//         numeric constant literals         integer 64 bits    -2000000000 - 2000000000
+//         numeric ranges                    [min .. max] 
+//         CONST 
+//     BIT
+//     CHAR
+//     INT8
+//     INT16
+//     INT32
+//     INT64
+//     UINT8
+//     UINT16
+//     UINT32
+//     UINT64
+
+
+
+
+
+typedef STRING = class string extend base {
+
+}
+
+
+typedef DYNVAR = class dynVar extend basisVar {
+
+    privat 
+
+    public
+        STRING name
+
+
+
+
+    public function ( ) : INT16
+
+}

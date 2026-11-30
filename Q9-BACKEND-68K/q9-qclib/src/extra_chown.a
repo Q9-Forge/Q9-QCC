@@ -1,0 +1,44 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_chown.a
+*
+* Description: ABI adapter for chown(); the C body is qf_chown in extra_chown.c.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-19| 0.10| Initial version                                                          | afoe
+* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* Adapter scheme: on entry d0 holds argument 1, d1 argument 2 and further arguments follow the
+* return address on the stack. The adapter stores d1 in the return address slot and pushes d0 above
+* it, so all arguments are contiguous; the C body then takes a single "int *a" and reads a[0],
+* a[1], ... The return address is kept on the stack, not in a register. The caller removes its own
+* stack arguments as usual.
+
+         psect qextra_chown,0,0,0,0,0
+
+*-------------------------------------------------------------------------------------------------
+* Function:    chown
+* Description: Change the owner of a file.
+* Parameter:   d0: path name; d1: owner (high byte group, low byte user)
+* Return:      d0: 0 on success, 1 on error
+*-------------------------------------------------------------------------------------------------
+chown:
+         move.l (a7),a1
+         move.l d1,(a7)
+         move.l d0,-(a7)
+         move.l a1,-(a7)
+         pea 4(a7)
+         bsr tc_qf_chown
+         addq.l #4,a7
+         move.l (a7)+,a1
+         addq.l #8,a7
+         move.l a1,-(a7)
+         rts
+         ends

@@ -1,0 +1,41 @@
+#-------------------------------------------------------------------------------------------------
+# File:        .gitignore
+#
+# Description: Untracked build output and generated parsers of Q9-PARSEC.
+# Owner:       afoe / cla
+# Version:     0.20
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-07-19| 0.10| Initial version                                                            | afoe
+# 26-11-29| 0.20| Header layout as in all files, comments in English                         | cla
+#---------+-----+--------------------------------------------------------------------------+------
+
+# --- build binaries and object files ---
+/build/
+*.exe
+*.o
+*.obj
+
+# --- generated parsers and assembly ---
+# Regenerated from <base>.ebnf / <base>.lextab by ./runtests.sh.
+# IMPORTANT: *.lextab is a SOURCE (holds TESTS/[LEXER]/[USER-CODE]/[CODEGEN]) and is checked in!
+*_p.c
+*.s68
+*_native.a
+*.lexlst
+
+# --- Python artifacts ---
+__pycache__/
+
+# --- macOS / IDE artifacts ---
+.DS_Store
+.vs/
+x64/
+Debug/
+Release/
+*.user

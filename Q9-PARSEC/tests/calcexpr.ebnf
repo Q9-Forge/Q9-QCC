@@ -1,0 +1,22 @@
+#-------------------------------------------------------------------------------------------------
+# File:        calcexpr.ebnf
+#
+# Description: Test arithmetic-expression grammar rules.
+# Owner:       Q9-Forge
+# Version:     0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-11-28| 0.10| Document grammar test and translate comments                             | codex
+#---------+-----+--------------------------------------------------------------------------+------
+expr = term {addop term}.
+term = factor {mulop factor}.
+factor = number.
+addop = "+" | "-".
+mulop = "*" | "/".
+number = digit {digit}.
+digit = "0"~"9".

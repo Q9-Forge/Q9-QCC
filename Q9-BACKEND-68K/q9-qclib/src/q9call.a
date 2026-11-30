@@ -1,0 +1,778 @@
+*-------------------------------------------------------------------------------------------------
+* File:        q9call.a
+*
+* Description: System call wrappers of qclib (_os_* and related functions). A system call is TRAP
+*              #0 followed by the service code word; on error the carry flag is set and the error
+*              code is in d1.w.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-05| 0.10| Initial version                                                          | afoe
+* 26-09-11| 0.11| English source header                                                    | cla
+* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* C side: the first two arguments arrive in d0 and d1, further arguments follow the return address
+* on the stack (4(a7), 8(a7), ...). The wrappers move them into the registers that the system call
+* expects and return the error code in d0.
+*
+* Basics (see q9sys.d; register usage confirmed on a 68030):
+*   - trap pattern: the service code word follows TRAP #0 directly
+*   - IQ$Write: d0 = path number, d1 = byte count, a0 = buffer
+*
+* The service codes are defined here instead of through "use" on an external definition file, so
+* that qclib assembles without any other source tree. The Q9I_/Q9F_ labels correspond to the IQ$/Q$
+* names in q9sys.d.
+
+Q9I_Create     equ     $83                      * IQ$Create, create a file
+Q9I_Delete     equ     $87                      * IQ$Delete, delete a file
+Q9I_Rename     equ     $86                      * rename; same code as IQ$ChgDir, see _os_rename
+Q9I_Open       equ     $84                      * IQ$Open, open a path
+Q9I_Read       equ     $89                      * IQ$Read, read data
+Q9I_Write      equ     $8a                      * IQ$Write, write data
+Q9I_Close      equ     $8f                      * IQ$Close, close a path
+Q9I_Dup        equ     $82                      * IQ$Dup, duplicate a path
+Q9F_Exit       equ     $06                      * Q$Exit, terminate the process
+Q9F_SRqMem     equ     $28                      * Q$SRqMem, request system memory
+Q9F_SRtMem     equ     $29                      * Q$SRtMem, return system memory
+Q9F_SysDbg     equ     $52                      * Q$SysDbg, call the system debugger
+Q9F_GPrDBT     equ     $1f                      * Q$GPrDBT, copy the process descriptor block table
+Q9F_Event      equ     $53                      * Q$Event, create or manage a named event
+Q9F_Link       equ     $00                      * Q$Link, link to a module in memory
+Q9F_Load       equ     $01                      * Q$Load, load a module through the I/O manager
+Q9F_GPrDsc     equ     $18                      * Q$GPrDsc, copy one process descriptor
+Q9F_UnLink     equ     $02                      * Q$UnLink, unlink a module
+Q9F_Fork       equ     $03                      * Q$Fork, start a child process
+Q9F_Wait       equ     $04                      * Q$Wait, wait for a child process
+Q9I_Attach     equ     $80                      * IQ$Attach, attach a device
+Q9I_Detach     equ     $81                      * IQ$Detach, detach a device
+Q9I_GetStt     equ     $8d                      * IQ$GetStt, get path/device status
+Q9I_SetStt     equ     $8e                      * IQ$SetStt, set path/device status
+Q9I_Seek       equ     $88                      * IQ$Seek, position the file pointer
+Q9F_SetSys     equ     $27                      * Q$SetSys, read or set a system global
+Q9F_GBlkMp     equ     $19                      * Q$GBlkMp, copy the free memory block map
+
+         psect   qos9,0,0,0,0,0
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_write
+* Description: Write a byte range to an open path (IQ$Write). count is an in/out pointer: the
+*              requested count goes in, the number of bytes actually written comes back.
+* Parameter:   d0: path number; d1: buffer; 4(a7): pointer to the byte count
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_write:
+         movea.l d1,a0                           * buffer to a0
+         movea.l 4(a7),a1                        * &count
+         move.l  (a1),d1                         * requested count
+         trap    #0
+         dc.w    Q9I_Write
+         bcs.s   ow_err
+         move.l  d1,(a1)                         * bytes actually written
+         moveq   #0,d0                           * no error
+         rts
+ow_err
+         moveq   #0,d0
+         move.w  d1,d0                           * return the error code
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_exit
+* Description: Terminate the current process (Q$Exit). The call is issued twice; the second one is
+*              a safeguard in case a debugger intercepts the first.
+* Parameter:   d0: process status
+* Return:      none: does not return
+*-------------------------------------------------------------------------------------------------
+_os_exit:
+         move.l  d0,d1                           * status to d1
+         trap    #0
+         dc.w    Q9F_Exit
+         trap    #0
+         dc.w    Q9F_Exit
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_open
+* Description: Open an existing file (IQ$Open: d0.w = access mode, a0 = path name; the path number
+*              comes back in d0 and is masked to 16 bits, because the upper word may contain
+*              leftovers).
+* Parameter:   d0: path name; d1: access mode; 4(a7): pointer to the path number output
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_open:
+         movea.l d0,a0                           * name to a0
+         move.l  d1,d0                           * mode to d0
+         trap    #0
+         dc.w    Q9I_Open
+         bcs.s   oo_err
+         andi.l  #$0000ffff,d0                   * path number only
+         movea.l 4(a7),a1                        * &path
+         move.l  d0,(a1)
+         moveq   #0,d0
+         rts
+oo_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_close
+* Description: Close a path (IQ$Close); d0 already holds the path number.
+* Parameter:   d0: path number
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_close:
+         trap    #0
+         dc.w    Q9I_Close
+         bcs.s   oc_err
+         moveq   #0,d0
+         rts
+oc_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_read
+* Description: Read a byte range from an open path (IQ$Read); mirror image of _os_write.
+* Parameter:   d0: path number; d1: buffer; 4(a7): pointer to the byte count (in/out)
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_read:
+         movea.l d1,a0                           * buffer to a0
+         movea.l 4(a7),a1                        * &count
+         move.l  (a1),d1                         * requested count
+         trap    #0
+         dc.w    Q9I_Read
+         bcs.s   or_err
+         move.l  d1,(a1)                         * bytes actually read
+         moveq   #0,d0
+         rts
+or_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_delete
+* Description: Delete a directory entry by path name (IQ$Delete).
+* Parameter:   d0: path name
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_delete:
+         movea.l d0,a0
+         trap    #0
+         dc.w    Q9I_Delete
+         bcs.s   odel_err
+         moveq   #0,d0
+         rts
+odel_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+* Note: the service code Q9I_Rename ($86) is the IQ$ChgDir code in q9sys.d, and the system call
+* table has no rename call. This wrapper is therefore probably mislabelled and is unverified; see
+* extra_chgdir.a.
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_rename
+* Description: Rename a file. The two path names are passed in a0 and a1.
+* Parameter:   d0: old name; d1: new name
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_rename:
+         movea.l d0,a0
+         movea.l d1,a1
+         trap    #0
+         dc.w    Q9I_Rename
+         bcs.s   oren_err
+         moveq   #0,d0
+         rts
+oren_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_load
+* Description: Load a module from a file (Q$Load: d0.w = access mode, 1 = read; d1.l = color; a0 =
+*              path name; on success a2 points to the module header). The Q9 kernel passes this
+*              call to the I/O manager, which reads and validates the file.
+* Parameter:   d0: path name; d1: access mode; 4(a7): color; 8(a7): pointer to the module header
+*              output
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_load:
+         move.l  a2,-(a7)
+         movea.l d0,a0
+         move.l  d1,d0
+         move.l  8(a7),d1                       * color (3rd C argument)
+         move.w  d0,d2                          * keep the access mode
+         move.w  d2,d0
+         trap    #0
+         dc.w    Q9F_Load
+         bcs.s   old_err
+         movea.l 12(a7),a1                      * &module (4th C argument)
+         move.l  a2,(a1)
+         moveq   #0,d0
+         movea.l (a7)+,a2
+         rts
+old_err
+         moveq   #0,d0
+         move.w  d1,d0
+         movea.l (a7)+,a2
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_unlink
+* Description: Unlink a module (Q$UnLink receives the module header in a2).
+* Parameter:   d0: module header address
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_unlink:
+         movea.l d0,a2
+         trap    #0
+         dc.w    Q9F_UnLink
+         bcs.s   ounl_err
+         moveq   #0,d0
+         rts
+ounl_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_fork
+* Description: Start a child process (Q$Fork). QCC ABI: the first two arguments are in d0/d1, the
+*              rest follow the return address on the stack; Q$Fork uses d0-d4 and a0-a1 as loaded
+*              below.
+* Parameter:   d0: type/language; d1: additional memory; 4(a7): parameter size; 8(a7): number of
+*              paths to inherit; 12(a7): priority; 16(a7): module name; 20(a7): parameter string
+* Return:      d0: child process ID, or the negated error code
+*-------------------------------------------------------------------------------------------------
+_os_fork:
+	 move.l  4(a7),d2                       * parameter size
+	 move.l  8(a7),d3                       * number of paths to inherit
+	 move.l  12(a7),d4                      * priority
+         movea.l 16(a7),a0                      * module name
+         movea.l 20(a7),a1                      * parameter string
+         trap    #0
+         dc.w    Q9F_Fork
+         bcs.s   ofork_err
+         andi.l  #$0000ffff,d0
+         rts
+ofork_err
+         moveq   #0,d0
+         move.w  d1,d0                           * return the negated error code for diagnostics
+         neg.l   d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_wait
+* Description: Wait for a child process (Q$Wait returns the child process ID in d0.w and its exit
+*              status in d1.w).
+* Parameter:   d0: pointer to the status output (C int)
+* Return:      d0: child process ID, or -1 on error
+*-------------------------------------------------------------------------------------------------
+_os_wait:
+         movea.l d0,a0
+         move.l  a0,-(a7)
+         trap    #0
+         dc.w    Q9F_Wait
+         bcs.s   owai_err
+         movea.l (a7)+,a0
+         clr.l   (a0)
+         move.w  d1,2(a0)                       * C int: status in the low word (68000 big-endian)
+         andi.l  #$0000ffff,d0
+         rts
+owai_err
+         addq.l  #4,a7
+         moveq   #-1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_create
+* Description: Create and open a file (IQ$Create: access mode in d0.b, attributes in d1.w).
+* Parameter:   d0: path name; d1: access mode; 4(a7): pointer to the path number output; 8(a7):
+*              permissions
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_create:
+         movea.l d0,a0                           * name to a0
+         move.l  d1,d0                           * mode to d0
+         move.l  8(a7),d1                        * permissions to d1
+         trap    #0
+         dc.w    Q9I_Create
+         bcs.s   ocr_err
+         andi.l  #$0000ffff,d0
+         movea.l 4(a7),a1
+         move.l  d0,(a1)
+         moveq   #0,d0
+         rts
+ocr_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+* Q$SRqMem ($28): d0.l in = byte count, d0.l out = granted count, a2 = block address; errors set
+* the carry flag with the code in d1.w. The size is rounded up to a multiple of the system block
+* size (currently 16); the address is always even. With -1 in d0.l the call returns the largest
+* free block, which gives the upper limit of the machine.
+* The color variant Q$SRqCMem ($5c) uses the same registers with the color as an additional
+* argument; Q$SRqMem behaves like Q$SRqCMem with color 0. The Q9 kernel implements Q$SRqMem with
+* code $28 and this register layout, so $28 is used here.
+* a2 is saved because the call returns its result in it.
+* Careful with the third argument: it is at 4(a7), but the saved a2 moves it to 8(a7). Reading
+* 4(a7) would fetch the return address and overwrite it with the pointer.
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_srqmem
+* Description: Request a block of system memory (Q$SRqMem).
+* Parameter:   d0: requested size; d1: pointer to the granted size; 4(a7): pointer to the block
+*              address output
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_srqmem:
+         move.l  a2,-(a7)                        * save a2
+         movea.l d1,a1                           * &granted
+         trap    #0                              * d0.l = requested size
+         dc.w    Q9F_SRqMem
+         bcs.s   sq_err
+         move.l  d0,(a1)                         * granted size
+         movea.l 8(a7),a1                        * &addr (4(a7) plus the saved a2)
+         move.l  a2,(a1)                         * start of the block
+         moveq   #0,d0                           * no error
+         movea.l (a7)+,a2
+         rts
+sq_err
+         moveq   #0,d0
+         move.w  d1,d0                           * return the error code
+         movea.l (a7)+,a2
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_srtmem
+* Description: Return a block of system memory (Q$SRtMem: d0 = size as requested, a2 = block
+*              address).
+* Parameter:   d0: block size; d1: block address
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_srtmem:
+         move.l  a2,-(a7)
+         movea.l d1,a2                           * block address
+         trap    #0                              * d0.l = size
+         dc.w    Q9F_SRtMem
+         bcs.s   st_err
+         moveq   #0,d0
+         movea.l (a7)+,a2
+         rts
+st_err
+         moveq   #0,d0
+         move.w  d1,d0                           * return the error code
+         movea.l (a7)+,a2
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_dup
+* Description: Duplicate a path (IQ$Dup). The system always assigns the lowest free path number.
+*              Together with _os_close this allows moving a path back to a fixed number: duplicate
+*              the original path, close and reopen path 1, and get the original number back with a
+*              second _os_dup on the saved duplicate.
+* Parameter:   d0: path number
+* Return:      d0: new path number, or -1 on error
+*-------------------------------------------------------------------------------------------------
+_os_dup:
+         trap    #0
+         dc.w    Q9I_Dup
+         bcs.s   od_err
+         andi.l  #$0000ffff,d0                    * path number only
+         rts
+od_err
+         moveq   #-1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_sysdbg
+* Description: Call the system debugger (Q$SysDbg). The call takes and returns no registers; the
+*              two pointer arguments of the C prototype have no ABI meaning and are not touched.
+* Parameter:   none (two unused C arguments)
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_sysdbg:
+         trap    #0
+         dc.w    Q9F_SysDbg
+         bcs.s   osd_err
+         moveq   #0,d0
+         rts
+osd_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_get_prtbl
+* Description: Copy the process descriptor block table (Q$GPrDBT: a0 = buffer, d1.l in = maximum
+*              byte count, d1.l out = bytes copied, the same register in both directions). The
+*              maximum is loaded from *count before the trap.
+* Parameter:   d0: buffer; d1: pointer to the byte count (in/out)
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_get_prtbl:
+         movea.l d0,a0                           * buffer
+         movea.l d1,a1                           * &count
+         move.l  (a1),d1                         * maximum byte count (input)
+         trap    #0
+         dc.w    Q9F_GPrDBT
+         bcs.s   ogp_err
+         move.l  d1,(a1)                         * actual byte count
+         moveq   #0,d0
+         rts
+ogp_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_ev_delete
+* Description: Delete a named event. Q$Event is a multi-function call with the subfunction in d1.w:
+*              QEv$Link = 0, QEv$UnLnk = 1, QEv$Creat = 2, QEv$Delet = 3, ...; a0 holds the event
+*              name.
+* Parameter:   d0: event name
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_ev_delete:
+         movea.l d0,a0                           * event name
+         moveq   #3,d1                           * QEv$Delet subfunction
+         trap    #0
+         dc.w    Q9F_Event
+         bcs.s   oed_err
+         moveq   #0,d0
+         rts
+oed_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_link
+* Description: Link to a module in memory by name (Q$Link: d0.w in = requested type/language, 0 =
+*              any; a0 = module name; out: d0.w = type/language, d1.w = attributes/revision, a1 =
+*              execution entry, a2 = module header). The kernel returns no separate data area
+*              pointer, so *data is set to 0; no caller reads it. a2 is saved as in _os_srqmem; d2
+*              keeps &header across the trap because a1 holds the execution entry afterwards.
+* Parameter:   d0: pointer to the name pointer; d1: pointer to the header output; 4(a7): &data;
+*              8(a7): &type_lang; 12(a7): &attr_rev
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_link:
+         move.l  a2,-(a7)                        * save a2 (the kernel returns the module header in it)
+         move.l  d2,-(a7)                        * d2 holds &header
+         movea.l d0,a1                           * &name
+         movea.l (a1),a0                         * module name to a0
+         movea.l d1,d2                           * keep &header across the trap
+         moveq   #0,d0                           * requested type/language: any
+         trap    #0
+         dc.w    Q9F_Link
+         bcs.s   ol_err
+         movea.l d2,a1
+         move.l  a2,(a1)                         * store the module header pointer
+         movea.l 12(a7),a1                       * &data (4(a7) plus two saved longwords)
+         clr.l   (a1)                            * the kernel returns no data pointer: 0
+         movea.l 16(a7),a1                       * &type_lang
+         move.w  d0,(a1)
+         movea.l 20(a7),a1                       * &attr_rev
+         move.w  d1,(a1)
+         moveq   #0,d0
+         move.l  (a7)+,d2
+         movea.l (a7)+,a2
+         rts
+ol_err
+         moveq   #0,d0
+         move.w  d1,d0
+         move.l  (a7)+,d2
+         movea.l (a7)+,a2
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_gprdsc
+* Description: Copy one process descriptor (Q$GPrDsc: d0.w = process ID, d1.w = byte count, a0 =
+*              buffer). Unlike Q$GPrDBT the call returns no byte count, so *count is only an input
+*              and stays unchanged.
+* Parameter:   d0: process ID; d1: buffer; 4(a7): pointer to the maximum byte count
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_gprdsc:
+         movea.l d1,a0                           * buffer
+         movea.l 4(a7),a1                        * &count
+         move.l  (a1),d1                         * requested byte count (input)
+         trap    #0
+         dc.w    Q9F_GPrDsc
+         bcs.s   ogd_err
+         moveq   #0,d0
+         rts
+ogd_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _getsys
+* Description: Read a system global variable (Q$SetSys: d1.l = size of the variable in bytes, bit
+*              31 set = read access; result in d2.l). Both values come from the caller, e.g.
+*              _getsys(QD_DevCnt, 0x80000002) for a 2-byte global; d0 and d1 are passed to the trap
+*              unchanged.
+* Parameter:   d0: offset of the global; d1: size with the read bit (bit 31) set
+* Return:      d0: value of the variable (the carry flag is not checked)
+*-------------------------------------------------------------------------------------------------
+_getsys:
+         move.l  d2,-(a7)                         * d2 receives the result, save it
+         trap    #0
+         dc.w    Q9F_SetSys
+         move.l  d2,d0                            * result of Q$SetSys
+         move.l  (a7)+,d2
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    attach
+* Description: Attach a device to the system or verify that it is attached (IQ$Attach: d0.b =
+*              access mode, a0 = device name; out: a2 = device table entry).
+* Parameter:   d0: device name; d1: access mode (low byte)
+* Return:      d0: device table entry, or NULL on error
+*-------------------------------------------------------------------------------------------------
+attach:
+         move.l  a2,-(a7)                         * save a2 (the kernel returns the pointer in it)
+         movea.l d0,a0                            * device name
+         move.b  d1,d0                            * access mode
+         trap    #0
+         dc.w    Q9I_Attach
+         bcs.s   iat_err
+         move.l  a2,d0                            * device table pointer as result
+         movea.l (a7)+,a2
+         rts
+iat_err
+         moveq   #0,d0                            * NULL on error
+         movea.l (a7)+,a2
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    detach
+* Description: Detach a device attached with attach() (IQ$Detach: a2 = device table entry).
+* Parameter:   d0: device table entry as returned by attach()
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+detach:
+         move.l  a2,-(a7)
+         movea.l d0,a2                            * device table pointer
+         trap    #0
+         dc.w    Q9I_Detach
+         bcs.s   idt_err
+         moveq   #0,d0
+         movea.l (a7)+,a2
+         rts
+idt_err
+         moveq   #0,d0
+         move.w  d1,d0
+         movea.l (a7)+,a2
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_gs_devnm
+* Description: Read the device name of an open path (IQ$GetStt with QSS_DevNam, function code $0e:
+*              d0.w = path, d1.w = function code, a0 = 32-byte buffer).
+* Parameter:   d0: path number; d1: 32-byte name buffer
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_gs_devnm:
+         movea.l d1,a0                            * name buffer
+         move.w  #$0e,d1                          * QSS_DevNam function code
+         trap    #0
+         dc.w    Q9I_GetStt
+         bcs.s   ogn_err
+         moveq   #0,d0
+         rts
+ogn_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _gs_devn
+* Description: Same as _os_gs_devnm under the name expected by some callers.
+* Parameter:   d0: path number; d1: 32-byte name buffer
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_gs_devn:
+         movea.l d1,a0
+         move.w  #$0e,d1                          * QSS_DevNam function code
+         trap    #0
+         dc.w    Q9I_GetStt
+         bcs.s   ogd2_err
+         moveq   #0,d0
+         rts
+ogd2_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_gs_pos
+* Description: Read the current file position (IQ$GetStt with QSS_Pos, function code $05; the
+*              result comes back in d2.l, not in a buffer).
+* Parameter:   d0: path number; d1: pointer to the position output
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_gs_pos:
+         movea.l d1,a1                            * &position
+         move.w  #$05,d1                          * QSS_Pos function code
+         trap    #0
+         dc.w    Q9I_GetStt
+         bcs.s   ogpo_err
+         move.l  d2,(a1)                          * current file position
+         moveq   #0,d0
+         rts
+ogpo_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_gs_size
+* Description: Read the current file size (IQ$GetStt with QSS_Size, function code $02; result in
+*              d2.l, as for _os_gs_pos).
+* Parameter:   d0: path number; d1: pointer to the size output
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_gs_size:
+         movea.l d1,a1                            * &size
+         move.w  #$02,d1                          * QSS_Size function code
+         trap    #0
+         dc.w    Q9I_GetStt
+         bcs.s   ogsz_err
+         move.l  d2,(a1)                          * current file size
+         moveq   #0,d0
+         rts
+ogsz_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os9_gs_free
+* Description: Read the free space of the device of an open path (IQ$GetStt with QSS_Free, function
+*              code $43; the result comes back in d0.l). The output pointer is moved to a1 first so
+*              that d1 can take the function code.
+* Parameter:   d0: path number; d1: pointer to the free space output
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os9_gs_free:
+         movea.l d1,a1                            * &free_space
+         move.w  #$43,d1                          * QSS_Free function code
+         trap    #0
+         dc.w    Q9I_GetStt
+         bcs.s   o9f_err
+         move.l  d0,(a1)                          * free space
+         moveq   #0,d0
+         rts
+o9f_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_gs_fd
+* Description: Read the file descriptor sector of an open path (IQ$GetStt with QSS_FD, function
+*              code $0f: d0.w = path, d2.w = byte count (at most the logical sector size), a0 =
+*              buffer). The byte count moves from d1 to d2 before d1 takes the function code. With
+*              a count of 0 no bytes are copied and the buffer stays unchanged; no special handling
+*              is added.
+* Parameter:   d0: path number; d1: byte count; 4(a7): buffer
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_gs_fd:
+         movea.l 4(a7),a0                         * fdbuf pointer from the stack
+         move.w  d1,d2                            * requested byte count to d2
+         move.w  #$0f,d1                          * QSS_FD function code
+         trap    #0
+         dc.w    Q9I_GetStt
+         bcs.s   ogf_err
+         moveq   #0,d0
+         rts
+ogf_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_ss_fd
+* Description: Write back the file descriptor sector of an open path (IQ$SetStt with QSS_FD,
+*              function code $0f: a0 = FD sector image). Only the attributes, the owner and the
+*              dates are written; the path must be open for writing.
+* Parameter:   d0: path number; d1: FD sector image
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_ss_fd:
+         movea.l d1,a0                            * FD sector image
+         move.w  #$0f,d1                          * QSS_FD function code
+         trap    #0
+         dc.w    Q9I_SetStt
+         bcs.s   osf_err
+         moveq   #0,d0
+         rts
+osf_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_seek
+* Description: Set the file position of an open path (IQ$Seek: d0.w = path, d1.l = new position;
+*              the C registers already match).
+* Parameter:   d0: path number; d1: new position
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_seek:
+         trap    #0
+         dc.w    Q9I_Seek
+         bcs.s   osk_err
+         moveq   #0,d0
+         rts
+osk_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    q9_gblkmp
+* Description: Copy the free memory block map and the summary counters (Q$GBlkMp: d0.l = start
+*              address, 0 = from the beginning; d1.l = buffer size; a0 = buffer; out: d0.l =
+*              minimum block size, d1.l = number of fragments, d2.l = total RAM at startup, d3.l =
+*              free RAM). The buffer size of 1024 bytes is fixed; it matches the only caller
+*              (mfree, 256 longwords = 128 address/size pairs).
+* Parameter:   d0: buffer of at least 1024 bytes; d1: info structure (4 u_int32 fields)
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+q9_gblkmp:
+         movea.l d0,a0                            * buffer for the fragment list
+         movea.l d1,a1                            * &info
+         moveq   #0,d0                            * report from address 0
+         move.l  #1024,d1                         * buffer size in bytes
+         trap    #0
+         dc.w    Q9F_GBlkMp
+         bcs.s   qgb_err
+         move.l  d0,(a1)+                         * minimum_block
+         move.l  d1,(a1)+                         * fragments
+         move.l  d2,(a1)+                         * total_ram
+         move.l  d3,(a1)                          * total_free
+         moveq   #0,d0
+         rts
+qgb_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+         ends

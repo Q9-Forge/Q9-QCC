@@ -1,0 +1,111 @@
+*-------------------------------------------------------------------------------------------------
+* File:        dir.a
+*
+* Description: Golden-test input of qr68k: directive probe: org/do and the dot, alignment and the
+*              rounding of section sizes.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-03| 0.10| Initial version                                                          | afoe
+* 26-11-30| 0.20| File header added                                                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+* Directive probe: org/do and the dot, alignment and the rounding of
+* section sizes.
+         opt     l
+
+* ---- org and do: the structure descriptor -------------------------------
+* do.w and do.l align to an EVEN offset (not to their size),
+* do.b does not; "." is the org counter, and "org" does not move the
+* location in the section.
+         org     4
+V_A      do.b    1
+V_B      do.w    1
+V_C      do.l    2
+V_D      do.b    3
+V_E      do.w    1
+V_SIZE   equ     .
+         org     1
+W_A      do.l    1
+W_B      do      1
+W_SIZE   equ     .
+BREITE   equ     2
+         org     0
+Z_A      do.b    1
+Z_B      do.b    BREITE
+Z_SIZE   equ     .
+
+         psect   dir,0,0,1,0,0
+         dc.b    V_A,V_B,V_C,V_D,V_E,V_SIZE
+         dc.b    W_A,W_B,W_SIZE
+         dc.b    Z_A,Z_B,Z_SIZE
+         move.b  V_A(a2),d0
+         move.b  V_C(a2),d1
+
+* ---- org inside a section does NOT move the location --------------------
+         nop
+         org     $100
+nachorg  nop
+         dc.l    nachorg
+         dc.w    .
+
+* ---- "*" is the location of the LINE, not the running location ----------
+* "dc.w *,*,*" at offset 2 yields $0002 three times.
+         nop
+         dc.w    *,*,*
+         dc.l    *,*
+         nop
+         dc.b    *,*
+         align   2
+
+* ---- Expressions --------------------------------------------------------
+* "^" is UNARY (not), not XOR -- "$ff^$0f" would be an error; "~" is
+* not an operator at all.
+         dc.b    ^$0f
+         dc.w    ^$00ff
+         dc.b    -^$0f
+         dc.l    (BREITE!1)&$ff,BREITE*2,-BREITE,BREITE<<3,$40>>2
+* "|" works exactly like "!"
+         dc.w    1|2|4,1!2
+
+* ---- Alignment ----------------------------------------------------------
+         dc.b    1
+         align   4
+         dc.b    1,2,3
+         align   8
+         dc.b    1
+         dc.w    $1234
+         dc.b    1
+         dc.l    $12345678
+         align   2
+
+* ---- "set" and the number of passes ------------------------------------
+* The assembler output reflects the values as they stood after the FIRST
+* sizing pass: here $0000 and $0005 result, because when
+* "SETA set SETB" was first read, SETB was still undefined. Iterating
+* until stable (as qr68 does for lengths) would give $0005 twice --
+* so qr68 restores the state after the first pass before emitting
+* output. Existing descriptor sources depend on exactly this.
+         dc.w    SETA
+         dc.w    SETB
+SETA     set     SETB
+SETB     set     5
+
+* ---- odd section sizes (rounded up to a multiple of 4,
+*      the contents padded with zeros) ----------------------------------
+         vsect
+d1:      dc.b    1
+d2:      dc.w    2
+u1:      ds.b    1
+u2:      ds.w    1
+u3:      ds.b    1
+u4:      ds.l    1
+u5:      ds.b    3
+         ends
+         rts
+         ends

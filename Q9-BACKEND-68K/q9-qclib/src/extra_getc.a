@@ -1,0 +1,114 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_getc.a
+*
+* Description: Unbuffered single-byte input with one byte of push-back: getchar, getc, fgetc and
+*              ungetc.
+* Owner:       afoe / cla
+* Version:     0.30
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-19| 0.10| Initial version                                                          | afoe
+* 26-09-23| 0.11| Data moved from a vsect into the psect, PC-relative access               | afoe
+* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+* 26-11-30| 0.30| Internal labels prefixed with q9_                                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* Storage: q9_gc_byte, q9_gc_count, q9_gc_push_byte and q9_gc_push_valid are plain data inside this psect. They
+* are read PC-relative ("label(pc)") and written through "lea label(pc),a0" and register indirect
+* addressing, because a PC-relative operand cannot be a destination. An earlier version kept them
+* in a separate vsect with bare absolute labels, which crashed on the first getchar() (same defect
+* as in extra_atexit.a).
+
+         psect qextra_getc,0,0,0,0,0
+
+*-------------------------------------------------------------------------------------------------
+* Function:    getchar
+* Description: Read one byte from path 1, or return the pushed-back byte.
+* Parameter:   none
+* Return:      d0: byte (0..255), or -1 at end of file or on error
+*-------------------------------------------------------------------------------------------------
+getchar:
+         tst.b q9_gc_push_valid(pc)
+         beq gc_read_std
+         moveq #0,d0
+         move.b q9_gc_push_byte(pc),d0
+         lea q9_gc_push_valid(pc),a0
+         clr.b (a0)
+         rts
+gc_read_std
+         moveq #1,d0
+         bra gc_read
+
+*-------------------------------------------------------------------------------------------------
+* Function:    getc
+* Description: Read one byte; same as getchar. The stream argument is ignored and path 1 is read.
+* Parameter:   d0: stream (ignored)
+* Return:      d0: byte (0..255), or -1 at end of file or on error
+*-------------------------------------------------------------------------------------------------
+getc:
+*-------------------------------------------------------------------------------------------------
+* Function:    fgetc
+* Description: Same entry as getc.
+* Parameter:   d0: stream (ignored)
+* Return:      d0: byte (0..255), or -1 at end of file or on error
+*-------------------------------------------------------------------------------------------------
+fgetc:
+         tst.b q9_gc_push_valid(pc)
+         beq gc_read_std2
+         moveq #0,d0
+         move.b q9_gc_push_byte(pc),d0
+         lea q9_gc_push_valid(pc),a0
+         clr.b (a0)
+         rts
+gc_read_std2
+         moveq #1,d0
+gc_read
+         move.l d0,d2
+         lea q9_gc_count(pc),a1
+         move.l #1,(a1)
+         lea q9_gc_byte(pc),a0
+         move.l a0,d1
+         move.l a1,-(a7)
+         bsr _os_read
+         addq.l #4,a7
+         tst.l d0
+         bne gc_eof
+         tst.l (a1)
+         beq gc_eof
+         moveq #0,d0
+         move.b q9_gc_byte(pc),d0
+         rts
+gc_eof
+         moveq #-1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    ungetc
+* Description: Push back one byte; the next getchar, getc or fgetc returns it.
+* Parameter:   d0: byte; -1 (EOF) is rejected
+* Return:      d0: the byte (0..255), or -1
+*-------------------------------------------------------------------------------------------------
+ungetc:
+         cmpi.l #-1,d0
+         beq gc_unfail
+         lea q9_gc_push_byte(pc),a0
+         move.b d0,(a0)
+         lea q9_gc_push_valid(pc),a0
+         move.b #1,(a0)
+         andi.l #255,d0
+         rts
+gc_unfail
+         moveq #-1,d0
+         rts
+
+         align 4
+q9_gc_byte:       ds.b 1
+q9_gc_count:      dc.l 1
+q9_gc_push_byte:  ds.b 1
+q9_gc_push_valid: dc.b 0
+         ends

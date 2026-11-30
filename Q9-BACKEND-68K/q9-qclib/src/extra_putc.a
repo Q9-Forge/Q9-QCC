@@ -1,0 +1,52 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_putc.a
+*
+* Description: Write characters to output streams.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry points                                           | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qextra_putc,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    putchar
+* Description: Write a byte to the standard output stream.
+* Parameter:   d0: character
+* Return:      d0: character on success, or -1 on error
+*-------------------------------------------------------------------------------------------------
+putchar:
+         move.l d0,d2
+         moveq #1,d0
+         move.l #1,pc_count
+         lea pc_byte,a0
+         move.b d2,(a0)
+         move.l a0,d1
+         pea pc_count
+         bsr _os_write
+         addq.l #4,a7
+         tst.l d0
+         bne pc_fail
+         move.l d2,d0
+         andi.l #255,d0
+         rts
+pc_fail
+         moveq #-1,d0
+         rts
+*-------------------------------------------------------------------------------------------------
+* Function:    putc
+* Description: Forward a character and stream to the output routine.
+* Parameter:   d0: character; d1: stream
+* Return:      d0: output result
+*-------------------------------------------------------------------------------------------------
+putc:
+         bra fputc
+         vsect
+pc_byte ds.b 1
+pc_count dc.l 1
+         ends

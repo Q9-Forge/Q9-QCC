@@ -1,0 +1,50 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        actionlog_callind.tc
+ *
+ * Description: Call a function through a record entry.
+ * Owner:       Q9-Forge
+ * Version:     0.10
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-11-26| 0.10| Document the example and its functions                                   | codex
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+typedef void (*ActionFn)(const char*, const char*);
+typedef struct {
+    ActionFn fn;
+    const char* start;
+    const char* end;
+} ActionLogEntry;
+
+static int seen;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    mark
+ * Description: Record the supplied range.
+ * Parameter:   const char *start                     first position
+ *              const char *end                       last position
+ * Return:      void                                  no return
+ *-------------------------------------------------------------------------------------------------*/
+void mark(const char* start, const char* end) {
+    if (start && end && *start == 'A' && *end == 'Z') seen = 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the example.
+ * Parameter:   void                                  no parameters
+ * Return:      int                                   process exit status
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+    ActionLogEntry entries[1];
+    entries[0].fn = mark;
+    entries[0].start = "A";
+    entries[0].end = "Z";
+    entries[0].fn(entries[0].start, entries[0].end);
+    return seen ? 0 : 1;
+}

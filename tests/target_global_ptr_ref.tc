@@ -1,0 +1,28 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        target_global_ptr_ref.tc
+ *
+ * Description: Target regression: comparing a global pointer with 0.
+ * Owner:       afoe / cla
+ * Version:     0.20
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-27| 0.10| Initial version                                                          | afoe
+ * 26-11-29| 0.20| File and function headers, renamed to target_*                           | cla
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+int* entries;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the test case.
+ * Parameter:   none
+ * Return:      int                                   1 if the pointer is set
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+ return entries != 0;
+}

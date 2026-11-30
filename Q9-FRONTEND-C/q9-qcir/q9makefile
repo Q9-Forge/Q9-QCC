@@ -1,0 +1,164 @@
+#-------------------------------------------------------------------------------------------------
+# File:        q9makefile
+#
+# Description: q9make targets for qcir, the Q9 C-to-IR frontend (generated parser data/qcc_p.c).
+# Owner:       afoe / cla
+# Version:     0.20
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-09-11| 0.10| Initial version                                                          | afoe
+# 26-11-29| 0.20| File header added, vendor compiler targets removed                       | cla
+#---------+-----+--------------------------------------------------------------------------+------
+# frontend components can be built together by their parent SUBDIRS target.
+[global]
+TOOLCHAIN_FILE = ../../Q9-Make/toolchains/qmake.conf
+
+help:
+	echo "\nqmake: QCIR - Q9 C-to-IR frontend"
+	echo "  macCla  build qcir on macOS with clang"
+	echo "  macX64  cross-build Intel macOS qcir with clang"
+	echo "  macQCC  build qcir on macOS with QCC for Q9/68K"
+	echo "  q9QCC   build qcir on Q9/68K with QCC"
+	echo "  all     build all qcir targets for available configurations"
+	echo "  test    run qcir frontend tests"
+	echo "  clean   clean all qcir builds\n"
+
+check-sdk:
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }
+	test -d "$(Q9SDK)" || { echo "Q9SDK directory does not exist: $(Q9SDK)" >&2; exit 2; }
+
+[ACA]
+all: macCla
+
+macCla: $(Q9SDK)/macOS/ARM64/CMDS/qcir
+
+$(Q9SDK)/macOS/ARM64/CMDS/qcir: check-sdk data/qcc_p.c
+	mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) -std=c89 -O2 -Wall -Wextra -o "$(Q9SDK)/macOS/ARM64/CMDS/qcir" data/qcc_p.c
+
+test: macCla
+	make test
+
+clean:
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qcir"
+
+[ACI]
+all: macX64
+macX64: $(Q9SDK)/macOS/x86_64/CMDS/qcir
+
+$(Q9SDK)/macOS/x86_64/CMDS/qcir: check-sdk data/qcc_p.c
+	mkdir -p "$(Q9SDK)/macOS/x86_64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -o "$(Q9SDK)/macOS/x86_64/CMDS/qcir" data/qcc_p.c
+
+clean:
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/macOS/x86_64/CMDS/qcir"
+
+[LGL]
+all: linux
+linux: $(HOST_OUTPUT_DIR)/qcir
+
+$(HOST_OUTPUT_DIR)/qcir: check-sdk data/qcc_p.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -o "$(HOST_OUTPUT_DIR)/qcir" data/qcc_p.c
+
+clean:
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(HOST_OUTPUT_DIR)/qcir"
+
+[AQQ]
+all: macQCC
+
+macQCC: mac-qcpp-host mac-qcir-host $(HOST_OUTPUT_DIR)/qcc $(Q9SDK)/Q9/68k/CMDS_XQCC/qcir
+
+# The host QCC pipeline needs native qcpp and qcir on PATH to compile qcir.
+mac-qcpp-host: $(HOST_OUTPUT_DIR)/qcpp
+mac-qcir-host: $(HOST_OUTPUT_DIR)/qcir
+
+$(HOST_OUTPUT_DIR)/qcpp: check-sdk ../q9-qcpp/src/qcpp.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -o "$(HOST_OUTPUT_DIR)/qcpp" ../q9-qcpp/src/qcpp.c
+
+$(HOST_OUTPUT_DIR)/qcir: check-sdk data/qcc_p.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcir" data/qcc_p.c
+
+$(HOST_OUTPUT_DIR)/qcc: ../../Q9-QCC/src/qcc.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcc" ../../Q9-QCC/src/qcc.c
+
+$(Q9SDK)/Q9/68k/CMDS_XQCC/qcir: check-sdk data/qcc_p.c $(TARGET_CC)
+	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qcir" data/qcc_p.c
+
+clean:
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/Q9/68k/CMDS_XQCC/qcir"
+
+[LQQ]
+all: linuxQCC
+
+linuxQCC: linux-qcpp-host linux-qcir-host $(HOST_OUTPUT_DIR)/qcc $(Q9SDK)/Q9/68k/CMDS_XQCC/qcir
+
+# The host QCC pipeline needs native qcpp and qcir on PATH to compile qcir.
+linux-qcpp-host: $(HOST_OUTPUT_DIR)/qcpp
+linux-qcir-host: $(HOST_OUTPUT_DIR)/qcir
+
+$(HOST_OUTPUT_DIR)/qcpp: check-sdk ../q9-qcpp/src/qcpp.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -o "$(HOST_OUTPUT_DIR)/qcpp" ../q9-qcpp/src/qcpp.c
+
+$(HOST_OUTPUT_DIR)/qcir: check-sdk data/qcc_p.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcir" data/qcc_p.c
+
+$(HOST_OUTPUT_DIR)/qcc: ../../Q9-QCC/src/qcc.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcc" ../../Q9-QCC/src/qcc.c
+
+$(Q9SDK)/Q9/68k/CMDS_XQCC/qcir: check-sdk data/qcc_p.c $(TARGET_CC)
+	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qcir" data/qcc_p.c
+
+clean:
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/Q9/68k/CMDS_XQCC/qcir"
+
+[QQQ]
+all: q9QCC
+
+q9QCC: /dd/CMDS_QCC/qcir
+
+/dd/CMDS_QCC/qcir: data/qcc_p.c
+	qcc --largedata --stack 512K -o /dd/CMDS_QCC/qcir data/qcc_p.c
+
+clean:
+	rm -f /dd/CMDS_QCC/qcir
+
+[WCW]
+all: windows
+windows: $(HOST_OUTPUT_DIR)\qcir.exe
+$(HOST_OUTPUT_DIR)\qcir.exe: data/qcc_p.c
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)\qcir.exe" data\qcc_p.c
+clean:
+	if exist "$(HOST_OUTPUT_DIR)\qcir.exe" del "$(HOST_OUTPUT_DIR)\qcir.exe"
+
+[WQQ]
+all: windowsQCC
+windowsQCC: win-qcpp-host win-qcir-host xqcc $(HOST_OUTPUT_DIR)\qcc.exe
+xqcc: $(TARGET_OUTPUT_DIR)\qcir
+$(TARGET_OUTPUT_DIR)\qcir: data/qcc_p.c $(TARGET_CC)
+	if not exist "$(TARGET_OUTPUT_DIR)" mkdir "$(TARGET_OUTPUT_DIR)"
+	set "PATH=$(HOST_OUTPUT_DIR);%PATH%" && "$(TARGET_CC)" --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)\qcir" data\qcc_p.c
+win-qcpp-host: $(HOST_OUTPUT_DIR)\qcpp.exe
+$(HOST_OUTPUT_DIR)\qcpp.exe: ../q9-qcpp/src/qcpp.c
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -o "$(HOST_OUTPUT_DIR)\qcpp.exe" ..\q9-qcpp\src\qcpp.c
+win-qcir-host: $(HOST_OUTPUT_DIR)\qcir.exe
+$(HOST_OUTPUT_DIR)\qcir.exe: data/qcc_p.c
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)\qcir.exe" data\qcc_p.c
+$(HOST_OUTPUT_DIR)\qcc.exe: ../../Q9-QCC/src/qcc.c
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)\qcc.exe" ..\..\Q9-QCC\src\qcc.c
+clean:
+	if exist "$(TARGET_OUTPUT_DIR)\qcir" del "$(TARGET_OUTPUT_DIR)\qcir"
+
+[R32]
+all: raspberry32
+raspberry32: $(HOST_OUTPUT_DIR)/qcir
+$(HOST_OUTPUT_DIR)/qcir: check-sdk data/qcc_p.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcir" data/qcc_p.c
+clean:
+	rm -f "$(HOST_OUTPUT_DIR)/qcir"

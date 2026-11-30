@@ -1,0 +1,27 @@
+/*-------------------------------------------------------------------------------------------------
+ * File:        sizeof_typedef.tc
+ *
+ * Description: Exercise sizeof on a structure typedef.
+ * Owner:       Q9-Forge
+ * Version:     0.10
+ *
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-11-27| 0.10| Document test purpose and functions                                      | codex
+ *---------+-----+--------------------------------------------------------------------------+------
+ */
+typedef struct { int first; int second; int third; } Triple;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    main
+ * Description: Run the regression case.
+ * Parameter:   unspecified                           no parameters declared
+ * Return:      int                                   test result
+ *-------------------------------------------------------------------------------------------------*/
+int main() {
+    return sizeof(Triple);
+}

@@ -1,0 +1,76 @@
+#-------------------------------------------------------------------------------------------------
+# File:        .gitignore
+#
+# Description: Files ignored by git in Q9-QCC: build output, generated compiler output and local
+#              test artifacts; checked-in samples and generated parser files are listed as
+#              exceptions.
+# Owner:       afoe / cla
+# Version:     0.40
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-09-11| 0.10| Initial version                                                          | afoe
+# 26-11-29| 0.20| File header added; exceptions for checked-in IR samples and qcir parser  | cla
+#         |     | files                                                                    |
+# 26-11-30| 0.30| Exceptions for qr68k/ql68k golden-test sources and expected objects      | cla
+# 26-11-30| 0.40| Exception for the qclib golden-test library objects                      | cla
+#---------+-----+--------------------------------------------------------------------------+------
+# Build output and local test artifacts
+/.archive/
+/build/
+**/build/
+# Generated host-specific qmake cache.
+Q9-Make/tools/path-bootstrap/cache/
+*.o
+*.a
+!Q9-BACKEND-68K/q9-qclib/src/*.a
+!Q9-BACKEND-68K/q9-qclib/startup/*.a
+!Q9-BACKEND-68K/q9-qr68k/tests/*.a
+!Q9-BACKEND-68K/q9-ql68k/tests/**/*.a
+*.so
+*.dylib
+*.exe
+*.elf
+*.mod
+*.lst
+*.map
+
+# Generated and temporary compiler output
+*.ir
+!Q9-OPTIMIZER/q9-qost/tests/*.ir
+!Q9-RUN/examples/*.ir
+!tests/*.ir
+*.s68
+!Q9-FRONTEND-C/q9-qcir/data/qcc.s68
+*.s68k
+*.sx86
+*.r
+!Q9-BACKEND-68K/q9-qr68k/tests/expect/*.r
+!Q9-BACKEND-68K/q9-qclib/tests/expect/lib/*.r
+*.opt.s68k
+*.opt.sx86
+*.lexlst
+!Q9-FRONTEND-C/q9-qcir/data/qcc.lexlst
+
+# Python, macOS, and editor artifacts
+__pycache__/
+.DS_Store
+.vscode/
+*.swp
+*~
+
+# Local tool settings.
+.claude/
+
+# Local agent instructions.
+AGENTS.md
+PROJECT.md
+.aider*
+
+# Locally built assembler binaries.
+/tools/vasmm68k_mot
+/Q9-PARSEC/tools/vasmm68k_mot

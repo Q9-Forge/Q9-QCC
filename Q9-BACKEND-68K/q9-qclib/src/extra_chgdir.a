@@ -1,0 +1,50 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_chgdir.a
+*
+* Description: Change the current data directory of the process (_os_chgdir).
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-10-02| 0.10| Initial version                                                          | afoe
+* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* System call IQ$ChgDir (service code $86): d0.b = mode, a0 = path name. Mode 0 selects the data
+* directory ("chd"); the execution directory variant is not covered by this wrapper because qmake
+* needs only the data directory.
+*
+* Note: q9call.a defines the same service code ($86) as Q9I_Rename and uses it for _os_rename. In
+* q9sys.d $86 is IQ$ChgDir, and the system call table has no rename call, so _os_rename is probably
+* mislabelled. It is left unchanged; this file defines its own constant and does not depend on
+* q9call.a.
+
+Q9I_ChgDir     equ     $86                      * IQ$ChgDir, change the working directory
+
+         psect   qchgdir,0,0,0,0,0
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_chgdir
+* Description: Change the current data directory of the process.
+* Parameter:   d0: path name; d1: mode (0 selects the data directory)
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_chgdir:
+         movea.l d0,a0                           * path name to a0
+         move.l  d1,d0                           * mode to d0
+         trap    #0
+         dc.w    Q9I_ChgDir
+         bcs.s   ocd_err
+         moveq   #0,d0
+         rts
+ocd_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+         ends

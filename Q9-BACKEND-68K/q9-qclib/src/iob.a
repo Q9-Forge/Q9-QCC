@@ -1,0 +1,87 @@
+*-------------------------------------------------------------------------------------------------
+* File:        iob.a
+*
+* Description: I/O base: the _iob storage and the hooks called by the startup module, plus exit and
+*              abort.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-05| 0.10| Initial version                                                          | afoe
+* 26-09-11| 0.11| English source header                                                    | cla
+* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* The startup module (startup/q9_start.a) calls _iobinit, _utinit and _initarg. qclib writes
+* through _os_write and needs no setup, so the hooks are empty by design. _iob is reserved storage
+* of 512 bytes; qclib does not read it as an array of FILE records, so its layout is free (file.c
+* keeps its own path table).
+
+         psect   qiob,0,0,0,0,0
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _iobinit
+* Description: I/O initialisation hook called by the startup module; qclib has nothing to set up.
+* Parameter:   none
+* Return:      none
+*-------------------------------------------------------------------------------------------------
+_iobinit:
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _initarg
+* Description: Argument initialisation hook called by the startup module after the command line has
+*              been split; empty in qclib.
+* Parameter:   d0: argc; d1: argv (ignored)
+* Return:      none
+*-------------------------------------------------------------------------------------------------
+_initarg:
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _utinit
+* Description: User trap initialisation hook called by the startup module; empty in qclib.
+* Parameter:   none
+* Return:      none
+*-------------------------------------------------------------------------------------------------
+_utinit:
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    exit
+* Description: Run the atexit callbacks, then terminate the process. _os_exit is called twice: the
+*              second call is a safeguard in case a debugger intercepts the first.
+* Parameter:   d0: process status
+* Return:      none: does not return
+*-------------------------------------------------------------------------------------------------
+exit:
+         move.l  d0,d2
+         bsr     tc_run_atexit
+         move.l  d2,d0
+         bsr     _os_exit                * d0 already holds the status
+         bsr     _os_exit
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    abort
+* Description: Terminate the process abnormally with status -1. C89 requires only abnormal
+*              termination; -1 differs from any ordinary exit status. Same double call as exit.
+* Parameter:   none
+* Return:      none: does not return
+*-------------------------------------------------------------------------------------------------
+abort:
+         moveq   #-1,d0
+         bsr     _os_exit
+         bsr     _os_exit
+         rts
+
+         vsect
+_iob:    ds.b    512
+         ends
+
+         ends

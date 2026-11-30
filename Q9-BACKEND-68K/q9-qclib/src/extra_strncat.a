@@ -1,0 +1,44 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_strncat.a
+*
+* Description: Append bounded source bytes and terminate the destination.
+* Owner:       Q9-Forge
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-28| 0.10| Document file and entry point                                            | codex
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qstrncat,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    strncat
+* Description: Append bounded source bytes and terminate the destination.
+* Parameter:   d0: destination; d1: source; 4(sp): maximum byte count
+* Return:      d0: original destination
+*-------------------------------------------------------------------------------------------------
+strncat:
+         move.l d2,-(a7)
+         movea.l d0,a0
+         movea.l d1,a1
+         move.l 8(a7),d2
+sn_end
+         tst.b (a0)+
+         bne sn_end
+         subq.l #1,a0
+sn_copy
+         tst.l d2
+         beq sn_zero
+         move.b (a1)+,(a0)+
+         beq sn_done
+         subq.l #1,d2
+         bra sn_copy
+sn_zero
+         clr.b (a0)
+sn_done
+         move.l (a7)+,d2
+         rts
+         ends

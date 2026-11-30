@@ -1,0 +1,72 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_round.a
+*
+* Description: Provide floating-point rounding functions.
+* Owner:       Q9-Forge
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-23| 0.01| Use PC-relative addressing for static data                               | -
+* 26-11-28| 0.10| Document file and entry points                                           | codex
+* 26-11-30| 0.20| Internal labels prefixed with q9_                                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qround,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    floor
+* Description: Round a double value toward negative infinity.
+* Parameter:   d0:d1: double input
+* Return:      d0:d1: rounded double value
+*-------------------------------------------------------------------------------------------------
+floor:
+         move.l d1,-(a7)
+         move.l d0,-(a7)
+         fmove.d (a7)+,fp0
+         fmove.d fp0,-(a7)
+         fmove.d (a7)+,fp1
+         fintrz.x fp0,fp0
+         fcmp.x fp1,fp0
+         fbeq fr_done
+         ftst.x fp1
+         fbge fr_done
+         lea q9_one(pc),a0
+         fmove.d (a0),fp2
+         fsub.x fp2,fp0
+fr_done
+         fmove.d fp0,-(a7)
+         move.l (a7)+,d0
+         move.l (a7)+,d1
+         rts
+*-------------------------------------------------------------------------------------------------
+* Function:    ceil
+* Description: Round a double value toward positive infinity.
+* Parameter:   d0:d1: double input
+* Return:      d0:d1: rounded double value
+*-------------------------------------------------------------------------------------------------
+ceil:
+         move.l d1,-(a7)
+         move.l d0,-(a7)
+         fmove.d (a7)+,fp0
+         fmove.d fp0,-(a7)
+         fmove.d (a7)+,fp1
+         fintrz.x fp0,fp0
+         fcmp.x fp1,fp0
+         fbeq cr_done
+         ftst.x fp1
+         fble cr_done
+         lea q9_one(pc),a0
+         fmove.d (a0),fp2
+         fadd.x fp2,fp0
+cr_done
+         fmove.d fp0,-(a7)
+         move.l (a7)+,d0
+         move.l (a7)+,d1
+         rts
+
+         align 4
+q9_one: dc.d 0x3ff00000,0
+         ends
