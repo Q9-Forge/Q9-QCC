@@ -6,6 +6,30 @@
 
 *English version: [README.md](README.md)*
 
+## Neuigkeiten
+
+**2026-11-30 – Repository überarbeitet**
+
+Das Repository wurde überarbeitet und ist vorbereitet für das erste Release,
+das ein fertiges Image enthalten wird.
+
+- Quellen bereinigt: durchgehend Englisch, einheitliche Datei- und Funktionsköpfe.
+- Die 68k-Werkzeugkette ist vollständig und besteht nur aus Q9-Komponenten:
+  qcpp → qcir → qir68k → qo68k → qr68k → ql68k, dazu die C-Bibliothek qclib
+  und der Startcode.
+- Der Treiber `qcc` führt die ganze Kette in einem Aufruf aus, vom C-Quelltext
+  bis zum ladbaren Modul (`qcc -o prog prog.c`).
+- Selbstübersetzung: qcpp, qcir, qir68k, qr68k und ql68k übersetzen sich mit
+  der eigenen Kette selbst.
+- Module bleiben austauschbar: Namen, die andere Startmodule und Bibliotheken
+  erwarten, bleiben erhalten.
+- Neue Golden-File-Regressionstests für Assembler, Linker und C-Bibliothek
+  (`make test`).
+- qcir versteht jetzt auch `++` in for-Initialisierungen, `* const`-Zeiger und
+  initialisierte lokale static-Arrays.
+- x86, ARM64 und RISC-V sind noch unfertig und nicht lauffähig.
+- Die Historie beginnt neu; das bisherige Repository wurde archiviert.
+
 Der gemeinsame projektübergreifende Kontext und die verbindlichen Namen
 stehen in [Q9-OS-Research/AI_CONTEXT.md](../Q9-OS-Research/from-Q9-Boot/AI_CONTEXT.md).
 

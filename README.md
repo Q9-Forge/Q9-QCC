@@ -10,6 +10,28 @@ IR interpreter.
 
 German version: [README_de.md](README_de.md)
 
+## News
+
+**2026-11-30 – Repository reworked**
+
+The repository has been revised and prepared for the first release, which will
+include a ready-to-run system image.
+
+- Sources cleaned up: English throughout, uniform file and function headers.
+- The 68k tool chain is complete and built from Q9 components only:
+  qcpp → qcir → qir68k → qo68k → qr68k → ql68k, with the qclib C library and
+  startup code.
+- The `qcc` driver runs the whole chain in one call, from C source to a loadable
+  module (`qcc -o prog prog.c`).
+- Self-hosting: qcpp, qcir, qir68k, qr68k and ql68k compile themselves with the chain.
+- Modules stay interchangeable: names that other startup modules and libraries
+  expect are kept.
+- New golden-file regression tests for assembler, linker and C library (`make test`).
+- qcir now accepts `++` in for-initializers, `* const` pointers and initialized
+  static local arrays.
+- x86, ARM64 and RISC-V are unfinished and not running yet.
+- Fresh start of the history; the previous repository has been archived.
+
 ## Toolchain components
 
 ```text
