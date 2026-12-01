@@ -3,7 +3,7 @@
 #
 # Description: Build and test the stack IR interpreter.
 # Owner:       Q9-Forge
-# Version:     0.10
+# Version:     0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -12,6 +12,7 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-11-29| 0.10| Document build and run the heap-bound regression                          | codex
+# 26-12-01| 0.11| Run the line-ending regression                                           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 CC ?= clang
 CFLAGS = -std=c99 -Wall -Wextra -O2 -D_POSIX_C_SOURCE=200809L
@@ -54,6 +55,7 @@ test: $(TARGET) $(TEST_EXES)
 		$$test || exit 1; \
 	done
 	@sh tests/heap_bounds.sh $(TARGET)
+	@sh tests/line_endings.sh $(TARGET) examples/04_structs.ir
 	@echo "✓ All tests passed"
 
 clean:
