@@ -21,5 +21,11 @@ vorzeichenbehaftete Vergleiche behandelt. Die Tests enthalten eine Prüfung für
 zu große lokale Arrays.
 
 Für den nativen Compilerpfad wird `QRUN_NATIVE` definiert und `src/qrun_all.c`
-als eine Übersetzungseinheit übersetzt. Das Frontend kann daraus IR erzeugen;
-Assemblierung, Linken und Ausführung auf dem Ziel müssen separat geprüft werden.
+als eine Übersetzungseinheit übersetzt. `tools/build_native.sh` baut daraus nur
+mit der Q9-QCC-Kette (qcpp, qcir, qir68k, qr68k, ql68k mit qclib) das 68k-Modul
+`qrun` und prüft dessen Modulkopf. Die Ausführung auf dem Ziel muss noch
+geprüft werden.
+
+`qrun_vm_run` lagert die Array- und Zeigerbefehle in `qrun_exec_memory` aus: In
+einer Funktion überschreitet die Ausführungsschleife die Sprungweite von 32 KB
+des 68000.

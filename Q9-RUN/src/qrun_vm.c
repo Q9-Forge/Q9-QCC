@@ -3,7 +3,7 @@
  *
  * Description: Create and execute the stack IR virtual machine.
  * Owner:       Q9-Forge
- * Version:     0.11
+ * Version:     0.12
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -13,6 +13,7 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-11-29| 0.10| Document the source and name the native interface                       | codex
  * 26-11-29| 0.11| Check signed bounds and avoid heap-size overflow                         | codex
+ * 26-12-01| 0.12| Array and pointer opcodes in qrun_exec_memory (68000 branch range)       | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include "qrun_vm.h"
@@ -78,7 +79,7 @@ qrun_vm_t* qrun_vm_create(void)
     
     /* Allocate pointer heap */
     /* QCC-generated programs use sizeable local character buffers.  Keep
-       enough room for those buffers in the reference VM; pointers to local
+       enough room for those buffers in this VM; pointers to local
        arrays are represented as encoded offsets, so a fixed backing store
        also avoids invalidating the array views held by call frames. */
     vm->heap = malloc(1024 * 1024 * sizeof(qrun_value_t));
@@ -366,6 +367,644 @@ static void qrun_store_local(qrun_vm_t* vm, int slot, qrun_value_t val)
  * ========================================================================= */
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    qrun_exec_memory
+ * Description: Execute the array and pointer opcodes (LARRAY to PUSHADDR). Kept out of
+ *              qrun_vm_run so that the run loop stays within the 32 KB branch range of the 68000.
+ * Parameter:   qrun_vm_t *vm: virtual machine
+ *              qrun_instruction_t *instr: current instruction
+ *              qrun_opcode_t op: its opcode
+ * Return:      -
+ *-------------------------------------------------------------------------------------------------*/
+static void qrun_exec_memory(qrun_vm_t* vm, qrun_instruction_t* instr, qrun_opcode_t op)
+{
+    qrun_handle_t* handles = vm->garray_handles;
+    qrun_global_t* named_globals = vm->named_globals;
+    qrun_array_t* garrays = vm->garrays;
+    qrun_frame_t* frames = vm->frames;
+
+    switch (op) {
+    case OP_LARRAY: {
+        int slot = instr->arg_array_slot;
+        const char* type = instr->arg_type;
+        size_t size = instr->arg_array_size;
+        int tsize = qrun_type_size(type);
+        
+        if (vm->state[QRUN_FP] == 0) {
+            fprintf(stderr, "LARRAY: no active frame\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        size_t frame_idx = vm->state[QRUN_FP] - 1;
+        qrun_array_t* arrays = frames[frame_idx].arrays;
+        
+        /* Expand arrays if needed */
+        if (slot >= (int)frames[frame_idx].narrays) {
+            size_t new_size = slot + 1;
+            arrays = realloc(arrays, new_size * sizeof(qrun_array_t));
+            { size_t i;
+    for (i = frames[frame_idx].narrays; i < new_size; i++) {
+                arrays[i].data = NULL;
+                arrays[i].size = 0;
+                arrays[i].type_size = 0;
+            }
+    }
+            frames[frame_idx].arrays = arrays;
+            frames[frame_idx].narrays = new_size;
+        }
+        
+        /* Allocate array on heap instead of via calloc
+           This allows PUSHADDR L slot to return a valid heap pointer
+           and STOREIND/LOADIND to work with local arrays */
+        if (vm->state[QRUN_HEAP_SIZE] < 0 || vm->state[QRUN_HEAP_CAPACITY] < 0 ||
+            (size_t)vm->state[QRUN_HEAP_SIZE] > (size_t)vm->state[QRUN_HEAP_CAPACITY] ||
+            size > (size_t)vm->state[QRUN_HEAP_CAPACITY] - (size_t)vm->state[QRUN_HEAP_SIZE]) {
+            fprintf(stderr, "LARRAY: heap overflow (need %zu, have %zu)\n", 
+                    (size_t)(vm->state[QRUN_HEAP_SIZE] + size),
+                    (size_t)vm->state[QRUN_HEAP_CAPACITY]);
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        /* Allocate space on heap and zero-initialize */
+        size_t heap_start = vm->state[QRUN_HEAP_SIZE];
+        { size_t i;
+    for (i = 0; i < size; i++) {
+            vm->heap[vm->state[QRUN_HEAP_SIZE]++] = 0;
+        }
+    }
+        
+        /* Point array.data to this heap space */
+        arrays[slot].data = vm->heap + heap_start;
+        arrays[slot].size = size;
+        arrays[slot].type_size = tsize;
+        break;
+    }
+    
+    case OP_GARRAY:
+        /* Global arrays are allocated during IR load - skip at runtime */
+        break;
+    
+    case OP_LOADIDX: {
+        qrun_value_t index = qrun_pop_value(vm);
+        int is_local = (instr->arg_array_size != 0);  /* Repurposed: size=1 means local */
+        
+        if (is_local) {
+            int slot = instr->arg_array_slot;
+            if (vm->state[QRUN_FP] == 0) {
+                fprintf(stderr, "LOADIDX: no active frame\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            size_t frame_idx = vm->state[QRUN_FP] - 1;
+qrun_array_t* local_arrays = frames[frame_idx].arrays;
+            if (slot < 0 || slot >= (int)frames[frame_idx].narrays) {
+                fprintf(stderr, "LOADIDX: array slot %d out of range\n", slot);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            if (index < 0 || index >= (int)local_arrays[slot].size) {
+                fprintf(stderr, "LOADIDX: array index out of bounds\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            qrun_push_value(vm, local_arrays[slot].data[index]);
+        } else {
+            /* Global array */
+            const char* name = instr->arg_s;
+            int found = -1;
+            { size_t i;
+    for (i = 0; vm->state[QRUN_NGARRAYS] > 0 && i < (size_t)vm->state[QRUN_NGARRAYS]; i++) {
+                if (garrays[i].name && strcmp(garrays[i].name, name) == 0) {
+                    found = i;
+                    break;
+                }
+            }
+    }
+            
+            if (found < 0) {
+                fprintf(stderr, "LOADIDX: global array '%s' not found\n", name);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            if (index < 0 || index >= (int)garrays[found].size) {
+                fprintf(stderr, "LOADIDX: array index out of bounds\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            qrun_push_value(vm, garrays[found].data[index]);
+        }
+        break;
+    }
+    
+    case OP_STOREIDX: {
+        qrun_value_t value = qrun_pop_value(vm);
+        qrun_value_t index = qrun_pop_value(vm);
+        int is_local = (instr->arg_array_size != 0);
+        
+        if (is_local) {
+            int slot = instr->arg_array_slot;
+            
+            if (vm->state[QRUN_FP] == 0) {
+                fprintf(stderr, "STOREIDX: no active frame\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            size_t frame_idx = vm->state[QRUN_FP] - 1;
+qrun_array_t* local_arrays = frames[frame_idx].arrays;
+            if (slot < 0 || slot >= (int)frames[frame_idx].narrays) {
+                fprintf(stderr, "STOREIDX: array slot %d out of range\n", slot);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            if (index < 0 || index >= (int)local_arrays[slot].size) {
+                fprintf(stderr, "STOREIDX: array index out of bounds\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            local_arrays[slot].data[index] = value;
+        } else {
+            /* Global array */
+            const char* name = instr->arg_s;
+            int found = -1;
+            
+            { size_t i;
+    for (i = 0; vm->state[QRUN_NGARRAYS] > 0 && i < (size_t)vm->state[QRUN_NGARRAYS]; i++) {
+                if (garrays[i].name && strcmp(garrays[i].name, name) == 0) {
+                    found = i;
+                    break;
+                }
+            }
+    }
+            
+            if (found < 0) {
+                fprintf(stderr, "STOREIDX: global array '%s' not found\n", name);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            if (index < 0 || index >= (int)garrays[found].size) {
+                fprintf(stderr, "STOREIDX: array index out of bounds\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            garrays[found].data[index] = value;
+        }
+        break;
+    }
+    
+    case OP_ADDRL: {
+        /* Allocate heap space for taking address of local, push address
+           Encoding: block_id=2 (pointer-to-locals)
+        */
+        int slot = instr->arg_i;
+        if (vm->state[QRUN_FP] == 0) {
+            fprintf(stderr, "ADDRL: no active frame\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        /* Load local value, put on heap */
+        qrun_value_t val = qrun_load_local(vm, slot);
+        if (vm->state[QRUN_HEAP_SIZE] >= vm->state[QRUN_HEAP_CAPACITY]) {
+            fprintf(stderr, "Heap overflow\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        size_t heap_idx = vm->state[QRUN_HEAP_SIZE];
+        vm->heap[vm->state[QRUN_HEAP_SIZE]] = val;
+        vm->state[QRUN_HEAP_SIZE]++;
+        
+        /* block_id=2 for ADDRL pointers */
+        qrun_value_t addr = -(2 * 100000 + heap_idx + 1000);
+        qrun_push_value(vm, addr);
+        break;
+    }
+    
+    case OP_ADDRG: {
+        /* Push address of global named variable (searches both named_globals and garrays) */
+        const char* name = instr->arg_s;
+        int found = 0;
+        
+        /* Search global arrays first */
+        { size_t i;
+    for (i = 0; vm->state[QRUN_NGARRAYS] > 0 && i < (size_t)vm->state[QRUN_NGARRAYS]; i++) {
+            if (garrays[i].name && strcmp(garrays[i].name, name) == 0) {
+                /* Create handle pointer for global array */
+                if (vm->state[QRUN_NGARRAY_HANDLES] >= vm->state[QRUN_GARRAY_HANDLES_CAPACITY]) {
+                    size_t new_capacity = vm->state[QRUN_GARRAY_HANDLES_CAPACITY] * 2;
+                    int* new_indices = realloc(
+                        vm->garray_handle_indices, new_capacity * sizeof(int));
+                    if (!new_indices) {
+                        fprintf(stderr, "ADDRG: cannot grow global array handles\n");
+                        vm->state[QRUN_HALTED] = 1;
+                        found = 1;
+                        break;
+                    }
+                    vm->garray_handle_indices = new_indices;
+                    qrun_value_t** new_handles = realloc(
+                        vm->garray_handles, new_capacity * QRUN_PTR_BYTES);
+                    if (!new_handles) {
+                        /* The index array may have grown, but its old
+                           capacity remains a valid bound for both. */
+                        fprintf(stderr, "ADDRG: cannot grow global array handles\n");
+                        vm->state[QRUN_HALTED] = 1;
+                        found = 1;
+                        break;
+                    }
+                    vm->garray_handles = new_handles;
+                    handles = new_handles;
+                    vm->garray_handle_indices = new_indices;
+                    vm->state[QRUN_GARRAY_HANDLES_CAPACITY] = new_capacity;
+                }
+                handles[vm->state[QRUN_NGARRAY_HANDLES]] = garrays[i].data;
+                vm->garray_handle_indices[vm->state[QRUN_NGARRAY_HANDLES]] = (int)i;  /* Store garray_idx */
+                int handle_idx = (int)vm->state[QRUN_NGARRAY_HANDLES];
+                vm->state[QRUN_NGARRAY_HANDLES]++;
+                
+                /* Encode as: block_id = 256 + handle_idx, offset = 0 */
+                qrun_value_t addr = -((256 + handle_idx) * 100000 + 1000);
+                qrun_push_value(vm, addr);
+                found = 1;
+                break;
+            }
+        }
+    }
+        
+        /* If not found in garrays, search named globals */
+        if (!found) {
+            { size_t i;
+    for (i = 0; vm->state[QRUN_NGLOBALS] > 0 && i < (size_t)vm->state[QRUN_NGLOBALS]; i++) {
+                if (named_globals[i].name && strcmp(named_globals[i].name, name) == 0) {
+                    qrun_value_t addr = -(2000 + i);
+                    qrun_push_value(vm, addr);
+                    found = 1;
+                    break;
+                }
+            }
+    }
+        }
+        
+        if (!found) {
+            fprintf(stderr, "ADDRG: global '%s' not found\n", name);
+            vm->state[QRUN_HALTED] = 1;
+        }
+        break;
+    }
+    
+    case OP_LOADP: {
+        /* Pop pointer-slot index, load pointer value from that local slot */
+        int slot = instr->arg_i;
+        if (vm->state[QRUN_FP] == 0) {
+            fprintf(stderr, "LOADP: no active frame\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        qrun_value_t ptr = qrun_load_local(vm, slot);
+        qrun_push_value(vm, ptr);
+        break;
+    }
+    
+    case OP_STOREP: {
+        /* Pop pointer value, store in local slot */
+        qrun_value_t ptr = qrun_pop_value(vm);
+        int slot = instr->arg_i;
+        if (vm->state[QRUN_FP] == 0) {
+            fprintf(stderr, "STOREP: no active frame\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        qrun_store_local(vm, slot, ptr);
+        break;
+    }
+    
+    case OP_LOADIND: {
+        /* Pop address, load value from heap, push value */
+        qrun_value_t addr_val = qrun_pop_value(vm);
+        
+        if (addr_val >= 0) {
+            fprintf(stderr, "LOADIND: invalid pointer (not negative)\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        /* Decode pointer: addr_val = -(block_id*100000 + offset + 1000) */
+        qrun_value_t encoded = -addr_val - 1000;
+        int block_id = encoded / 100000;
+        int offset = encoded % 100000;
+        
+        if (block_id == 0) {
+            /* Local array access - offset is into heap (from LARRAY) */
+            int heap_idx = offset;
+            if (heap_idx < 0 || heap_idx >= (int)vm->state[QRUN_HEAP_SIZE]) {
+                fprintf(stderr, "LOADIND: heap pointer out of bounds (idx=%d, heap_size=%d)\n", 
+                        heap_idx, vm->state[QRUN_HEAP_SIZE]);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            qrun_push_value(vm, vm->heap[heap_idx]);
+        } else if (block_id >= 256) {
+            /* Global array access via handle pointer
+               block_id = 256 + handle_idx, offset may be non-zero from PADD */
+            int handle_idx = block_id - 256;
+            if (handle_idx < 0 || handle_idx >= (int)vm->state[QRUN_NGARRAY_HANDLES]) {
+                fprintf(stderr, "LOADIND: global array handle out of range (handle_idx=%d)\n", handle_idx);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            qrun_value_t* base_ptr = handles[handle_idx];
+            if (!base_ptr) {
+                fprintf(stderr, "LOADIND: global array handle is NULL\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            int elem_size = qrun_type_size(instr->arg_type);
+            qrun_value_t value = base_ptr[offset / elem_size];
+            qrun_push_value(vm, value);
+        } else if (block_id == 2) {
+            /* Pointer to local (from ADDRL) - offset is heap index */
+            int heap_idx = offset;
+            if (heap_idx < 0 || heap_idx >= (int)vm->state[QRUN_HEAP_SIZE]) {
+                fprintf(stderr, "LOADIND: ADDRL pointer out of bounds (idx=%d)\n", heap_idx);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            qrun_push_value(vm, vm->heap[heap_idx]);
+        } else {
+            fprintf(stderr, "LOADIND: unknown block_id %d\n", block_id);
+            vm->state[QRUN_HALTED] = 1;
+        }
+        break;
+    }
+    
+    case OP_STOREIND: {
+        /* Pop value, pop address, store value to heap at address */
+        qrun_value_t value = qrun_pop_value(vm);
+        qrun_value_t addr_val = qrun_pop_value(vm);
+        
+        if (addr_val >= 0) {
+            fprintf(stderr, "STOREIND: invalid pointer (not negative)\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        /* Decode pointer: addr_val = -(block_id*100000 + offset + 1000) */
+        qrun_value_t encoded = -addr_val - 1000;
+        int block_id = encoded / 100000;
+        int offset = encoded % 100000;
+        
+        if (block_id == 0) {
+            /* Local array access - offset is into heap (from LARRAY) */
+            int heap_idx = offset;
+            if (heap_idx < 0 || heap_idx >= (int)vm->state[QRUN_HEAP_SIZE]) {
+                fprintf(stderr, "STOREIND: heap pointer out of bounds (idx=%d)\n", heap_idx);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            vm->heap[heap_idx] = value;
+        } else if (block_id >= 256) {
+            /* Global array access via handle pointer
+               block_id = 256 + handle_idx, offset may be non-zero from PADD */
+            int handle_idx = block_id - 256;
+            if (handle_idx < 0 || handle_idx >= (int)vm->state[QRUN_NGARRAY_HANDLES]) {
+                fprintf(stderr, "STOREIND: global array handle out of range (handle_idx=%d)\n", handle_idx);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            qrun_value_t* base_ptr = handles[handle_idx];
+            if (!base_ptr) {
+                fprintf(stderr, "STOREIND: global array handle is NULL\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            int elem_size = qrun_type_size(instr->arg_type);
+            base_ptr[offset / elem_size] = value;
+        } else if (block_id == 2) {
+            /* Pointer to local (from ADDRL) - offset is heap index */
+            int heap_idx = offset;
+            if (heap_idx < 0 || heap_idx >= (int)vm->state[QRUN_HEAP_SIZE]) {
+                fprintf(stderr, "STOREIND: ADDRL pointer out of bounds (idx=%d)\n", heap_idx);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            vm->heap[heap_idx] = value;
+        } else {
+            fprintf(stderr, "STOREIND: unknown block_id %d\n", block_id);
+            vm->state[QRUN_HALTED] = 1;
+        }
+        break;
+    }
+    
+    case OP_IPADD:
+    case OP_PTRINDEX: {
+        /* Pop pointer, pop integer, push (ptr + int*size) */
+        qrun_value_t ptr_val = qrun_pop_value(vm);
+        qrun_value_t int_val = qrun_pop_value(vm);
+        
+        if (ptr_val >= 0) {
+            fprintf(stderr, "IPADD: pointer operand required\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        /* Decode pointer: ptr_val = -(block_id*100000 + offset + 1000) */
+        qrun_value_t encoded = -ptr_val - 1000;
+        int block_id = encoded / 100000;
+        int offset = encoded % 100000;
+        
+        /* Get type size from instruction argument */
+        int tsize = qrun_type_size(instr->arg_type);
+        offset += (int_val * tsize);
+        
+        /* Re-encode with new offset */
+        qrun_value_t result = -(block_id * 100000 + offset + 1000);
+        qrun_push_value(vm, result);
+        break;
+    }
+    
+    case OP_IPADDN: {
+        /* Pop pointer, pop integer, push (ptr + int*runtime_size)
+           IPADDN <size>: size is provided as instruction argument (struct byte size) */
+        qrun_value_t ptr_val = qrun_pop_value(vm);
+        qrun_value_t int_val = qrun_pop_value(vm);
+        int runtime_size = instr->arg_i;
+        
+        if (ptr_val >= 0) {
+            fprintf(stderr, "IPADDN: pointer operand required\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        /* Decode pointer: ptr_val = -(block_id*100000 + offset + 1000) */
+        qrun_value_t encoded = -ptr_val - 1000;
+        int block_id = encoded / 100000;
+        int offset = encoded % 100000;
+        
+        /* Add runtime size scaled by count */
+        offset += (int_val * runtime_size);
+        
+        /* Re-encode with new offset */
+        qrun_value_t result = -(block_id * 100000 + offset + 1000);
+        qrun_push_value(vm, result);
+        break;
+    }
+    
+    case OP_PADD: {
+        /* Pop integer, pop pointer, push (ptr + int*size)
+           Stack order: [..., ptr, int] -> pop int, pop ptr
+           Similar to IPADD but for pointer+pointer (encoded as ptr+int offset) */
+        qrun_value_t int_val = qrun_pop_value(vm);
+        qrun_value_t ptr_val = qrun_pop_value(vm);
+        
+        if (ptr_val >= 0) {
+            fprintf(stderr, "PADD: pointer operand required\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        /* Decode pointer: ptr_val = -(block_id*100000 + offset + 1000) */
+        qrun_value_t encoded = -ptr_val - 1000;
+        int block_id = encoded / 100000;
+        int offset = encoded % 100000;
+        
+        /* Get type size from instruction argument */
+        int tsize = qrun_type_size(instr->arg_type);
+        offset += (int_val * tsize);
+        
+        /* Re-encode with new offset */
+        qrun_value_t result = -(block_id * 100000 + offset + 1000);
+        qrun_push_value(vm, result);
+        break;
+    }
+    
+    case OP_PCMPNE: {
+        /* Pop two pointers, compare for inequality */
+        qrun_value_t ptr2 = qrun_pop_value(vm);
+        qrun_value_t ptr1 = qrun_pop_value(vm);
+        
+        if (ptr1 >= 0 || ptr2 >= 0) {
+            fprintf(stderr, "PCMPNE: pointer operands required\n");
+            vm->state[QRUN_HALTED] = 1;
+            break;
+        }
+        
+        qrun_push_value(vm, (ptr1 != ptr2) ? 1 : 0);
+        break;
+    }
+    
+    case OP_PUSHADDR: {
+        /* PUSHADDR <scope> <name/slot>: push address of local or global
+           Encoding: -(block_id*100000 + offset + 1000)
+           Local arrays: block_id=0, offset=heap_start (index into heap)
+           Global arrays: block_id=1, offset=global_idx
+        */
+        int is_local = (instr->arg_array_size == 1);  /* size=1 means local, 0 means global */
+        
+        if (is_local) {
+            int slot = instr->arg_array_slot;
+            if (slot < 0 || slot >= 256) {
+                fprintf(stderr, "PUSHADDR: invalid local slot %d\n", slot);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            if (vm->state[QRUN_FP] == 0) {
+                fprintf(stderr, "PUSHADDR: no active frame\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            size_t frame_idx = vm->state[QRUN_FP] - 1;
+qrun_array_t* local_arrays = frames[frame_idx].arrays;
+            if (slot >= (int)frames[frame_idx].narrays) {
+                fprintf(stderr, "PUSHADDR: local slot %d not allocated\n", slot);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            /* Get the heap index from array.data pointer
+               heap_start = arrays[slot].data - vm->heap */
+            qrun_value_t* array_ptr = local_arrays[slot].data;
+            if (array_ptr == NULL) {
+                fprintf(stderr, "PUSHADDR: local array at slot %d is NULL\n", slot);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            int heap_start = array_ptr - vm->heap;
+            if (heap_start < 0 || heap_start >= (int)vm->state[QRUN_HEAP_SIZE]) {
+                fprintf(stderr, "PUSHADDR: local array pointer out of heap range\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            qrun_value_t addr = -(0 * 100000 + heap_start + 1000);  /* block_id=0, offset=heap_start */
+            qrun_push_value(vm, addr);
+        } else {
+            /* Address of global array */
+            const char* name = instr->arg_s;
+            if (!name) {
+                fprintf(stderr, "PUSHADDR: missing global name\n");
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            /* Look up in global arrays */
+            int global_idx = -1;
+            { size_t i;
+    for (i = 0; vm->state[QRUN_NGARRAYS] > 0 && i < (size_t)vm->state[QRUN_NGARRAYS]; i++) {
+                if (garrays[i].name && strcmp(garrays[i].name, name) == 0) {
+                    global_idx = i;
+                    break;
+                }
+            }
+    }
+            
+            if (global_idx == -1) {
+                fprintf(stderr, "PUSHADDR: global '%s' not found\n", name);
+                vm->state[QRUN_HALTED] = 1;
+                break;
+            }
+            
+            /* Create a handle for this global array's data pointer
+               This allows pointer arithmetic to work correctly */
+            if (vm->state[QRUN_NGARRAY_HANDLES] >= vm->state[QRUN_GARRAY_HANDLES_CAPACITY]) {
+                vm->state[QRUN_GARRAY_HANDLES_CAPACITY] *= 2;
+                vm->garray_handles = realloc(vm->garray_handles, 
+                                              vm->state[QRUN_GARRAY_HANDLES_CAPACITY] * QRUN_PTR_BYTES);
+                handles = vm->garray_handles;
+            }
+            
+            size_t handle_idx = vm->state[QRUN_NGARRAY_HANDLES];
+            handles[handle_idx] = garrays[global_idx].data;
+            vm->state[QRUN_NGARRAY_HANDLES]++;
+            
+            /* Encoding: use block_id = 256 + handle_idx to encode handle in block_id
+               This way PADD can modify offset and we still know which array it is */
+            int block_id = 256 + (int)handle_idx;
+            qrun_value_t addr = -(block_id * 100000 + 0 + 1000);  /* offset=0 initially */
+            qrun_push_value(vm, addr);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    qrun_vm_run
  * Description: Execute the loaded instruction stream.
  * Parameter:   qrun_vm_t *vm: machine
@@ -373,7 +1012,6 @@ static void qrun_store_local(qrun_vm_t* vm, int slot, qrun_value_t val)
  *-------------------------------------------------------------------------------------------------*/
 int qrun_vm_run(qrun_vm_t* vm)
 {
-    qrun_handle_t* handles = vm->garray_handles;
     qrun_function_t* funcs = vm->funcs;
     qrun_label_t* labels = vm->labels;
     qrun_global_t* named_globals = vm->named_globals;
@@ -857,622 +1495,25 @@ int qrun_vm_run(qrun_vm_t* vm)
             break;
         }
         
-        case OP_LARRAY: {
-            int slot = instr->arg_array_slot;
-            const char* type = instr->arg_type;
-            size_t size = instr->arg_array_size;
-            int tsize = qrun_type_size(type);
-            
-            if (vm->state[QRUN_FP] == 0) {
-                fprintf(stderr, "LARRAY: no active frame\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            size_t frame_idx = vm->state[QRUN_FP] - 1;
-            qrun_array_t* arrays = frames[frame_idx].arrays;
-            
-            /* Expand arrays if needed */
-            if (slot >= (int)frames[frame_idx].narrays) {
-                size_t new_size = slot + 1;
-                arrays = realloc(arrays, new_size * sizeof(qrun_array_t));
-                { size_t i;
-        for (i = frames[frame_idx].narrays; i < new_size; i++) {
-                    arrays[i].data = NULL;
-                    arrays[i].size = 0;
-                    arrays[i].type_size = 0;
-                }
-        }
-                frames[frame_idx].arrays = arrays;
-                frames[frame_idx].narrays = new_size;
-            }
-            
-            /* Allocate array on heap instead of via calloc
-               This allows PUSHADDR L slot to return a valid heap pointer
-               and STOREIND/LOADIND to work with local arrays */
-            if (vm->state[QRUN_HEAP_SIZE] < 0 || vm->state[QRUN_HEAP_CAPACITY] < 0 ||
-                (size_t)vm->state[QRUN_HEAP_SIZE] > (size_t)vm->state[QRUN_HEAP_CAPACITY] ||
-                size > (size_t)vm->state[QRUN_HEAP_CAPACITY] - (size_t)vm->state[QRUN_HEAP_SIZE]) {
-                fprintf(stderr, "LARRAY: heap overflow (need %zu, have %zu)\n", 
-                        (size_t)(vm->state[QRUN_HEAP_SIZE] + size),
-                        (size_t)vm->state[QRUN_HEAP_CAPACITY]);
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            /* Allocate space on heap and zero-initialize */
-            size_t heap_start = vm->state[QRUN_HEAP_SIZE];
-            { size_t i;
-        for (i = 0; i < size; i++) {
-                vm->heap[vm->state[QRUN_HEAP_SIZE]++] = 0;
-            }
-        }
-            
-            /* Point array.data to this heap space */
-            arrays[slot].data = vm->heap + heap_start;
-            arrays[slot].size = size;
-            arrays[slot].type_size = tsize;
-            break;
-        }
-        
+        case OP_LARRAY:
         case OP_GARRAY:
-            /* Global arrays are allocated during IR load - skip at runtime */
-            break;
-        
-        case OP_LOADIDX: {
-            qrun_value_t index = qrun_pop_value(vm);
-            int is_local = (instr->arg_array_size != 0);  /* Repurposed: size=1 means local */
-            
-            if (is_local) {
-                int slot = instr->arg_array_slot;
-                if (vm->state[QRUN_FP] == 0) {
-                    fprintf(stderr, "LOADIDX: no active frame\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                size_t frame_idx = vm->state[QRUN_FP] - 1;
-    qrun_array_t* local_arrays = frames[frame_idx].arrays;
-                if (slot < 0 || slot >= (int)frames[frame_idx].narrays) {
-                    fprintf(stderr, "LOADIDX: array slot %d out of range\n", slot);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                if (index < 0 || index >= (int)local_arrays[slot].size) {
-                    fprintf(stderr, "LOADIDX: array index out of bounds\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                qrun_push_value(vm, local_arrays[slot].data[index]);
-            } else {
-                /* Global array */
-                const char* name = instr->arg_s;
-                int found = -1;
-                { size_t i;
-        for (i = 0; vm->state[QRUN_NGARRAYS] > 0 && i < (size_t)vm->state[QRUN_NGARRAYS]; i++) {
-                    if (garrays[i].name && strcmp(garrays[i].name, name) == 0) {
-                        found = i;
-                        break;
-                    }
-                }
-        }
-                
-                if (found < 0) {
-                    fprintf(stderr, "LOADIDX: global array '%s' not found\n", name);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                if (index < 0 || index >= (int)garrays[found].size) {
-                    fprintf(stderr, "LOADIDX: array index out of bounds\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                qrun_push_value(vm, garrays[found].data[index]);
-            }
-            break;
-        }
-        
-        case OP_STOREIDX: {
-            qrun_value_t value = qrun_pop_value(vm);
-            qrun_value_t index = qrun_pop_value(vm);
-            int is_local = (instr->arg_array_size != 0);
-            
-            if (is_local) {
-                int slot = instr->arg_array_slot;
-                
-                if (vm->state[QRUN_FP] == 0) {
-                    fprintf(stderr, "STOREIDX: no active frame\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                size_t frame_idx = vm->state[QRUN_FP] - 1;
-    qrun_array_t* local_arrays = frames[frame_idx].arrays;
-                if (slot < 0 || slot >= (int)frames[frame_idx].narrays) {
-                    fprintf(stderr, "STOREIDX: array slot %d out of range\n", slot);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                if (index < 0 || index >= (int)local_arrays[slot].size) {
-                    fprintf(stderr, "STOREIDX: array index out of bounds\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                local_arrays[slot].data[index] = value;
-            } else {
-                /* Global array */
-                const char* name = instr->arg_s;
-                int found = -1;
-                
-                { size_t i;
-        for (i = 0; vm->state[QRUN_NGARRAYS] > 0 && i < (size_t)vm->state[QRUN_NGARRAYS]; i++) {
-                    if (garrays[i].name && strcmp(garrays[i].name, name) == 0) {
-                        found = i;
-                        break;
-                    }
-                }
-        }
-                
-                if (found < 0) {
-                    fprintf(stderr, "STOREIDX: global array '%s' not found\n", name);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                if (index < 0 || index >= (int)garrays[found].size) {
-                    fprintf(stderr, "STOREIDX: array index out of bounds\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                garrays[found].data[index] = value;
-            }
-            break;
-        }
-        
-        case OP_ADDRL: {
-            /* Allocate heap space for taking address of local, push address
-               Encoding: block_id=2 (pointer-to-locals)
-            */
-            int slot = instr->arg_i;
-            if (vm->state[QRUN_FP] == 0) {
-                fprintf(stderr, "ADDRL: no active frame\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            /* Load local value, put on heap */
-            qrun_value_t val = qrun_load_local(vm, slot);
-            if (vm->state[QRUN_HEAP_SIZE] >= vm->state[QRUN_HEAP_CAPACITY]) {
-                fprintf(stderr, "Heap overflow\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            size_t heap_idx = vm->state[QRUN_HEAP_SIZE];
-            vm->heap[vm->state[QRUN_HEAP_SIZE]] = val;
-            vm->state[QRUN_HEAP_SIZE]++;
-            
-            /* block_id=2 for ADDRL pointers */
-            qrun_value_t addr = -(2 * 100000 + heap_idx + 1000);
-            qrun_push_value(vm, addr);
-            break;
-        }
-        
-        case OP_ADDRG: {
-            /* Push address of global named variable (searches both named_globals and garrays) */
-            const char* name = instr->arg_s;
-            int found = 0;
-            
-            /* Search global arrays first */
-            { size_t i;
-        for (i = 0; vm->state[QRUN_NGARRAYS] > 0 && i < (size_t)vm->state[QRUN_NGARRAYS]; i++) {
-                if (garrays[i].name && strcmp(garrays[i].name, name) == 0) {
-                    /* Create handle pointer for global array */
-                    if (vm->state[QRUN_NGARRAY_HANDLES] >= vm->state[QRUN_GARRAY_HANDLES_CAPACITY]) {
-                        size_t new_capacity = vm->state[QRUN_GARRAY_HANDLES_CAPACITY] * 2;
-                        int* new_indices = realloc(
-                            vm->garray_handle_indices, new_capacity * sizeof(int));
-                        if (!new_indices) {
-                            fprintf(stderr, "ADDRG: cannot grow global array handles\n");
-                            vm->state[QRUN_HALTED] = 1;
-                            found = 1;
-                            break;
-                        }
-                        vm->garray_handle_indices = new_indices;
-                        qrun_value_t** new_handles = realloc(
-                            vm->garray_handles, new_capacity * QRUN_PTR_BYTES);
-                        if (!new_handles) {
-                            /* The index array may have grown, but its old
-                               capacity remains a valid bound for both. */
-                            fprintf(stderr, "ADDRG: cannot grow global array handles\n");
-                            vm->state[QRUN_HALTED] = 1;
-                            found = 1;
-                            break;
-                        }
-                        vm->garray_handles = new_handles;
-                        handles = new_handles;
-                        vm->garray_handle_indices = new_indices;
-                        vm->state[QRUN_GARRAY_HANDLES_CAPACITY] = new_capacity;
-                    }
-                    handles[vm->state[QRUN_NGARRAY_HANDLES]] = garrays[i].data;
-                    vm->garray_handle_indices[vm->state[QRUN_NGARRAY_HANDLES]] = (int)i;  /* Store garray_idx */
-                    int handle_idx = (int)vm->state[QRUN_NGARRAY_HANDLES];
-                    vm->state[QRUN_NGARRAY_HANDLES]++;
-                    
-                    /* Encode as: block_id = 256 + handle_idx, offset = 0 */
-                    qrun_value_t addr = -((256 + handle_idx) * 100000 + 1000);
-                    qrun_push_value(vm, addr);
-                    found = 1;
-                    break;
-                }
-            }
-        }
-            
-            /* If not found in garrays, search named globals */
-            if (!found) {
-                { size_t i;
-        for (i = 0; vm->state[QRUN_NGLOBALS] > 0 && i < (size_t)vm->state[QRUN_NGLOBALS]; i++) {
-                    if (named_globals[i].name && strcmp(named_globals[i].name, name) == 0) {
-                        qrun_value_t addr = -(2000 + i);
-                        qrun_push_value(vm, addr);
-                        found = 1;
-                        break;
-                    }
-                }
-        }
-            }
-            
-            if (!found) {
-                fprintf(stderr, "ADDRG: global '%s' not found\n", name);
-                vm->state[QRUN_HALTED] = 1;
-            }
-            break;
-        }
-        
-        case OP_LOADP: {
-            /* Pop pointer-slot index, load pointer value from that local slot */
-            int slot = instr->arg_i;
-            if (vm->state[QRUN_FP] == 0) {
-                fprintf(stderr, "LOADP: no active frame\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            qrun_value_t ptr = qrun_load_local(vm, slot);
-            qrun_push_value(vm, ptr);
-            break;
-        }
-        
-        case OP_STOREP: {
-            /* Pop pointer value, store in local slot */
-            qrun_value_t ptr = qrun_pop_value(vm);
-            int slot = instr->arg_i;
-            if (vm->state[QRUN_FP] == 0) {
-                fprintf(stderr, "STOREP: no active frame\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            qrun_store_local(vm, slot, ptr);
-            break;
-        }
-        
-        case OP_LOADIND: {
-            /* Pop address, load value from heap, push value */
-            qrun_value_t addr_val = qrun_pop_value(vm);
-            
-            if (addr_val >= 0) {
-                fprintf(stderr, "LOADIND: invalid pointer (not negative)\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            /* Decode pointer: addr_val = -(block_id*100000 + offset + 1000) */
-            qrun_value_t encoded = -addr_val - 1000;
-            int block_id = encoded / 100000;
-            int offset = encoded % 100000;
-            
-            if (block_id == 0) {
-                /* Local array access - offset is into heap (from LARRAY) */
-                int heap_idx = offset;
-                if (heap_idx < 0 || heap_idx >= (int)vm->state[QRUN_HEAP_SIZE]) {
-                    fprintf(stderr, "LOADIND: heap pointer out of bounds (idx=%d, heap_size=%d)\n", 
-                            heap_idx, vm->state[QRUN_HEAP_SIZE]);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                qrun_push_value(vm, vm->heap[heap_idx]);
-            } else if (block_id >= 256) {
-                /* Global array access via handle pointer
-                   block_id = 256 + handle_idx, offset may be non-zero from PADD */
-                int handle_idx = block_id - 256;
-                if (handle_idx < 0 || handle_idx >= (int)vm->state[QRUN_NGARRAY_HANDLES]) {
-                    fprintf(stderr, "LOADIND: global array handle out of range (handle_idx=%d)\n", handle_idx);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                qrun_value_t* base_ptr = handles[handle_idx];
-                if (!base_ptr) {
-                    fprintf(stderr, "LOADIND: global array handle is NULL\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                int elem_size = qrun_type_size(instr->arg_type);
-                qrun_value_t value = base_ptr[offset / elem_size];
-                qrun_push_value(vm, value);
-            } else if (block_id == 2) {
-                /* Pointer to local (from ADDRL) - offset is heap index */
-                int heap_idx = offset;
-                if (heap_idx < 0 || heap_idx >= (int)vm->state[QRUN_HEAP_SIZE]) {
-                    fprintf(stderr, "LOADIND: ADDRL pointer out of bounds (idx=%d)\n", heap_idx);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                qrun_push_value(vm, vm->heap[heap_idx]);
-            } else {
-                fprintf(stderr, "LOADIND: unknown block_id %d\n", block_id);
-                vm->state[QRUN_HALTED] = 1;
-            }
-            break;
-        }
-        
-        case OP_STOREIND: {
-            /* Pop value, pop address, store value to heap at address */
-            qrun_value_t value = qrun_pop_value(vm);
-            qrun_value_t addr_val = qrun_pop_value(vm);
-            
-            if (addr_val >= 0) {
-                fprintf(stderr, "STOREIND: invalid pointer (not negative)\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            /* Decode pointer: addr_val = -(block_id*100000 + offset + 1000) */
-            qrun_value_t encoded = -addr_val - 1000;
-            int block_id = encoded / 100000;
-            int offset = encoded % 100000;
-            
-            if (block_id == 0) {
-                /* Local array access - offset is into heap (from LARRAY) */
-                int heap_idx = offset;
-                if (heap_idx < 0 || heap_idx >= (int)vm->state[QRUN_HEAP_SIZE]) {
-                    fprintf(stderr, "STOREIND: heap pointer out of bounds (idx=%d)\n", heap_idx);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                vm->heap[heap_idx] = value;
-            } else if (block_id >= 256) {
-                /* Global array access via handle pointer
-                   block_id = 256 + handle_idx, offset may be non-zero from PADD */
-                int handle_idx = block_id - 256;
-                if (handle_idx < 0 || handle_idx >= (int)vm->state[QRUN_NGARRAY_HANDLES]) {
-                    fprintf(stderr, "STOREIND: global array handle out of range (handle_idx=%d)\n", handle_idx);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                qrun_value_t* base_ptr = handles[handle_idx];
-                if (!base_ptr) {
-                    fprintf(stderr, "STOREIND: global array handle is NULL\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                int elem_size = qrun_type_size(instr->arg_type);
-                base_ptr[offset / elem_size] = value;
-            } else if (block_id == 2) {
-                /* Pointer to local (from ADDRL) - offset is heap index */
-                int heap_idx = offset;
-                if (heap_idx < 0 || heap_idx >= (int)vm->state[QRUN_HEAP_SIZE]) {
-                    fprintf(stderr, "STOREIND: ADDRL pointer out of bounds (idx=%d)\n", heap_idx);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                vm->heap[heap_idx] = value;
-            } else {
-                fprintf(stderr, "STOREIND: unknown block_id %d\n", block_id);
-                vm->state[QRUN_HALTED] = 1;
-            }
-            break;
-        }
-        
+        case OP_LOADIDX:
+        case OP_STOREIDX:
+        case OP_ADDRL:
+        case OP_ADDRG:
+        case OP_LOADP:
+        case OP_STOREP:
+        case OP_LOADIND:
+        case OP_STOREIND:
         case OP_IPADD:
-        case OP_PTRINDEX: {
-            /* Pop pointer, pop integer, push (ptr + int*size) */
-            qrun_value_t ptr_val = qrun_pop_value(vm);
-            qrun_value_t int_val = qrun_pop_value(vm);
-            
-            if (ptr_val >= 0) {
-                fprintf(stderr, "IPADD: pointer operand required\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            /* Decode pointer: ptr_val = -(block_id*100000 + offset + 1000) */
-            qrun_value_t encoded = -ptr_val - 1000;
-            int block_id = encoded / 100000;
-            int offset = encoded % 100000;
-            
-            /* Get type size from instruction argument */
-            int tsize = qrun_type_size(instr->arg_type);
-            offset += (int_val * tsize);
-            
-            /* Re-encode with new offset */
-            qrun_value_t result = -(block_id * 100000 + offset + 1000);
-            qrun_push_value(vm, result);
+        case OP_PTRINDEX:
+        case OP_IPADDN:
+        case OP_PADD:
+        case OP_PCMPNE:
+        case OP_PUSHADDR:
+            qrun_exec_memory(vm, instr, op);
             break;
-        }
-        
-        case OP_IPADDN: {
-            /* Pop pointer, pop integer, push (ptr + int*runtime_size)
-               IPADDN <size>: size is provided as instruction argument (struct byte size) */
-            qrun_value_t ptr_val = qrun_pop_value(vm);
-            qrun_value_t int_val = qrun_pop_value(vm);
-            int runtime_size = instr->arg_i;
-            
-            if (ptr_val >= 0) {
-                fprintf(stderr, "IPADDN: pointer operand required\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            /* Decode pointer: ptr_val = -(block_id*100000 + offset + 1000) */
-            qrun_value_t encoded = -ptr_val - 1000;
-            int block_id = encoded / 100000;
-            int offset = encoded % 100000;
-            
-            /* Add runtime size scaled by count */
-            offset += (int_val * runtime_size);
-            
-            /* Re-encode with new offset */
-            qrun_value_t result = -(block_id * 100000 + offset + 1000);
-            qrun_push_value(vm, result);
-            break;
-        }
-        
-        case OP_PADD: {
-            /* Pop integer, pop pointer, push (ptr + int*size)
-               Stack order: [..., ptr, int] -> pop int, pop ptr
-               Similar to IPADD but for pointer+pointer (encoded as ptr+int offset) */
-            qrun_value_t int_val = qrun_pop_value(vm);
-            qrun_value_t ptr_val = qrun_pop_value(vm);
-            
-            if (ptr_val >= 0) {
-                fprintf(stderr, "PADD: pointer operand required\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            /* Decode pointer: ptr_val = -(block_id*100000 + offset + 1000) */
-            qrun_value_t encoded = -ptr_val - 1000;
-            int block_id = encoded / 100000;
-            int offset = encoded % 100000;
-            
-            /* Get type size from instruction argument */
-            int tsize = qrun_type_size(instr->arg_type);
-            offset += (int_val * tsize);
-            
-            /* Re-encode with new offset */
-            qrun_value_t result = -(block_id * 100000 + offset + 1000);
-            qrun_push_value(vm, result);
-            break;
-        }
-        
-        case OP_PCMPNE: {
-            /* Pop two pointers, compare for inequality */
-            qrun_value_t ptr2 = qrun_pop_value(vm);
-            qrun_value_t ptr1 = qrun_pop_value(vm);
-            
-            if (ptr1 >= 0 || ptr2 >= 0) {
-                fprintf(stderr, "PCMPNE: pointer operands required\n");
-                vm->state[QRUN_HALTED] = 1;
-                break;
-            }
-            
-            qrun_push_value(vm, (ptr1 != ptr2) ? 1 : 0);
-            break;
-        }
-        
-        case OP_PUSHADDR: {
-            /* PUSHADDR <scope> <name/slot>: push address of local or global
-               Encoding: -(block_id*100000 + offset + 1000)
-               Local arrays: block_id=0, offset=heap_start (index into heap)
-               Global arrays: block_id=1, offset=global_idx
-            */
-            int is_local = (instr->arg_array_size == 1);  /* size=1 means local, 0 means global */
-            
-            if (is_local) {
-                int slot = instr->arg_array_slot;
-                if (slot < 0 || slot >= 256) {
-                    fprintf(stderr, "PUSHADDR: invalid local slot %d\n", slot);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                if (vm->state[QRUN_FP] == 0) {
-                    fprintf(stderr, "PUSHADDR: no active frame\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                size_t frame_idx = vm->state[QRUN_FP] - 1;
-    qrun_array_t* local_arrays = frames[frame_idx].arrays;
-                if (slot >= (int)frames[frame_idx].narrays) {
-                    fprintf(stderr, "PUSHADDR: local slot %d not allocated\n", slot);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                /* Get the heap index from array.data pointer
-                   heap_start = arrays[slot].data - vm->heap */
-                qrun_value_t* array_ptr = local_arrays[slot].data;
-                if (array_ptr == NULL) {
-                    fprintf(stderr, "PUSHADDR: local array at slot %d is NULL\n", slot);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                int heap_start = array_ptr - vm->heap;
-                if (heap_start < 0 || heap_start >= (int)vm->state[QRUN_HEAP_SIZE]) {
-                    fprintf(stderr, "PUSHADDR: local array pointer out of heap range\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                qrun_value_t addr = -(0 * 100000 + heap_start + 1000);  /* block_id=0, offset=heap_start */
-                qrun_push_value(vm, addr);
-            } else {
-                /* Address of global array */
-                const char* name = instr->arg_s;
-                if (!name) {
-                    fprintf(stderr, "PUSHADDR: missing global name\n");
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                /* Look up in global arrays */
-                int global_idx = -1;
-                { size_t i;
-        for (i = 0; vm->state[QRUN_NGARRAYS] > 0 && i < (size_t)vm->state[QRUN_NGARRAYS]; i++) {
-                    if (garrays[i].name && strcmp(garrays[i].name, name) == 0) {
-                        global_idx = i;
-                        break;
-                    }
-                }
-        }
-                
-                if (global_idx == -1) {
-                    fprintf(stderr, "PUSHADDR: global '%s' not found\n", name);
-                    vm->state[QRUN_HALTED] = 1;
-                    break;
-                }
-                
-                /* Create a handle for this global array's data pointer
-                   This allows pointer arithmetic to work correctly */
-                if (vm->state[QRUN_NGARRAY_HANDLES] >= vm->state[QRUN_GARRAY_HANDLES_CAPACITY]) {
-                    vm->state[QRUN_GARRAY_HANDLES_CAPACITY] *= 2;
-                    vm->garray_handles = realloc(vm->garray_handles, 
-                                                  vm->state[QRUN_GARRAY_HANDLES_CAPACITY] * QRUN_PTR_BYTES);
-                    handles = vm->garray_handles;
-                }
-                
-                size_t handle_idx = vm->state[QRUN_NGARRAY_HANDLES];
-                handles[handle_idx] = garrays[global_idx].data;
-                vm->state[QRUN_NGARRAY_HANDLES]++;
-                
-                /* Encoding: use block_id = 256 + handle_idx to encode handle in block_id
-                   This way PADD can modify offset and we still know which array it is */
-                int block_id = 256 + (int)handle_idx;
-                qrun_value_t addr = -(block_id * 100000 + 0 + 1000);  /* offset=0 initially */
-                qrun_push_value(vm, addr);
-            }
-            break;
-        }
+
         
         case OP_GLOBAL:
             /* GLOBAL <name> [init] - Global variable declaration (no-op at runtime) */
