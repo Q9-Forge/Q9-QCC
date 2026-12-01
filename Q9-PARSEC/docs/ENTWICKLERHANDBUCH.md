@@ -42,9 +42,11 @@ the generator.
 
 **Trap: `type` must never match a BARE identifier without checking the order
 in `statement`.** Since `typedef` there is an alternative `typedefRef = ident`
-in `type` (every identifier is structurally a possible type name). The tool
-has NO semantic predicates -- a rule matches purely structurally, without
-knowing whether the identifier really is a registered typedef. As long as
+in `type` (every identifier is structurally a possible type name). A rule
+matches purely structurally, without knowing whether the identifier really
+is a registered typedef. (Since 2026-12-01 a `CHECK AFTER` line can reject a
+structural match at parse time, see PARSEC_ARCHITECTURE.md section 5.7; it
+is used only where C itself needs the meaning of a name, the cast.) As long as
 `varDecl` stands BEFORE `returnStmt`/`breakStmt`/`continueStmt` in the
 alternative list of `statement`, `return p;` for example is wrongly parsed as
 the variable declaration `<identifier-as-type> p;` (both have the form

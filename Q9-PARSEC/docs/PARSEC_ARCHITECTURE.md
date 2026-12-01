@@ -160,6 +160,7 @@ The `[USER-CODE]` block of the workfile connects grammar rules with code:
 
 ```
 ACTION AFTER <rule> CALL <name>
+CHECK AFTER <rule> CALL <name>
 
 ROUTINE C <name>
 void <name>(const char* start, const char* end) { /* ... */ }
@@ -174,6 +175,7 @@ END
 - `ACTION AFTER <rule> CALL <name>` calls `<name>` after `<rule>` succeeded, in both
   backends. If one of the two ROUTINEs is missing, only a warning is printed, so one
   backend can be developed first. An ACTION for an unknown rule is ignored with a warning.
+- `CHECK AFTER <rule> CALL <name>` is a semantic check, see 5.7.
 - ROUTINE bodies are copied verbatim into the generated file; no linker is needed.
 
 ### 5.2 Calling conventions
@@ -225,7 +227,33 @@ a rule is visited once while parsing but would have to run 0, 1 or n times. Acti
 control flow therefore emit code (jumps and labels) instead of computing values; this is
 what the QCC frontend does (section 6).
 
-### 5.7 Open points
+### 5.7 Semantic checks (CHECK AFTER)
+
+A rule matches purely structurally. Where the structure alone does not decide, as with
+`(x) * y` in C (a cast if `x` names a type, a product if it names a variable), a check
+can reject a structural match:
+
+```
+CHECK AFTER castType CALL tc_castcheck
+
+ROUTINE C tc_castcheck
+int tc_castcheck(const char* start, const char* end) { /* 1 = accept, 0 = reject */ }
+END
+```
+
+Unlike an ACTION, the check runs at PARSE time, right after the rule matched and before
+its own ACTION is logged. A return value of 0 lets the rule fail like any other failed
+rule: position and action log are restored and the ordered choice tries the next
+alternative. Rules for a check:
+
+- It must not change semantic state. It can run for a match that backtracking discards
+  later, and the actions have not run yet, so it cannot use what they collect (the QCC
+  frontend scans the source text for typedef names itself, see `tc_castcheck`).
+- C backend: `if (!<name>(entry, p)) goto <fail>;`. 68k backend: `bsr <name>`, then
+  `tst.l d0` and `beq <fail>`, only if a ROUTINE M68K exists (as for actions).
+- The table-driven test machine ([TESTS]) does not call checks.
+
+### 5.8 Open points
 
 - Value return channel for actions
 - Action log and rollback in the 68k backend

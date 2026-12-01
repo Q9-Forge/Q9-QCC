@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.41
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,11 @@
  * 26-07-24| 0.10| Initial version of the C subset grammar                                  | afoe
  * 26-11-29| 0.20| File header added, all comments in English                               | cla
  * 26-11-30| 0.30| ++/-- in the for init, "* const" declarators, static local array lists  | cla
+ * 26-12-01| 0.40| Kernel constructs: constant expressions in array sizes, array typedefs,  | ada
+ *         |     | extern arrays and qualifiers, casts vs. "(x) * y", sizeof of members,    |
+ *         |     | string initializers on static locals                                     |
+ * 26-12-02| 0.41| String initializer for static local arrays only (pointers keep the       | cla
+ *         |     | expression path)                                                         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -137,7 +142,10 @@ syscallArchetype = "CALL_D" | "CALL_DA" | "CALL_FORK" .
    d0/d1, the rest on the stack; for variadic calls EVERYTHING on the
    stack). Requires at least one named parameter before "...", as in real
    ISO C. */
-externDecl      = "extern" type pointerDecl externName externParams ";" .
+/* "extern const char *f(void);" (2026-12-01) failed silently: the
+   qualifiers before the return type are read and dropped, as in funcHead
+   (retConstKw/volatileKw carry no action). */
+externDecl      = "extern" [ retConstKw ] [ volatileKw ] type pointerDecl externName externParams ";" .
 externName      = ident .
 /* "(void)" needs the same two-alternative form as funcParams (see there)
    -- an alternation whose second branch starts with an optional group does
@@ -248,7 +256,13 @@ fieldName   = ident .
    OWN pointer level, as everywhere else. */
 typedefDecl = "typedef" typedefType typedefDeclarator { "," typedefDeclarator } ";"
             | fnPtrTypedef .
-typedefDeclarator = pointerDecl typedefTargetName .
+/* ARRAY TYPEDEF (2026-12-01): "typedef char Check[N];". The form occurs as a
+   compile-time check ("typedef char Fits[(sizeof(T) <= 0x200) ? 1 : -1];"):
+   a false condition gives a negative size, which tc_typedefarray reports.
+   QCC has no array types; the name is therefore NOT kept as a type, and a
+   later use of it is reported as an unknown type name. */
+typedefDeclarator = pointerDecl typedefTargetName [ typedefArrayDims ] .
+typedefArrayDims = arraySize { arraySizeN } .
 
 /* Function pointer typedef:
    "typedef void (*ActionFn)(const char*, const char*);"
@@ -304,9 +318,14 @@ typedefTargetName = ident .
    file") -- no conflict with the existing extern for FUNCTIONS (that stays
    specific to the target C library ABI, see externDecl above): global
    variables had NO extern meaning at all so far. No backtracking needed,
-   since "extern" is an unambiguous first token. */
+   since "extern" is an unambiguous first token.
+   An array dimension is allowed (2026-12-01): "extern unsigned long T[];"
+   names the array of another file, see tc_externglobaldecl. */
 globalDecl       = externGlobalDecl | plainGlobalDecl .
-externGlobalDecl = "extern" type pointerDecl globalName ";" .
+/* "extern const T x;" (2026-12-01): retConstKw instead of constKw, because
+   tc_const would leave tcPendingConst set for the next local; the raw-text
+   action reads the qualifier itself. */
+externGlobalDecl = "extern" [ retConstKw ] [ volatileKw ] type pointerDecl globalName [ arraySize { arraySizeN } ] ";" .
 /* Several declarators per line ("static TCType a[512], b[512][64];").
    tc_globalend splits them itself from the raw text -- see there. */
 /* ADDENDUM 2026-09-09 -- the same pointer bug fix as for
@@ -355,10 +374,25 @@ globalStringInit = "\042" { character } "\042" .
    read the size there anyway, not via the value stack). */
 /* Size specification optional: "char wsSet[] = \"...\";" derives the
    length from the initializer (string length + null byte). */
+/* Since 2026-12-01 a full integer constant expression (parentheses, enum
+   constants, sizeof(type), unary and binary operators, ?:), as macros
+   and compile-time checks write it: "char a[(2 + 3)];",
+   "typedef char Fits[(sizeof(T) <= 0x200) ? 1 : -1];". The rules only READ
+   the form and carry no action; tcConstArrayLen evaluates the raw text with
+   the precedence of C. ceBinOp lists the two-character operators before
+   their one-character prefixes (ordered choice). */
 arraySize  = "[" [ constSize ] "]" .
 arraySizeN = "[" constSize "]" .
-constSize  = globalNumber { constSizeOp globalNumber } .
-constSizeOp = "+" | "-" | "*" .
+constSize  = ceCond .
+ceCond     = ceBinary [ "?" ceCond ":" ceCond ] .
+ceBinary   = ceUnary { ceBinOp ceUnary } .
+ceBinOp    = "||" | "&&" | "==" | "!=" | "<=" | ">=" | "<<" | ">>"
+           | "|" | "^" | "&" | "<" | ">" | "+" | "-" | "*" | "/" | "%" .
+ceUnary    = { ceUnOp } cePrimary .
+ceUnOp     = "-" | "+" | "~" | "!" .
+cePrimary  = "(" ceCond ")" | ceSizeof | globalNumber | ident .
+ceSizeof   = "sizeof" "(" ceTypeWord { ceTypeWord } { "*" } ")" .
+ceTypeWord = ident .
 /* HEX, SUFFIXES AND FLOATING POINT IN THE GLOBAL INITIALIZER
    (2026-09-16): like initNumber, globalNumber read only decimal digits --
    "int g = 0x10;" therefore failed SILENTLY, although the same number is
@@ -580,9 +614,20 @@ fnPtrVarName = ident .
    staticRuntimeInit; the two cannot collide anyway ("{" starts no expr).
    The dimension may now be left open ("static int a[] = {1,2,3};"), the
    length then comes from the list (tcGlobalOne). */
-staticVarDecl   = staticKw [ constKw ] [ volatileKw ] type pointerDecl staticLocalName [ staticArrayDim ] [ "=" staticInit ] ";" .
+staticVarDecl   = staticKw [ constKw ] [ volatileKw ] type pointerDecl staticLocalName ( staticArrayDim [ "=" staticArrayInit ] | [ "=" staticInit ] ) ";" .
 staticLocalName = ident .
 staticArrayDim  = "[" [ initNumber ] "]" .
+/* STRING INITIALIZER ON A STATIC LOCAL (2026-12-01): "static const char
+   m[] = "abc";" went through staticRuntimeInit and was rejected. The
+   actionless globalStringInit (one literal, as for a global) is an
+   alternative for arrays only (staticArrayInit; any other initializer of an
+   array is still read so that tc_staticlocal reports it); tc_staticlocal hands the
+   declaration to tcGlobalOne, so the array gets GINIT data without a run-once
+   guard. A pointer keeps the expression path: as an alternative of staticInit
+   the literal alone matched "static char *p = "abc" + 1;" and the
+   declaration failed, because the alternation does not backtrack once input
+   is consumed. */
+staticArrayInit = initList | globalStringInit | globalValue | staticRuntimeInit .
 staticInit      = globalValue | initList | staticRuntimeInit .
 staticRuntimeInit = expr .
 
@@ -959,11 +1004,20 @@ negFactor = ( "-" | "!" | "~" ) factor .
 posFactor = "+" factor .
 addressRef = "&" ident [ index ] [ member { member } ] .
 
-sizeofExpr = "sizeof" ( "(" sizeofArg ")" | sizeofVarName ) .
+/* sizeof OF A MEMBER OR ELEMENT (2026-12-01): "sizeof(rb->name)",
+   "sizeof(a[0])", "sizeof p->n". sizeofPostfix needs at least one suffix and
+   therefore comes BEFORE sizeofVarName, which would otherwise take the bare
+   name and leave "->name" behind. It carries the action tc_sizeofpostfix,
+   which derives the type from the raw text; the index is read by the
+   actionless constant-expression rules (ceCond) and never evaluated, so no
+   code is emitted for the operand -- as C requires. */
+sizeofExpr = "sizeof" ( "(" sizeofArg ")" | sizeofPostfix | sizeofVarName ) .
 /* "sizeof x" WITHOUT parentheses (2026-09-16) is valid in C89 and failed
    silently. Only the variable form -- "sizeof int" without parentheses
    does not exist in C; a type name always needs them. */
-sizeofArg  = sizeofType | sizeofVarName | sizeofStringLit .
+sizeofArg  = sizeofType | sizeofPostfix | sizeofVarName | sizeofStringLit .
+sizeofPostfix = { "*" } ident sizeofSuffix { sizeofSuffix } .
+sizeofSuffix  = "->" ident | "." ident | "[" ceCond "]" .
 /* REAL BUG FOUND + FIXED (2026-09-01, measured): sizeofType used to go
    through the full type rule `type`, which ends in `typedefRef = ident`.
    The TYPE BRANCH thus matched EVERY IDENTIFIER and always won the ordered

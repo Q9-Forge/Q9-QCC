@@ -3,7 +3,7 @@
 //
 // Description: Translate EBNF grammars into parser tables and generated code.
 // Owner:       afoe / cla
-// Version:     2.32
+// Version:     2.33
 //
 // This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 //
@@ -22,6 +22,7 @@
 // 26-07-19| 2.11| Preserve user actions and validate control characters                     | CF
 // 26-11-29| 2.31| Preserve workfile headers and use English output comments                | codex
 // 26-11-29| 2.32| Section names and messages in English, native psect keyword M68K NATIVE | cla
+// 26-12-01| 2.33| Parser table 2048 rows, overflow reported instead of a crash             | ada
 //---------+-----+--------------------------------------------------------------------------+------
 
 //------------------------------------------------------------------------------------------------
@@ -70,7 +71,7 @@
 #define IDENT_LEN			32
 #define FILENAME_LEN		64
 #define IDENTLIST_MAX		1024
-#define LEXTAB_LEN			1024
+#define LEXTAB_LEN			2048	// rows of the parser table (the QCC grammar needs more than 1024)
 
 #define TOKEN_START			0x80
 #define TOKEN_EQUAL			0x81
@@ -439,7 +440,7 @@ typedef struct {
 						// input position may not be reset; issue a warning.
 } TabEntry;
 
-TabEntry lexTab[1024];
+TabEntry lexTab[LEXTAB_LEN];
 
 //-------------------------------------------------------------------------------------------------
 // Function:    printLexTab
@@ -1834,6 +1835,13 @@ void term(void) {
 // Return:      void: no return
 //-------------------------------------------------------------------------------------------------
 void factor() {
+	// Every identifier and literal takes one table row. Without this check a
+	// grammar with more rows than LEXTAB_LEN wrote behind lexTab and crashed
+	// later without a message (found with the QCC grammar at 1024 rows).
+	if (aktTabIndex >= LEXTAB_LEN - 2) {
+		fprintf(stderr, "ERROR: grammar too large, more than %d parser table rows (LEXTAB_LEN)\n", LEXTAB_LEN - 2);
+		exit(1);
+	}
 	switch (aktToken) {
 	case TOKEN_IDENT:
 		ident();

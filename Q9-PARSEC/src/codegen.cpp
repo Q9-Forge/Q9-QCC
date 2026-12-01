@@ -8,7 +8,7 @@
 //              options and repetitions save and restore the input position on failure, so the
 //              generated code has no committed boundary of the flat table.
 // Owner:       afoe / cla
-// Version:     1.60
+// Version:     1.70
 //
 // This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 //
@@ -26,6 +26,7 @@
 // 26-11-29| 1.60| Header layout as in all files, function headers, comments and generated  | cla
 //         |     | texts in English                                                         |
 //         |     | Generated C parsers carry the Q9-Forge repository line                   |
+// 26-12-01| 1.70| CHECK AFTER <rule> CALL <name>: semantic check at parse time            | ada
 //---------+-----+--------------------------------------------------------------------------+------
 #include <stdio.h>
 #include <string.h>
@@ -729,6 +730,14 @@ int cgenParseConfig(const char* buf) {
 #define ACTION_ROUTINE_INITIAL_CAP  8
 
 static char ruleActionCall[AST_MAX_RULES][GEN_NAME_LEN];
+// CHECK AFTER <rule> CALL <name> (2026-12-01): a semantic check that runs at
+// PARSE time, right after the rule has matched structurally, unlike an ACTION
+// (logged and replayed after the whole parse). "int name(const char* start,
+// const char* end)" returns 0 to reject the match; the rule then fails like any
+// other failed rule (position and action log restored), and the ordered choice
+// tries the next alternative. A check must not change semantic state: it may
+// run for a match that backtracking discards later.
+static char ruleCheckCall[AST_MAX_RULES][GEN_NAME_LEN];
 
 typedef struct {
 	char name[GEN_NAME_LEN];
@@ -869,6 +878,7 @@ int actionsParseConfig(const char* buf) {
 	int collectLen;
 
 	for (r = 0; r < AST_MAX_RULES; r++) ruleActionCall[r][0] = '\0';
+	for (r = 0; r < AST_MAX_RULES; r++) ruleCheckCall[r][0] = '\0';
 	freeRoutines(routinesC, routinesCCnt);
 	routinesCCnt = 0;
 	freeRoutines(routines68k, routines68kCnt);
@@ -910,17 +920,18 @@ int actionsParseConfig(const char* buf) {
 		}
 
 		if (line[0] == '#' || line[0] == '\0') continue;
-		if (strncmp(line, "ACTION AFTER", 12) == 0) {
+		if (strncmp(line, "ACTION AFTER", 12) == 0 || strncmp(line, "CHECK AFTER", 11) == 0) {
 			char ruleName[AST_TEXT_LEN + 1];
 			char callName[GEN_NAME_LEN];
 			const char* callPos = strstr(line, "CALL");
+			int isCheck = line[1] == 'H';
 			int idx;
 			if (callPos == NULL) {
-				printf("ACTIONS: 'ACTION AFTER ... CALL <name>' expected, ignored: %s\n", line);
+				printf("ACTIONS: '%s AFTER ... CALL <name>' expected, ignored: %s\n", isCheck ? "CHECK" : "ACTION", line);
 				continue;
 			}
 			{
-				const char* p = line + 12;
+				const char* p = line + (isCheck ? 11 : 12);
 				while (*p == ' ' || *p == '\t') p++;
 				int n = 0;
 				while (p < callPos && p[n] != ' ' && p[n] != '\t' && n < AST_TEXT_LEN) n++;
@@ -930,10 +941,11 @@ int actionsParseConfig(const char* buf) {
 			lastWord(line, callName, GEN_NAME_LEN);
 			idx = ruleIndexByName(ruleName);
 			if (idx < 0) {
-				printf("ACTIONS: unknown rule '%s' -- ACTION ignored.\n", ruleName);
+				printf("ACTIONS: unknown rule '%s' -- %s ignored.\n", ruleName, isCheck ? "CHECK" : "ACTION");
 				continue;
 			}
-			strcpy_s(ruleActionCall[idx], sizeof(ruleActionCall[idx]), callName);
+			if (isCheck) strcpy_s(ruleCheckCall[idx], sizeof(ruleCheckCall[idx]), callName);
+			else strcpy_s(ruleActionCall[idx], sizeof(ruleActionCall[idx]), callName);
 		}
 		else if (strncmp(line, "ROUTINE C", 9) == 0) {
 			lastWord(line, collectName, GEN_NAME_LEN);
@@ -958,6 +970,13 @@ int actionsParseConfig(const char* buf) {
 		if (routineTextC(ruleActionCall[r]) == NULL && routineText68k(ruleActionCall[r]) == NULL) {
 			printf("ACTIONS: action '%s' has neither ROUTINE C nor ROUTINE M68K -- it is never called.\n",
 				ruleActionCall[r]);
+		}
+	}
+	for (r = 0; r < AST_MAX_RULES; r++) {
+		if (ruleCheckCall[r][0] == '\0') continue;
+		if (routineTextC(ruleCheckCall[r]) == NULL && routineText68k(ruleCheckCall[r]) == NULL) {
+			printf("ACTIONS: check '%s' has neither ROUTINE C nor ROUTINE M68K -- it is never called.\n",
+				ruleCheckCall[r]);
 		}
 	}
 	return 1;
@@ -1462,6 +1481,10 @@ int genParserC(const char* path) {
 		fprintf(fp, "\tsp = 0; entry = p; entryLog = actionLogLen;\n");
 		fprintf(fp, "\t(void)sv; (void)svLog; (void)sp; (void)entryLog;\n");
 		genNodeC(fp, rules[r].root, fail, ruleIsLexical[r]);
+		if (ruleCheckCall[r][0] != '\0' && routineTextC(ruleCheckCall[r]) != NULL) {
+			fprintf(fp, "\tif (!%s(entry, p)) goto L%d;\t/* CHECK AFTER %s */\n",
+				ruleCheckCall[r], fail, rules[r].name);
+		}
 		if (ruleActionCall[r][0] != '\0' && routineTextC(ruleActionCall[r]) != NULL) {
 			fprintf(fp, "\tactionLogPush(%d, entry, p);\t/* ACTION AFTER %s */\n",
 				r, rules[r].name);
@@ -1938,6 +1961,11 @@ static int genParser68kTo(const char* path, int native, const char* baseName) {
 		fprintf(fp, "p_%s:\n", aName);
 		fprintf(fp, "\tmove.l\ta0,-(a7)\t; backtrack point of rule\n");
 		genNode68k(fp, rules[r].root, fail, ruleIsLexical[r]);
+		if (ruleCheckCall[r][0] != '\0' && routineText68k(ruleCheckCall[r]) != NULL) {
+			fprintf(fp, "\tbsr\t%s\t%s CHECK AFTER %s (a0=end, must be preserved; d0=0 rejects)\n",
+				ruleCheckCall[r], cs, rules[r].name);
+			fprintf(fp, "\ttst.l\td0\n\tbeq\tL%d\n", fail);
+		}
 		if (ruleActionCall[r][0] != '\0' && routineText68k(ruleActionCall[r]) != NULL) {
 			fprintf(fp, "\tbsr\t%s\t%s ACTION AFTER %s (a0=end, must be preserved)\n",
 				ruleActionCall[r], cs, rules[r].name);

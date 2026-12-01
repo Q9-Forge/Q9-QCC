@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.30
+# Version:     0.41
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -20,6 +20,9 @@
 # 26-11-29| 0.30| Header layout as in all files; comments and messages in English; English | cla
 #         |     | work-file section names; checks with the external vendor assembler and   |
 #         |     | linker removed                                                           |
+# 26-12-01| 0.40| Kernel constructs (Q1-Q7), unsigned constants, extern arrays             | ada
+# 26-12-02| 0.41| Review cases: 0U null pointer, static pointer init, one-row 2D sizeof,   | cla
+#         |     | unsigned and lazy array-size evaluation                                  |
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -2197,6 +2200,74 @@ if command -v python3 >/dev/null 2>&1; then
 		# a@0 -> index 0, short b@2 -> index 1, int c@4 -> index 1": b and c land on the
 		# same list slot. A real repair would be a byte-exact memory model in qccvm.py --
 		# a separate project. Hence the field order "int BEFORE the shorts" above.
+		# KERNEL CONSTRUCTS (2026-12-01): forms the 68k kernel sources use and qcir
+		# rejected (requests Q1-Q7 from the kernel QCC probe).
+		# Q6: an initializer list over several lines -- the raw-text scanners skipped
+		# only blanks and tabs, so the line break ended the list early.
+		tc_check 'static const unsigned short T[] = {
+2,
+5
+}; int main(){ putint(T[0] + T[1]); }' '7'
+		tc_check 'int g[3] =
+{ 1,
+  2, 3 }; int main(){ putint(g[2]); }' '3'
+		# Q3/Q5: an array size is a full integer constant expression. The former
+		# evaluator computed "2 + 3 * 4" from left to right (20), read struct field
+		# sizes as decimal digits only ("[0x10]" became a scalar field) and failed on
+		# parentheses, sizeof and ?:.
+		tc_check 'int main(){ char a[2 + 3 * 4]; putint(sizeof(a)); }' '14'
+		tc_check 'struct S { char a[(2 + 3)]; char b[0x10]; char c[8 + 8]; }; int main(){ putint(sizeof(struct S)); }' '37'
+		tc_check 'enum E { N = 3 }; int g[(N << 2) | 1]; int main(){ putint(sizeof(g) / sizeof(int)); }' '13'
+		tc_check 'struct S { int a; char b[10]; }; typedef char Fits[(sizeof(struct S) <= 16) ? 1 : -1]; int main(){ putint(sizeof(struct S)); }' '14'
+		tc_check 'int g[sizeof(long) + sizeof(short) + sizeof(char)]; int main(){ putint(sizeof(g)); }' '28'
+		tc_check 'struct S { char a[(1 ? 4 : 0)]; int b; }; int main(){ struct S s; s.b = 9; s.a[3] = 2; putint(s.b + s.a[3]); }' '11'
+		# a failed compile-time check, a target-dependent size and a variable are
+		# REPORTED; an array typedef name is no type (QCC has no array types)
+		for src in 'typedef char Fits[(4 <= 3) ? 1 : -1]; int main(){ return 0; }' \
+		           'struct P { char* p; }; typedef char Fits[sizeof(struct P) == 4 ? 1 : -1]; int main(){ return 0; }' \
+		           'int n; int g[n]; int main(){ return 0; }' \
+		           'typedef char Chk[4]; Chk x; int main(){ return 0; }'; do
+			if build/qcc_p "$src" 2>/dev/null | tail -1 | grep -q '^SEMERR$'; then :
+			else echo "FAIL  qcc: array size not reported: [$src]"; tcfail=1; fail=1; fi
+		done
+		# Q1: "(x) * y", "(x) - y", "(x) & y" are a product, difference and mask when x
+		# is a variable and a cast when x is a type (CHECK AFTER castType, tc_castcheck).
+		# The precedence must stay that of C: "x / (a) * b" is (x / a) * b.
+		tc_check 'int f(int s){ return (s) * 4 - (s) - 1; } int main(){ putint(f(5)); }' '14'
+		tc_check 'int main(){ int x = 6; int m = 3; int b = 10; putint((x) & m); putint((b + (x) * m)); }' '2\n28'
+		tc_check 'int main(){ int x = 12; int a = 3; int b = 2; putint(x / (a) * b); }' '8'
+		tc_check 'typedef int T; typedef struct { int v; } S, *PS; int main(){ int x = 3; int *p = &x; S s; PS q = &s; s.v = 4; putint((T) *p + (T) -1); putint((PS) q == q); }' '2\n1'
+		tc_check68 'int f(int s){ return (s) * 4 - (s) - 1; } int main(){ putint(f(5)); }' '14'
+		# Q7: a string literal on a static local array (and pointer) becomes data of the
+		# hidden global, as for a global; the value persists across calls.
+		tc_check 'int f(int i){ static const unsigned char m[] = "abc"; return m[i]; } int main(){ putint(f(1)); putint(sizeof("abc")); }' '98\n4'
+		tc_check 'int f(int i){ static char m[8] = "hi"; m[i] = m[i] + 1; return m[i]; } int main(){ putint(f(0)); putint(f(0)); putint(f(5)); }' '105\n106\n1'
+		# (the 68k simulator knows no "#symbol" operand, so the pointer form is checked
+		# through qccvm only, as for a global char* with a string)
+		tc_check68 'int f(int i){ static const unsigned char m[] = "abc"; return m[i]; } int main(){ putint(f(2)); }' '99'
+		tc_check 'int f(int i){ static const char *p = "xyz"; return p[i]; } int main(){ putint(f(2)); }' '122'
+		# Q2: sizeof of a member or element, without evaluating the operand
+		tc_check 'struct S { char n[8]; int x; }; int f(struct S *p){ return sizeof(p->n) + sizeof p->x; } int main(){ struct S s; putint(f(&s)); }' '12'
+		tc_check 'unsigned short c[7]; int main(){ int m[3][4]; putint(sizeof(c) / sizeof(c[0])); putint(sizeof(m[1]) + sizeof(m[1][2])); }' '7\n20'
+		tc_check 'struct T { int v; char w[3]; }; struct S { struct T t[3]; char a[6][64]; }; int main(){ struct S s; putint(sizeof(s.t[1].w) + sizeof(s.a[1])); }' '67'
+		tc_check68 'struct S { char n[8]; }; int main(){ struct S s; struct S *p = &s; putint(sizeof(p->n) * 2); }' '16'
+		# KNOWN_BUGS #4: a "U" suffix and a constant beyond int make the constant
+		# unsigned, so comparison, division and shift follow the unsigned rules of C.
+		tc_check 'int main(){ putint(-1 < 0U); putint(-1 < 1U); putint(-1 < 0xFFFFFFFF); putint(-1 > 0x7FFFFFFF); putint(-1 < 5); }' '0\n0\n0\n0\n1'
+		tc_check 'int main(){ int m = -8; putint((m / 2U) > 1000U); putint(m / 2); }' '1\n-4'
+		tc_check68 'int main(){ int m = -1; putint(m < 0U); putint(m < 0); }' '0\n1'
+		# Review of PR #1 (Codex): 0U is still a null pointer constant; a static pointer
+		# keeps the expression path; sizeof of a one-row 2D field; the array-size
+		# evaluator follows the unsigned rules and does not evaluate unselected operands.
+		tc_check 'int main(){ int *p = 0U; int x = -1; putint(p == 0U); putint(x < 0U); }' '1\n0'
+		tc_check 'int main(){ static char *p = "abc" + 1; static const char m[] = "xyz"; putint(p[0]); putint(m[2]); }' '98\n122'
+		tc_check 'struct S { char a[1][64]; char c[4][1]; }; int main(){ struct S s; putint(sizeof(s.a[0])); putint(sizeof(s.c[0])); putint(sizeof(s.c)); }' '64\n1\n4'
+		tc_check 'int a[(-1 < 0U) ? 1 : 2]; int b[1 ? 4 : 1 / 0]; int c[0 && 1 / 0 ? 1 : 5]; int d[(sizeof(int) > -1) ? 1 : 9]; int main(){ putint(sizeof(a) / 4); putint(sizeof(b) / 4); putint(sizeof(c) / 4); putint(sizeof(d) / 4); }' '2\n4\n5\n9'
+		# extern with const/volatile failed silently; const on an extern variable
+		# protects it like a defined const global
+		tc_check 'const int k = 5; extern const int k2; volatile int v; extern volatile int v2; extern const char *msg(void); int main(){ putint(k); }' '5'
+		if build/qcc_p 'extern const int x; void f(void){ x = 1; } int main(){ return 0; }' 2>&1 | grep -q 'cannot assign to const'; then :
+		else echo "FAIL  qcc: assignment to an extern const variable not reported"; tcfail=1; fail=1; fi
 		[ $tcfail -eq 0 ] && echo "ok    qcc: $tccount programs incl. pointers, for/do-while/break/continue, structs (mixed field types, anonymous in typedef, array fields incl. direct p.field[i] indexing, pointer fields incl. direct indexing THROUGH them, arrays of structs incl. arr[i].field and ptr[i].field, global struct variables/arrays/pointers)/typedef/enum, sizeof/++/--/switch/casts/const/static (incl. non-constant runtime initializer)/pointee constness/void/void*/multi-dimensional arrays (up to TC_MAXDIMS)/extern/string literals (incl. array initializers and direct indexing) -> qccvm correct"
 	else
 		echo "FAIL  qcc: build/qcc/qcc_p.c does not compile"; fail=1
@@ -2219,6 +2290,19 @@ if command -v python3 >/dev/null 2>&1; then
 		echo "ok    qcc multi-file M1: function call + global variable across the file boundary correct"
 	else
 		echo "FAIL  qcc multi-file M1: function call/global across the file boundary wrong"; fail=1
+	fi
+	# extern ARRAY (2026-12-01, kernel request Q4): "extern int tab[];" and
+	# "extern int tab[3];" index the array of the other file (address, not a loaded
+	# pointer); sizeof on the open form is reported, its length is unknown here.
+	build/qcc_p 'int tab[3] = {4, 5, 6}; int sum(void); int main(){ putint(sum()); }' > build/qcc_mf_a.ir
+	build/qcc_p 'extern int tab[]; int sum(void){ int i; int s = 0; for (i = 0; i < 3; i++) s += tab[i]; return s * 10 + tab[1]; }' > build/qcc_mf_b.ir
+	build/qcc_p 'extern int tab[3]; int sum(void){ return tab[2]; }' > build/qcc_mf_c.ir
+	if [ "$(python3 tools/qcc_merge.py build/qcc_mf_a.ir build/qcc_mf_b.ir 2>/dev/null | python3 tools/qccvm.py 2>/dev/null)" = "155" ] &&
+	   [ "$(python3 tools/qcc_merge.py build/qcc_mf_a.ir build/qcc_mf_c.ir 2>/dev/null | python3 tools/qccvm.py 2>/dev/null)" = "6" ] &&
+	   build/qcc_p 'extern int tab[]; int f(void){ return sizeof(tab); }' 2>&1 | grep -q 'sizeof of an array of unknown size'; then
+		echo "ok    qcc multi-file: extern array with open and fixed length"
+	else
+		echo "FAIL  qcc multi-file: extern array wrong"; fail=1
 	fi
 	build/qcc_p 'int secret(int x); int main(){ putint(secret(1)); }' > build/qcc_mf_c.ir
 	build/qcc_p 'static int secret(int x){ return x*2; }' > build/qcc_mf_d.ir

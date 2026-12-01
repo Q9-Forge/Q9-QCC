@@ -2,7 +2,7 @@
 
 *English version: [KNOWN_BUGS.md](KNOWN_BUGS.md)*
 
-Stand: 2026-11-30. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
+Stand: 2026-12-01. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
 heißt: `qcir` endet mit `FAIL` oder liefert ein falsches Ergebnis ohne Meldung; diese Fälle
 sind am dringendsten.
 
@@ -11,10 +11,14 @@ sind am dringendsten.
 | 1 | Komma-Operator als Anweisung | `i = 1, j = 2;` | `FAIL` | **still** |
 | 2 | Funktionszeiger als globale Variable | `int (*gfp)(int);` auf Dateiebene | `FAIL` | **still** |
 | 3 | Funktionszeiger als Struct-Feld | `struct S { int (*fp)(int); };` | `FAIL` | **still** |
-| 4 | Ganzzahl-Suffix `U` in Vergleichen | `-1 < 0U` | 1 statt 0 | **still, falsches Ergebnis** |
-| 5 | Initialisiererliste an lokalem `static`-Array | `static int a[3] = {1,2,3};` in einer Funktion | `FAIL` | **still**, behoben durch die anstehende qcir-Erweiterung |
 | 6 | `static struct` als lokale Variable | `static struct S s;` in einer Funktion | Meldung „static struct locals not yet supported“ | gemeldet |
 | 7 | `++`/`--` auf ein Element über einen Zeiger | `p[1]++` mit `int *p` | Meldung | gemeldet |
+| 8 | Gleichnamige `static`-Locals in zwei Funktionen | `int f(void){ static int c; return c; } int g(void){ static int c; return c; }` | Meldung „duplicate global 'c'“ | gemeldet |
+| 9 | typedef auf eine erst später definierte Struktur | `typedef struct V V; struct V { int a; };` | Meldung „unknown struct or union 'V'“ | gemeldet |
+| 10 | Member-Zugriff auf einen geklammerten Cast | `((struct S *) p)->a` | `FAIL` | **still** |
+| 11 | `sizeof` mit nicht konstantem Index | `sizeof(p[i++])` | Meldung „unknown function 'sizeof'“ | gemeldet |
+| 12 | Statische lokale Variable, deren Initialisierer mit einer Konstanten beginnt | `static int x = 5 + 3;` in einer Funktion | `FAIL` (die Zahl allein passt auf die Konstanten-Alternative, die nicht zurücksetzt) | **still** |
+| 13 | Aufzählung ohne Namen | `enum { E = 3 };` | `FAIL` | **still** |
 
 ## Hinweise
 
@@ -33,12 +37,22 @@ richtig bleiben müssen.
 Umweg für globale Variablen und Struct-Felder: ein typedef,
 `typedef int (*FP)(int); FP gfp;`.
 
-**4 Ganzzahl-Suffixe.** `U`, `L`, `UL` und `LU` werden als Teil der Zahl gelesen, der Wert
-behält aber den Typ `int`; die unsigned-Umwandlungsregeln von C greifen nicht.
+**8 Gleichnamige `static`-Locals.** Ein lokales `static` wird als globale Variable unter
+seinem eigenen Namen angelegt; ein zweites gleichnamiges in einer anderen Funktion ist
+deshalb ein Duplikat. Umweg: verschiedene Namen.
 
-**5 Lokale `static`-Arrays.** Ohne Initialisierer gehen sie. Die qcir-Erweiterung
-(`++`/`--` im `for`-Init, `* const`, Initialisiererliste an lokalem `static`) ist geprüft
-und wartet auf Freigabe.
+**10 Member-Zugriff auf einen Cast.** `((T *) p)->a` endet still mit `FAIL`. Umweg: eine
+Zeigervariable, `T *q = (T *) p; q->a`.
+
+## Behoben
+
+- **4 Ganzzahl-Suffix `U`** (2026-12-01): `tc_number` las das Suffix hinter statt in der
+  Zahl. Konstanten mit `U` und Konstanten jenseits von `int` (`0x80000000`) sind jetzt
+  `unsigned int`; `-1 < 0U` ergibt 0. Geprüft mit `qccvm.py` und dem 68k-Simulator
+  (`runtests.sh`); der Lauf auf dem Zielsystem steht noch aus. `0U` ist keine
+  Nullzeiger-Konstante mehr, `p == 0U` wird gemeldet.
+- **5 Initialisiererliste an lokalem `static`-Array** (2026-11-30), seit 2026-12-01 auch eine
+  Zeichenkette (`static const char m[] = "abc";`).
 
 ## Regel
 
