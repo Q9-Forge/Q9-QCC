@@ -5935,11 +5935,27 @@ void tc_varinit(const char* start, const char* end) {
 void tc_number(const char* start, const char* end) {
 	char base = 'i';
 	const char* p = end;
-	while (p > start && (*p == 'u' || *p == 'U' || *p == 'l' || *p == 'L')) p--;
-	if (p < end && (*p == 'u' || *p == 'U')) base = 'u';
+	/* UNSIGNED CONSTANTS (2026-12-01, KNOWN_BUGS #4). The suffix loop read *p
+	   with p == end, i.e. the character BEHIND the number, so the "U" was
+	   never seen and "-1 < 0U" compared signed (1 instead of 0). Now p[-1].
+	   As in C89 a constant without "U" whose value does not fit into int
+	   (0x80000000, 4294967295) is unsigned as well; tcNum narrows such a value
+	   to a negative 32-bit number. A zero with "U" is an unsigned int and no
+	   longer the null pointer constant 'z': "p == 0U" is reported instead of
+	   "x < 0U" being compared signed. */
+	int hasU = 0;
+	while (p > start && (p[-1] == 'u' || p[-1] == 'U' || p[-1] == 'l' || p[-1] == 'L')) {
+		if (p[-1] == 'u' || p[-1] == 'U') hasU = 1;
+		p--;
+	}
 	if (end - start == 4 && start[0] == 't') { printf("PUSH 1\n"); tcTypePush4('b', 0, 0, 0); }
 	else if (end - start == 5 && start[0] == 'f') { printf("PUSH 0\n"); tcTypePush4('b', 0, 0, 0); }
-	else { long value = tcNum(start, end); printf("PUSH %ld\n", value); tcTypePush4(value == 0 ? 'z' : base, 0, 0, 0); }
+	else {
+		long value = tcNum(start, end);
+		if (hasU || value < 0) base = 'u';
+		printf("PUSH %ld\n", value);
+		tcTypePush4(value == 0 && !hasU ? 'z' : base, 0, 0, 0);
+	}
 }
 
 /* Decode the escapes of a string literal (start points to the opening,

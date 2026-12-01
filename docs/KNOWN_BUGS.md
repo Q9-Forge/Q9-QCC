@@ -2,7 +2,7 @@
 
 *German version: [KNOWN_BUGS_de.md](KNOWN_BUGS_de.md)*
 
-Status: 2026-11-30. Each entry was checked with `qcir` and `tools/qccvm.py`. A **silent**
+Status: 2026-12-01. Each entry was checked with `qcir` and `tools/qccvm.py`. A **silent**
 failure means that `qcir` ends with `FAIL` or produces a wrong result without a message;
 these are the most urgent.
 
@@ -11,10 +11,12 @@ these are the most urgent.
 | 1 | Comma operator as a statement | `i = 1, j = 2;` | `FAIL` | **silent** |
 | 2 | Function pointer as global variable | `int (*gfp)(int);` at file scope | `FAIL` | **silent** |
 | 3 | Function pointer as structure field | `struct S { int (*fp)(int); };` | `FAIL` | **silent** |
-| 4 | Integer suffix `U` in comparisons | `-1 < 0U` | 1 instead of 0 | **silent, wrong result** |
-| 5 | Initializer list on a static local array | `static int a[3] = {1,2,3};` in a function | `FAIL` | **silent**, fixed by the pending qcir extension |
 | 6 | `static struct` as local variable | `static struct S s;` in a function | message "static struct locals not yet supported" | reported |
 | 7 | `++`/`--` on an element through a pointer | `p[1]++` with `int *p` | message | reported |
+| 8 | Static locals of the same name in two functions | `int f(void){ static int c; return c; } int g(void){ static int c; return c; }` | message "duplicate global 'c'" | reported |
+| 9 | typedef of a struct defined later | `typedef struct V V; struct V { int a; };` | message "unknown struct or union 'V'" | reported |
+| 10 | Member access on a parenthesized cast | `((struct S *) p)->a` | `FAIL` | **silent** |
+| 11 | `sizeof` with a non-constant index | `sizeof(p[i++])` | message "unknown function 'sizeof'" | reported |
 
 ## Notes
 
@@ -31,12 +33,22 @@ the change was withdrawn. `runtests.sh` keeps the cases that must stay correct.
 **2, 3 Function pointers.** Local variables and parameters work (`int (*fp)(int);`).
 Workaround for globals and structure fields: a typedef, `typedef int (*FP)(int); FP gfp;`.
 
-**4 Integer suffixes.** `U`, `L`, `UL` and `LU` are read as part of the number, but the
-value keeps the type `int`; the unsigned conversion rules of C are not applied.
+**8 Static locals of the same name.** A static local becomes a global variable under its
+own name, so a second one of the same name in another function is a duplicate.
+Workaround: different names.
 
-**5 Static local arrays.** Static local arrays without initializer work. The qcir
-extension (`for` init with `++`/`--`, `* const`, initializer list on a static local) is
-checked and waiting for release.
+**10 Member access on a cast.** `((T *) p)->a` ends silently with `FAIL`. Workaround: a
+pointer variable, `T *q = (T *) p; q->a`.
+
+## Fixed
+
+- **4 Integer suffix `U`** (2026-12-01): `tc_number` read the suffix behind the number
+  instead of in it. Constants with `U` and constants beyond `int` (`0x80000000`) are now
+  `unsigned int`; `-1 < 0U` gives 0. Checked with `qccvm.py` and the 68k simulator
+  (`runtests.sh`); the run on the target system is still open. `0U` is no longer a null
+  pointer constant, `p == 0U` is reported.
+- **5 Initializer list on a static local array** (2026-11-30), since 2026-12-01 also a
+  string (`static const char m[] = "abc";`).
 
 ## Rule
 

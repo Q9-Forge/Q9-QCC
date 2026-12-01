@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.30
+# Version:     0.40
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -20,6 +20,7 @@
 # 26-11-29| 0.30| Header layout as in all files; comments and messages in English; English | cla
 #         |     | work-file section names; checks with the external vendor assembler and   |
 #         |     | linker removed                                                           |
+# 26-12-01| 0.40| Kernel constructs (Q1-Q7), unsigned constants, extern arrays             | ada
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -2248,6 +2249,11 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'unsigned short c[7]; int main(){ int m[3][4]; putint(sizeof(c) / sizeof(c[0])); putint(sizeof(m[1]) + sizeof(m[1][2])); }' '7\n20'
 		tc_check 'struct T { int v; char w[3]; }; struct S { struct T t[3]; char a[6][64]; }; int main(){ struct S s; putint(sizeof(s.t[1].w) + sizeof(s.a[1])); }' '67'
 		tc_check68 'struct S { char n[8]; }; int main(){ struct S s; struct S *p = &s; putint(sizeof(p->n) * 2); }' '16'
+		# KNOWN_BUGS #4: a "U" suffix and a constant beyond int make the constant
+		# unsigned, so comparison, division and shift follow the unsigned rules of C.
+		tc_check 'int main(){ putint(-1 < 0U); putint(-1 < 1U); putint(-1 < 0xFFFFFFFF); putint(-1 > 0x7FFFFFFF); putint(-1 < 5); }' '0\n0\n0\n0\n1'
+		tc_check 'int main(){ int m = -8; putint((m / 2U) > 1000U); putint(m / 2); }' '1\n-4'
+		tc_check68 'int main(){ int m = -1; putint(m < 0U); putint(m < 0); }' '0\n1'
 		# extern with const/volatile failed silently; const on an extern variable
 		# protects it like a defined const global
 		tc_check 'const int k = 5; extern const int k2; volatile int v; extern volatile int v2; extern const char *msg(void); int main(){ putint(k); }' '5'

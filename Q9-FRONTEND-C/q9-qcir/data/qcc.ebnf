@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.40
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,9 @@
  * 26-07-24| 0.10| Initial version of the C subset grammar                                  | afoe
  * 26-11-29| 0.20| File header added, all comments in English                               | cla
  * 26-11-30| 0.30| ++/-- in the for init, "* const" declarators, static local array lists  | cla
+ * 26-12-01| 0.40| Kernel constructs: constant expressions in array sizes, array typedefs,  | ada
+ *         |     | extern arrays and qualifiers, casts vs. "(x) * y", sizeof of members,    |
+ *         |     | string initializers on static locals                                     |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
