@@ -30,13 +30,9 @@ das ein fertiges Image enthalten wird.
 - x86, ARM64 und RISC-V sind noch unfertig und nicht lauffähig.
 - Die Historie beginnt neu; das bisherige Repository wurde archiviert.
 
-Der gemeinsame projektübergreifende Kontext und die verbindlichen Namen
-stehen in [Q9-OS-Research/AI_CONTEXT.md](../Q9-OS-Research/from-Q9-Boot/AI_CONTEXT.md).
-
 QCC-Toolchain für Q9 (C-Sprachkern, IR, 68000-/ARM64-Backends).
-Extrahiert aus dem ehemaligen `ebnf`-Repo (2026-07-31, volle Historie
-erhalten), das jetzt als [Q9-Parsec](https://github.com/Q9-Forge/Q9-Parsec)
-weiterlebt.
+Entstanden am 2026-07-31 aus dem ehemaligen `ebnf`-Repo, das jetzt als
+[Q9-Parsec](https://github.com/Q9-Forge/Q9-Parsec) weiterlebt.
 
 **Aktueller Stand (2026-09-28):** `main` enthält die Arbeit aus
 `QCC-DEFMODUL`. Variadizität und Calling-Conventions werden im numerischen
