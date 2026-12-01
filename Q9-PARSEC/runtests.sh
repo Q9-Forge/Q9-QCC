@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.41
+# Version:     0.42
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -23,6 +23,7 @@
 # 26-12-01| 0.40| Kernel constructs (Q1-Q7), unsigned constants, extern arrays             | ada
 # 26-12-02| 0.41| Review cases: 0U null pointer, static pointer init, one-row 2D sizeof,   | cla
 #         |     | unsigned and lazy array-size evaluation                                  |
+# 26-12-02| 0.42| Struct pointer arithmetic scaled by the struct size                      | cla
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -2256,6 +2257,10 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'int main(){ putint(-1 < 0U); putint(-1 < 1U); putint(-1 < 0xFFFFFFFF); putint(-1 > 0x7FFFFFFF); putint(-1 < 5); }' '0\n0\n0\n0\n1'
 		tc_check 'int main(){ int m = -8; putint((m / 2U) > 1000U); putint(m / 2); }' '1\n-4'
 		tc_check68 'int main(){ int m = -1; putint(m < 0U); putint(m < 0); }' '0\n1'
+		# Pointer arithmetic on struct pointers is scaled by the struct size (it moved by 4
+		# bytes only): p + i, i + p, p - i, p - q, and the run-loop form v->code + v->st[k].
+		tc_check 'typedef struct { int op; char *s; int x; } I; I g[6]; int main(){ I *c = g; I *p; g[3].op = 7; g[4].op = 5; p = c + 3; putint(p->op); p = 1 + p; putint(p->op); p = p - 2; putint(p == c + 2); putint((int)(c + 5 - p)); return 0; }' '7\n5\n1\n3'
+		tc_check68 'typedef struct { int st[4]; int *x; } V; typedef struct { int op; int a; int b; } I; I g[4]; V v; int main(){ I *p; g[0].op = 5; g[1].op = 8; g[2].op = 63; v.st[1] = 0; while (v.st[1] < 3) { p = g + v.st[1]; putint(p->op); v.st[1]++; } return 0; }' '5\n8\n63'
 		# Review of PR #1 (Codex): 0U is still a null pointer constant; a static pointer
 		# keeps the expression path; sizeof of a one-row 2D field; the array-size
 		# evaluator follows the unsigned rules and does not evaluate unselected operands.

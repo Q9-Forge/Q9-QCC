@@ -10805,17 +10805,23 @@ void tc_term(const char* start, const char* end) {
 		   instead of PADD/IPADD (which know only fixed type tag sizes). IPADDN
 		   expects the pointer ON TOP, PADD on the other hand the COUNTER ON TOP
 		   -- hence the SWAP in the first branch (pointer emitted first, lies
-		   below). Struct element types deliberately excluded (tcElemByteSize
-		   knows no real struct size) -- does not occur for this form. */
+		   below). A pointer to a struct ("p + i" with struct T *p) is scaled by
+		   the struct size with IPADDN as well (k+nP form, tcEmitStructSize); with
+		   PADD it moved by the 4 bytes of the type tag only. */
 		if (tcIsPointer(left) && tcIsInteger(right) && !leftVoidPtr) {
-			if (leftRowLen > 1 && tcPointee(left).base != 's') {
+			if (tcPointee(left).base == 's' && !tcIsPointer(tcPointee(left))) {
+				if (tcPendingAdd == '-') printf("NEG\n");
+				printf("SWAP\nIPADDN "); tcEmitStructSize(tcPointee(left).structId - 1); printf("\n");
+			} else if (leftRowLen > 1 && tcPointee(left).base != 's') {
 				printf("SWAP\nIPADDN %d\n", (tcPendingAdd == '+' ? 1 : -1) * leftRowLen * tcElemByteSize(tcPointee(left)));
 			} else {
 				printf("P%s %c\n", tcPendingAdd == '+' ? "ADD" : "SUB", tcTypeTag(tcPointee(left)));
 			}
 			tcTypePush(left);
 		} else if (tcPendingAdd == '+' && tcIsInteger(left) && tcIsPointer(right) && !rightVoidPtr) {
-			if (rightRowLen > 1 && tcPointee(right).base != 's') {
+			if (tcPointee(right).base == 's' && !tcIsPointer(tcPointee(right))) {
+				printf("IPADDN "); tcEmitStructSize(tcPointee(right).structId - 1); printf("\n");
+			} else if (rightRowLen > 1 && tcPointee(right).base != 's') {
 				printf("IPADDN %d\n", rightRowLen * tcElemByteSize(tcPointee(right)));
 			} else {
 				printf("IPADD %c\n", tcTypeTag(tcPointee(right)));
@@ -10825,7 +10831,11 @@ void tc_term(const char* start, const char* end) {
 			/* Pointer difference for row-to-array deliberately stays UNSCALED --
 			   a pre-existing, independent gap (like IPADD, PDIFF knows only fixed
 			   type tag sizes, no runtime byte equivalent so far). */
-			printf("PDIFF %c\n", tcTypeTag(tcPointee(left))); tcTypePush(tcMakeType('i', 0));
+			if (tcPointee(left).base == 's' && !tcIsPointer(tcPointee(left))) {
+				/* struct pointers: byte difference divided by the struct size */
+				printf("PDIFF c\nPUSH "); tcEmitStructSize(tcPointee(left).structId - 1); printf("\nDIV\n");
+			} else printf("PDIFF %c\n", tcTypeTag(tcPointee(left)));
+			tcTypePush(tcMakeType('i', 0));
 		} else if (tcIsInteger(left) && tcIsInteger(right)) {
 			tcTypePush(tcPromoteInteger(left, right)); printf("%s", tcPendingAdd == '+' ? "ADD\n" : "SUB\n");
 		} else if (tcIsDouble(left) && tcIsDouble(right)) {
