@@ -1777,7 +1777,7 @@ static void tcDerefIncDec(const char* start, const char* end, int isDec, int isP
 	const char* p = start;
 	const char* ns; const char* ne;
 	int slot, global = -1; TCType pt, vt; char tag; const char* ld;
-	while (p < end && (*p == '(' || *p == '*' || *p == ' ' || *p == '\t')) p++;
+	while (p < end && (*p == '(' || *p == '*' || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	ns = p; ne = tcWordEnd(ns, end);
 	slot = tcLookupLocal(ns, ne);
 	if (slot < 0) global = tcLookupGlobal(ns, ne);
@@ -2526,16 +2526,16 @@ static void tcCompoundAssign(void) {
 static int tcConstArrayLen(const char** pp, const char* end) {
 	const char* p = *pp;
 	int v = 0, digits = 0;
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	while (p < end && *p >= '0' && *p <= '9') { v = v * 10 + (*p++ - '0'); digits = 1; }
 	if (!digits) { *pp = p; return 0; }
 	for (;;) {
 		const char* q = p;
 		int rhs = 0, rdig = 0; char op;
-		while (q < end && (*q == ' ' || *q == '\t')) q++;
+		while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 		if (q >= end || (*q != '+' && *q != '-' && *q != '*')) break;
 		op = *q++;
-		while (q < end && (*q == ' ' || *q == '\t')) q++;
+		while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 		while (q < end && *q >= '0' && *q <= '9') { rhs = rhs * 10 + (*q++ - '0'); rdig = 1; }
 		if (!rdig) break;
 		if (op == '+') v += rhs; else if (op == '-') v -= rhs; else v *= rhs;
@@ -3050,13 +3050,13 @@ static int tcInitList(const char* start, const char* end, long* values, int* sym
 	int count = 0;
 	int depth = 0;
 	int rowStart = 0;
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	if (p == end || *p != '{') return -1;
 	p++;
 	depth = 1;
 	for (;;) {
 		int neg = 0; long value = 0; int digits = 0; int hd = 0;
-		while (p < end && (*p == ' ' || *p == '\t')) p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		if (p >= end) return -2;
 		if (*p == ',') { p++; continue; }
 		/* NESTED ROW (2026-09-15): "{{1,2},{3,4}}". Internally the array is
@@ -3635,7 +3635,7 @@ void tc_type(const char* start, const char* end) {
 		   see below); "unsigned int"/"unsigned long" -> 'u'. For this the
 		   SECOND word must be checked; tcWordEnd only returns the first. */
 		const char* q = we; const char* qe;
-		while (q < end && (*q == ' ' || *q == '\t')) q++;
+		while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 		qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) TC_SET_CURRENT('c', 0);
 		else if (tcEqSpan(q, qe, "short")) TC_SET_CURRENT('h', 0);
@@ -3646,7 +3646,7 @@ void tc_type(const char* start, const char* end) {
 		   "unsigned", only the type stays signed. "signed" alone is an int
 		   in C. */
 		const char* q = we; const char* qe;
-		while (q < end && (*q == ' ' || *q == '\t')) q++;
+		while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 		qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) TC_SET_CURRENT('c', 0);
 		else if (tcEqSpan(q, qe, "short")) TC_SET_CURRENT('h', 0);
@@ -3659,7 +3659,7 @@ void tc_type(const char* start, const char* end) {
 	   checked BEFORE "long" alone takes effect. */
 	else if (tcEqSpan(start, we, "long")) {
 		const char* q2 = we; const char* qe2;
-		while (q2 < end && (*q2 == ' ' || *q2 == '\t')) q2++;
+		while (q2 < end && (*q2 == ' ' || *q2 == '\t' || *q2 == '\n' || *q2 == '\r')) q2++;
 		qe2 = tcWordEnd(q2, end);
 		if (tcEqSpan(q2, qe2, "double")) TC_SET_CURRENT('d', 0);
 		/* "long long" (2026-09-23): A TRAP FOUND, the same class as documented
@@ -3722,14 +3722,14 @@ void tc_type(const char* start, const char* end) {
 		/* union is kept as a struct (see tc_unionbegin) -- the same lookup,
 		   the same type, only a different layout. */
 		const char* p = we; const char* ne; int sid;
-		while (p < end && (*p == ' ' || *p == '\t')) p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		ne = tcWordEnd(p, end);
 		sid = tcLookupStruct(p, ne);
 		if (sid < 0) { tcErrAt(start); fprintf(stderr, "unknown struct or union '%.*s'\n", (int)(ne - p), p); actionErrors++; TC_SET_CURRENT('?', 0); return; }
 		TC_SET_CURRENT('s', 0); tcCurrentType.structId = (unsigned char)(sid + 1);
 	} else if (tcEqSpan(start, we, "enum")) {
 		const char* p = we; const char* ne;
-		while (p < end && (*p == ' ' || *p == '\t')) p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		ne = tcWordEnd(p, end);
 		if (tcLookupEnumType(p, ne) < 0) { tcErrAt(start); fprintf(stderr, "unknown enum '%.*s'\n", (int)(ne - p), p); actionErrors++; TC_SET_CURRENT('?', 0); return; }
 		TC_SET_CURRENT('i', 0);
@@ -4677,7 +4677,7 @@ void tc_staticlocal(const char* start, const char* end) {
 	while (q < end && *q != '[' && *q != '=') q++;
 	if (q < end && *q == '[') {
 		q++;
-		while (q < end && (*q == ' ' || *q == '\t')) q++;
+		while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 		if (q < end && *q == ']') emptyDim = 1;
 		if (q + 1 < end && *q == '0' && (q[1] == 'x' || q[1] == 'X')) {
 			q += 2;
@@ -4743,7 +4743,7 @@ void tc_staticlocal(const char* start, const char* end) {
 		while (p < end && *p != '=') p++;
 		if (p < end) {
 			p++;
-			while (p < end && (*p == ' ' || *p == '\t')) p++;
+			while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 			if (!tcCurrentType.pointers && tcCurrentType.base == 'b' && p + 4 <= end && p[0] == 't') value = 1;
 			else {
 				if (p < end && *p == '-') { neg = 1; p++; }
@@ -4822,7 +4822,7 @@ static const char* tcSkipPtrQual(const char* p, const char* e) {
 		const char* we = tcWordEnd(p, e);
 		if (!tcEqSpan(p, we, "const") && !tcEqSpan(p, we, "volatile")) return p;
 		p = we;
-		while (p < e && (*p == ' ' || *p == '\t')) p++;
+		while (p < e && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
 }
 /*-------------------------------------------------------------------------------------------------
@@ -4840,14 +4840,14 @@ void tc_globalend(const char* start, const char* end) {
 	int depth = 0, n, i;
 	/* Find the end of the type prefix: the first identifier followed by "[",
 	   "=", "," or ";" -- i.e. the first declarator name. */
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	declStart = p;
 	{
 		const char* q = p; const char* lastWord = p;
 		while (q < end && *q != '[' && *q != '=' && *q != ',' && *q != ';') {
-			if (*q == ' ' || *q == '\t') {
+			if (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') {
 				const char* next = q;
-				while (next < end && (*next == ' ' || *next == '\t')) next++;
+				while (next < end && (*next == ' ' || *next == '\t' || *next == '\n' || *next == '\r')) next++;
 				/* White space AFTER the first declarator no longer belongs to the
 				   type prefix. Previously "char a = 0, b = 0" silently turned the
 				   second segment into "char a b = 0". */
@@ -4909,7 +4909,7 @@ void tc_globalend(const char* start, const char* end) {
 		   safe -- tcGlobalOne skips white space at every token boundary
 		   anyway; a double one does no harm. */
 		buf[n++] = ' ';
-		while (p < stop && (*p == ' ' || *p == '\t')) p++;
+		while (p < stop && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		while (p < stop) buf[n++] = *p++;
 		buf[n++] = ';'; buf[n] = 0;
 		tcGlobalOne(buf, buf + n);
@@ -4945,7 +4945,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   -- clang accepts it without complaint, which is why only the bootstrap
 	   build reported it. */
 	for (i = 0; i < 256; i++) initSyms[i] = -1;
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	/* "static" on a global variable: a real meaning since multi-file
 	   translation (visibility control for the linker in the backends) --
 	   that is why it is recognized here by a raw text scan AND remembered
@@ -4953,11 +4953,11 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	if (end - p >= 6 && p[0] == 's' && p[1] == 't' && p[2] == 'a' && p[3] == 't' && p[4] == 'i' && p[5] == 'c') {
 		isStatic = 1;
 		p += 6;
-		while (p < end && (*p == ' ' || *p == '\t')) p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
 	if (end - p >= 5 && p[0] == 'c' && p[1] == 'o' && p[2] == 'n' && p[3] == 's' && p[4] == 't') {
 		p += 5;
-		while (p < end && (*p == ' ' || *p == '\t')) p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
 	/* "volatile" is only SKIPPED here -- it has no effect of its own in QCC,
 	   because the code generator routes every access through memory anyway;
@@ -4965,7 +4965,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   by the suite on the assembler output. */
 	if (end - p >= 8 && p[0] == 'v' && p[1] == 'o' && p[2] == 'l' && p[3] == 'a' && p[4] == 't' && p[5] == 'i' && p[6] == 'l' && p[7] == 'e') {
 		p += 8;
-		while (p < end && (*p == ' ' || *p == '\t')) p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
 	/* struct base type (2026-07-25, global struct support): mirrors the
 	   struct detection in tc_type. Must come BEFORE the scalar base type
@@ -4977,7 +4977,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	    (end - p >= 5 && p[0] == 'u' && p[1] == 'n' && p[2] == 'i' && p[3] == 'o' && p[4] == 'n')) {
 		const char* ne; int sid;
 		p += (p[0] == 'u') ? 5 : 6;
-		while (p < end && (*p == ' ' || *p == '\t')) p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		ne = tcWordEnd(p, end);
 		sid = tcLookupStruct(p, ne);
 		if (sid < 0) { tcErrAt(start); fprintf(stderr, "unknown struct or union '%.*s'\n", (int)(ne - p), p); actionErrors++; return; }
@@ -4991,7 +4991,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	         && p[4] == 'g' && p[5] == 'n' && p[6] == 'e' && p[7] == 'd') {
 		const char* q; const char* qe;
 		p += 8;
-		while (p < end && (*p == ' ' || *p == '\t')) p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		q = p; qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) { type.base = 'c'; p = qe; }
 		else if (tcEqSpan(q, qe, "short")) { type.base = 'h'; p = qe; }
@@ -5017,7 +5017,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   text. C89 allows long double to have the same precision as double --
 	   exactly how it is treated here. */
 	else if (end - p >= 11 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g' &&
-	         (p[4] == ' ' || p[4] == '\t') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "double")) {
+	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "double")) {
 		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'd';
 	}
 	/* "long long" (2026-09-23): A TRAP FOUND, the THIRD copy of the same type
@@ -5027,7 +5027,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   the supposed declarator name in the raw text ("GLOBAL long 0 i 0"
 	   instead of a real long long variable). */
 	else if (end - p >= 9 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g' &&
-	         (p[4] == ' ' || p[4] == '\t') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
+	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
 		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'q';
 	}
 	else if (end - p >= 4 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g') p += 4;
@@ -5058,14 +5058,14 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		type = tcTypedefTypes[td];
 		p = ne;
 	}
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
-	while (p < end && *p == '*') { type = tcPointerTo(type); p++; while (p < end && (*p == ' ' || *p == '\t')) p++; p = tcSkipPtrQual(p, end); }
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+	while (p < end && *p == '*') { type = tcPointerTo(type); p++; while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++; p = tcSkipPtrQual(p, end); }
 	if (!tcIsPointer(type) && type.base == 'v') {
 		tcErrAt(start); fprintf(stderr, "void is not a valid variable type\n"); actionErrors++; return;
 	}
 	while (p < end && *p != ' ' && *p != '\t' && *p != '=' && *p != ';' && *p != '[' && n < 31) name[n++] = *p++;
 	name[n] = 0;
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	if (p < end && *p == '[') {
 		int dims[TC_MAXDIMS]; int ndims = 0; int k;
 		while (p < end && *p == '[') {
@@ -5084,7 +5084,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		arrayLen = dims[0];
 		for (k = 1; k < ndims; k++) { arrayLen *= dims[k]; arrayDims[k - 1] = dims[k]; }
 		arrayNDims = ndims;
-		while (p < end && (*p == ' ' || *p == '\t')) p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
 	if (p < end && *p == '=') {
 		p++;
@@ -5099,7 +5099,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 			   (escape-aware), decodes via tcDecodeStringLit (the same function as
 			   tc_string/tc_arrayinitstring) and feeds the bytes into the same
 			   initValues/initCount path as a numeric initList. */
-			const char* q = p; while (q < end && (*q == ' ' || *q == '\t')) q++;
+			const char* q = p; while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 			if (q < end && *q == '"') {
 				const char* strEnd = q + 1; unsigned char strBytes[256]; int strLen;
 				while (strEnd < end && *strEnd != '"') { if (*strEnd == '\\' && strEnd + 1 < end) strEnd++; strEnd++; }
@@ -5136,7 +5136,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 				if (!type.pointers && type.base == 'd') {
 					const char* q = p;
 					tcDblInitCount = 0;
-					while (q < end && (*q == ' ' || *q == '\t')) q++;
+					while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 					if (q >= end || *q != '{') {
 						actionErrors++; tcErrAt(start);
 						fprintf(stderr, "bad or oversized array initializer\n");
@@ -5196,7 +5196,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 				if (initCount > arrayLen) { actionErrors++; tcErrAt(start); fprintf(stderr, "bad or oversized array initializer\n"); return; }
 			}
 		} else {
-			while (p < end && (*p == ' ' || *p == '\t')) p++;
+			while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 			/* STRUCT WITH INITIALIZER LIST, GLOBAL (2026-09-16):
 			   "struct S g = {1,2};". A struct is neither a scalar nor an array,
 			   which is why it ended up here and got "scalar cannot use array
@@ -5430,14 +5430,14 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
  *-------------------------------------------------------------------------------------------------*/
 void tc_externglobaldecl(const char* start, const char* end) {
 	const char* p = start; const char* ne; char name[32]; TCType type = tcMakeType('i', 0); int n = 0, td;
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	if (end - p >= 6 && p[0] == 'e' && p[1] == 'x' && p[2] == 't' && p[3] == 'e' && p[4] == 'r' && p[5] == 'n') {
 		p += 6;
-		while (p < end && (*p == ' ' || *p == '\t')) p++;
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
 	if (end - p >= 8 && strncmp(p, "unsigned", 8) == 0) {
 		const char* q; const char* qe;
-		p += 8; while (p < end && (*p == ' ' || *p == '\t')) p++;
+		p += 8; while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		q = p; qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) { type.base = 'c'; p = qe; }
 		else if (tcEqSpan(q, qe, "short")) { type.base = 'h'; p = qe; }
@@ -5462,7 +5462,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	   text. C89 allows long double to have the same precision as double --
 	   exactly how it is treated here. */
 	else if (end - p >= 11 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g' &&
-	         (p[4] == ' ' || p[4] == '\t') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "double")) {
+	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "double")) {
 		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'd';
 	}
 	/* "long long" (2026-09-23): A TRAP FOUND, the THIRD copy of the same type
@@ -5472,7 +5472,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	   the supposed declarator name in the raw text ("GLOBAL long 0 i 0"
 	   instead of a real long long variable). */
 	else if (end - p >= 9 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g' &&
-	         (p[4] == ' ' || p[4] == '\t') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
+	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
 		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'q';
 	}
 	else if (end - p >= 4 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g') p += 4;
@@ -5495,8 +5495,8 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		if (td < 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "bad extern global declaration\n"); return; }
 		type = tcTypedefTypes[td]; p = ne;
 	}
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
-	while (p < end && *p == '*') { type = tcPointerTo(type); p++; while (p < end && (*p == ' ' || *p == '\t')) p++; p = tcSkipPtrQual(p, end); }
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+	while (p < end && *p == '*') { type = tcPointerTo(type); p++; while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++; p = tcSkipPtrQual(p, end); }
 	if (!tcIsPointer(type) && type.base == 'v') {
 		tcErrAt(start); fprintf(stderr, "void is not a valid variable type\n"); actionErrors++; return;
 	}
@@ -5529,7 +5529,7 @@ void tc_varinit(const char* start, const char* end) {
 		   tried BEFORE expr, see the grammar) -- here it is only recognized and
 		   NOT passed through tcInitList again (which wrongly reported "no
 		   '{'"). */
-		{ const char* q = start; while (q < end && (*q == ' ' || *q == '\t')) q++; if (q < end && *q == '"') return; }
+		{ const char* q = start; while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++; if (q < end && *q == '"') return; }
 		count = tcInitList(start, end, values, 0, 256, 0);
 		/* Tell the return values apart instead of reporting everything as "bad
 		   or oversized": -3 means a string literal in the list, -4 a nesting,
@@ -8674,7 +8674,7 @@ void tc_fnptrparam(const char* start, const char* end) {
 	int depth;
 	depth = 0;
 	while (p < end && *p != '(') p++;
-	while (p < end && (*p == '(' || *p == '*' || *p == ' ' || *p == '\t')) { if (*p == '*') depth++; p++; }
+	while (p < end && (*p == '(' || *p == '*' || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) { if (*p == '*') depth++; p++; }
 	nameStart = p;
 	while (p < end && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
 	                   (*p >= '0' && *p <= '9') || *p == '_')) p++;
@@ -8713,7 +8713,7 @@ void tc_fnptrvar(const char* start, const char* end) {
 	int depth;
 	depth = 0;
 	while (p < end && *p != '(') p++;
-	while (p < end && (*p == '(' || *p == '*' || *p == ' ' || *p == '\t')) { if (*p == '*') depth++; p++; }
+	while (p < end && (*p == '(' || *p == '*' || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) { if (*p == '*') depth++; p++; }
 	nameStart = p;
 	while (p < end && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
 	                   (*p >= '0' && *p <= '9') || *p == '_')) p++;
@@ -8750,7 +8750,7 @@ void tc_fnptrtypedef(const char* start, const char* end) {
 	int depth;
 	depth = 0;
 	while (p < end && *p != '(') p++;          /* "(" of the pointer parenthesis */
-	while (p < end && (*p == '(' || *p == '*' || *p == ' ' || *p == '\t')) { if (*p == '*') depth++; p++; }
+	while (p < end && (*p == '(' || *p == '*' || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) { if (*p == '*') depth++; p++; }
 	nameStart = p;
 	while (p < end && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
 	                   (*p >= '0' && *p <= '9') || *p == '_')) p++;
@@ -9551,7 +9551,7 @@ void tc_structfield(const char* start, const char* end) {
 	const char* p = end - 1; const char* fieldEnd; const char* fieldStart; const char* bracket;
 	int arrayLen = 0; int rowLen = 0;
 	int bitWidth = tcPendingBitWidth; tcPendingBitWidth = 0;
-	while (p > start && (*p == ' ' || *p == '\t' || *p == ';')) p--;
+	while (p > start && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ';')) p--;
 	if (bitWidth > 0) {
 		/* Before the field name there is still ": <width>" -- skip it first,
 		   otherwise the backward search below takes the width number for the
@@ -9559,7 +9559,7 @@ void tc_structfield(const char* start, const char* end) {
 		   "a"). */
 		while (p > start && *p != ':') p--;
 		p--;
-		while (p > start && (*p == ' ' || *p == '\t')) p--;
+		while (p > start && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p--;
 	}
 	fieldEnd = p + 1;
 	/* "*" as a stop character too (2026-07-25, pointer fields): covers both
@@ -9574,7 +9574,7 @@ void tc_structfield(const char* start, const char* end) {
 		/* optional SECOND dimension ("char args[6][64];"): arrayLen becomes the
 		   TOTAL element count (6*64), rowLen remembers the row length (64), so
 		   that "x.field[i]" later jumps by whole ROWS instead of elements. */
-		while (q < fieldEnd && (*q == ']' || *q == ' ' || *q == '\t')) q++;
+		while (q < fieldEnd && (*q == ']' || *q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 		if (q < fieldEnd && *q == '[') {
 			int dim2 = 0;
 			q++;
@@ -10034,7 +10034,7 @@ void tc_enumdecl(const char* start, const char* end) {
 	/* The span covers "enum Name { A, B, C } ;" -- the constants themselves via raw text, like tc_globalend. */
 	const char* p = start; const char* nameStart; const char* nameEnd;
 	while (p < end && *p != ' ' && *p != '\t') p++;
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	nameStart = p; nameEnd = tcWordEnd(p, end);
 	if (nameEnd > nameStart) {
 		if (tcEnumTypeCount < MAX_ENUM_TYPES) tcCopy(tcEnumTypeNames[tcEnumTypeCount++], nameStart, nameEnd);
@@ -10183,7 +10183,7 @@ void tc_preincdec(const char* start, const char* end) {
 	int isDec = (start[0] == '-');
 	const char* p = start + 2; const char* nameStart; const char* nameEnd;
 	int slot, global = -1; TCType t;
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	/* "++(*p)": parenthesized form, see tcDerefIncDec */
 	if (p < end && *p == '(') { tcDerefIncDec(p, end, isDec, 1); return; }
 	if (tcWordEnd(p, end) < end && *tcWordEnd(p, end) == '[') { tcIndexIncDec(p, end, isDec, 1); return; }
@@ -10312,7 +10312,7 @@ void tc_switchcond(const char* start, const char* end) {
 void tc_caselabel(const char* start, const char* end) {
 	int d = tcSwitchDepth - 1; long value; const char* p = start + 4; const char* ne;
 	if (d < 0) { tcErrAt(start); fprintf(stderr, "case outside switch\n"); actionErrors++; return; }
-	while (p < end && (*p == ' ' || *p == '\t')) p++;
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	if (*p == 39) value = tcCharValue(p, end);
 	else if (*p == '-' || (*p >= '0' && *p <= '9')) {
 		int neg = 0;

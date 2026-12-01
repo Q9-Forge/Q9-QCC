@@ -2197,6 +2197,17 @@ if command -v python3 >/dev/null 2>&1; then
 		# a@0 -> index 0, short b@2 -> index 1, int c@4 -> index 1": b and c land on the
 		# same list slot. A real repair would be a byte-exact memory model in qccvm.py --
 		# a separate project. Hence the field order "int BEFORE the shorts" above.
+		# KERNEL CONSTRUCTS (2026-12-01): forms the 68k kernel sources use and qcir
+		# rejected (requests Q1-Q7 from the kernel QCC probe).
+		# Q6: an initializer list over several lines -- the raw-text scanners skipped
+		# only blanks and tabs, so the line break ended the list early.
+		tc_check 'static const unsigned short T[] = {
+2,
+5
+}; int main(){ putint(T[0] + T[1]); }' '7'
+		tc_check 'int g[3] =
+{ 1,
+  2, 3 }; int main(){ putint(g[2]); }' '3'
 		[ $tcfail -eq 0 ] && echo "ok    qcc: $tccount programs incl. pointers, for/do-while/break/continue, structs (mixed field types, anonymous in typedef, array fields incl. direct p.field[i] indexing, pointer fields incl. direct indexing THROUGH them, arrays of structs incl. arr[i].field and ptr[i].field, global struct variables/arrays/pointers)/typedef/enum, sizeof/++/--/switch/casts/const/static (incl. non-constant runtime initializer)/pointee constness/void/void*/multi-dimensional arrays (up to TC_MAXDIMS)/extern/string literals (incl. array initializers and direct indexing) -> qccvm correct"
 	else
 		echo "FAIL  qcc: build/qcc/qcc_p.c does not compile"; fail=1
