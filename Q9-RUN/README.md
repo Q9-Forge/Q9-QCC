@@ -21,5 +21,10 @@ implementation handles unsigned comparisons as signed comparisons. The test
 suite includes a regression check for oversized local arrays.
 
 For the native compiler path, define `QRUN_NATIVE` and compile `src/qrun_all.c`
-as a single translation unit. The frontend can translate this source; target
-assembly, linking, and execution still require separate verification.
+as a single translation unit. `tools/build_native.sh` builds the 68k module
+`qrun` with the Q9-QCC chain only (qcpp, qcir, qir68k, qr68k, ql68k with qclib)
+and checks its module header. Running it on the target still needs to be
+verified.
+
+`qrun_vm_run` keeps the array and pointer opcodes in `qrun_exec_memory`: in one
+function the run loop exceeds the 32 KB branch range of the 68000.

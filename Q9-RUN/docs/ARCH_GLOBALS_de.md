@@ -1,11 +1,14 @@
 # Architektur-Globals in der IR — Vorschlag für `__ptrsize`
 
-**Status: Entwurf, noch NICHT implementiert** — weder im QCC-Frontend, noch in
-`qccvm.py`, noch in Q9-Run. Entstanden aus einer Diskussion zum ungelösten
-`sizeof(Zeiger)`-Problem in QCC.
+Englische Hauptfassung: [ARCH_GLOBALS.md](ARCH_GLOBALS.md)
+
+**Status (2026-12-01):** In Q9-Run umgesetzt: `--arch=DATEI` belegt `__ptrsize` vor dem Start
+(`src/qrun_main.c`, Beispiele in `arch/`). Noch nicht umgesetzt im QCC-Frontend, in `qccvm.py`
+und beim Zusammenführen mehrerer Dateien (`tools/qcc_merge.py`). Entstanden aus einer Diskussion
+zum ungelösten `sizeof(Zeiger)`-Problem in QCC.
 Dieses Dokument beschreibt die geplante Lösung, damit sie beim Erreichen von
 Phase 5 (Pointer & Arrays) hier direkt nachlesbar ist, statt neu erfunden
-werden zu muessen.
+werden zu müssen.
 
 ## Das Problem
 
@@ -41,7 +44,7 @@ Architekturdefinition außerhalb des Programms.
 
 Namen mit führendem doppeltem Unterstrich (`__ptrsize`, später ggf.
 `__intsize`, `__endian`, …) sind **architekturdefiniert**. Wer `GLOBALDECL`
-prüft — heute `Q9-QCC/tools/qcc_merge.py`, in Q9-Run analog jede eigene
+prüft — heute `tools/qcc_merge.py`, in Q9-Run analog jede eigene
 Mehrdatei-/Link-Logik — muss diese Namen **ausnehmen**: sie brauchen KEINE
 passende `GLOBAL`-Definition im Programm, sie kommen von außerhalb. Jeder
 andere `GLOBALDECL`-Name ohne Definition bleibt ein echter Fehler wie bisher.
