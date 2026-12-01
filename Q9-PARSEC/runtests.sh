@@ -2243,6 +2243,11 @@ if command -v python3 >/dev/null 2>&1; then
 		# through qccvm only, as for a global char* with a string)
 		tc_check68 'int f(int i){ static const unsigned char m[] = "abc"; return m[i]; } int main(){ putint(f(2)); }' '99'
 		tc_check 'int f(int i){ static const char *p = "xyz"; return p[i]; } int main(){ putint(f(2)); }' '122'
+		# Q2: sizeof of a member or element, without evaluating the operand
+		tc_check 'struct S { char n[8]; int x; }; int f(struct S *p){ return sizeof(p->n) + sizeof p->x; } int main(){ struct S s; putint(f(&s)); }' '12'
+		tc_check 'unsigned short c[7]; int main(){ int m[3][4]; putint(sizeof(c) / sizeof(c[0])); putint(sizeof(m[1]) + sizeof(m[1][2])); }' '7\n20'
+		tc_check 'struct T { int v; char w[3]; }; struct S { struct T t[3]; char a[6][64]; }; int main(){ struct S s; putint(sizeof(s.t[1].w) + sizeof(s.a[1])); }' '67'
+		tc_check68 'struct S { char n[8]; }; int main(){ struct S s; struct S *p = &s; putint(sizeof(p->n) * 2); }' '16'
 		# extern with const/volatile failed silently; const on an extern variable
 		# protects it like a defined const global
 		tc_check 'const int k = 5; extern const int k2; volatile int v; extern volatile int v2; extern const char *msg(void); int main(){ putint(k); }' '5'

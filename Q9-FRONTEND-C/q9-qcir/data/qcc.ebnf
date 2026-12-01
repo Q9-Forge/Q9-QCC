@@ -994,11 +994,20 @@ negFactor = ( "-" | "!" | "~" ) factor .
 posFactor = "+" factor .
 addressRef = "&" ident [ index ] [ member { member } ] .
 
-sizeofExpr = "sizeof" ( "(" sizeofArg ")" | sizeofVarName ) .
+/* sizeof OF A MEMBER OR ELEMENT (2026-12-01): "sizeof(rb->name)",
+   "sizeof(a[0])", "sizeof p->n". sizeofPostfix needs at least one suffix and
+   therefore comes BEFORE sizeofVarName, which would otherwise take the bare
+   name and leave "->name" behind. It carries the action tc_sizeofpostfix,
+   which derives the type from the raw text; the index is read by the
+   actionless constant-expression rules (ceCond) and never evaluated, so no
+   code is emitted for the operand -- as C requires. */
+sizeofExpr = "sizeof" ( "(" sizeofArg ")" | sizeofPostfix | sizeofVarName ) .
 /* "sizeof x" WITHOUT parentheses (2026-09-16) is valid in C89 and failed
    silently. Only the variable form -- "sizeof int" without parentheses
    does not exist in C; a type name always needs them. */
-sizeofArg  = sizeofType | sizeofVarName | sizeofStringLit .
+sizeofArg  = sizeofType | sizeofPostfix | sizeofVarName | sizeofStringLit .
+sizeofPostfix = { "*" } ident sizeofSuffix { sizeofSuffix } .
+sizeofSuffix  = "->" ident | "." ident | "[" ceCond "]" .
 /* REAL BUG FOUND + FIXED (2026-09-01, measured): sizeofType used to go
    through the full type rule `type`, which ends in `typedefRef = ident`.
    The TYPE BRANCH thus matched EVERY IDENTIFIER and always won the ordered
