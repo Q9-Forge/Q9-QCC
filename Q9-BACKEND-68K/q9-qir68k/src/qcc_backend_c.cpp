@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.50
+ * Version:     0.60
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,7 @@
  * 26-11-25| 0.30| Q9 module dispatch support and strict-build cleanup                      | cla
  * 26-11-29| 0.40| File and function headers, all comments and messages in English          | cla
  * 26-11-30| 0.50| GINITADDR inside a function body (static local pointer array lists)      | cla
+ * 26-12-01| 0.60| Argument text pool in malloc chunks instead of a fixed megabyte          | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -173,10 +174,16 @@ static Instr ir[MAX_IR_LINES];
    162 KB, or about 9 bytes per line. At MAX_IR_LINES=65536 this projects to
    about 0.6 MB; 1 MB leaves more than 60% headroom. Exhaustion is reported
    loudly with fatal(), like the other backend capacity limits, rather than
-   being silently truncated. */
-#define ARG_POOL_BYTES  1048576
-static char argPool[ARG_POOL_BYTES];
-static int  argPoolUsed;
+   being silently truncated.
+   2026-12-01: the projection did not hold. The self-hosted qcir (qcc_p.c,
+   about 150,000 IR lines) needed 1,009,984 of the 1,048,576 bytes, and the
+   next frontend extension exhausted the pool. The pool now consists of
+   chunks of ARG_POOL_CHUNK bytes taken from malloc when needed: no fixed
+   limit, and a small program needs one chunk instead of a static megabyte.
+   A chunk is never freed or moved, so the pointers into it stay valid. */
+#define ARG_POOL_CHUNK  262144
+static char* argPool;          /* current chunk, 0 before the first operand */
+static int  argPoolUsed;       /* bytes used in the current chunk */
 /* Target for unused argument slots; see the Instr comment. */
 static char argEmpty[1];
 
@@ -198,7 +205,7 @@ static void fatal(const char* msg); /* Defined below; forward declaration for re
 /*-------------------------------------------------------------------------------------------------
  * Function:    argIntern
  * Description: Store an IR operand in the argument text pool and return a pointer to the copy;
- *              aborts when the pool is exhausted.
+ *              takes a new chunk from malloc when the current one is full.
  * Parameter:   const char* tok                       operand text
  *              int irLine                            IR line for the error message
  * Return:      char*                                 pooled copy
@@ -211,9 +218,13 @@ static char* argIntern(const char* tok, int irLine)
 
 	len = (int)strlen(tok);
 	if (len > ARG_LEN - 1) len = ARG_LEN - 1;   /* as formerly strncpy(.., ARG_LEN-1) */
-	if (argPoolUsed + len + 1 > ARG_POOL_BYTES) {
-		sprintf(msg, "IR line %d: argument text pool exhausted (%d bytes)", irLine, ARG_POOL_BYTES);
-		fatal(msg);
+	if (argPool == 0 || argPoolUsed + len + 1 > ARG_POOL_CHUNK) {
+		argPool = (char*)malloc(ARG_POOL_CHUNK);
+		if (argPool == 0) {
+			sprintf(msg, "IR line %d: out of memory for the argument text pool", irLine);
+			fatal(msg);
+		}
+		argPoolUsed = 0;
 	}
 	dst = &argPool[argPoolUsed];
 	memcpy(dst, tok, len);   /* No (size_t) cast: QCC does not yet support "(unsigned)" without "int"; implicit conversion is sufficient. */
