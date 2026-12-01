@@ -3,7 +3,7 @@
  *
  * Description: Parse stack IR instructions and manage interned strings.
  * Owner:       Q9-Forge
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -12,6 +12,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-11-29| 0.10| Document the source and name the native interface                       | codex
+ * 26-12-01| 0.11| IR lines end at LF, CR or CRLF                                           | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include "qrun_ir.h"
@@ -162,12 +163,34 @@ static void qrun_lexer_destroy(qrun_lexer_t* lex)
  *-------------------------------------------------------------------------------------------------*/
 static int qrun_next_line(qrun_lexer_t* lex)
 {
+    char one[2];
+    char* p;
+    int n;
+    int eof;
+
     do {
-        if (!fgets(lex->line, 256, lex->f)) {
+        /* Read byte by byte and end the line at LF, CR or CRLF (CRLF gives an empty line that is
+           skipped below): IR files come from Unix (LF), the target system (CR) and Windows
+           (CRLF). Reading one byte through fgets() keeps the native interface unchanged. */
+        n = 0;
+        eof = 0;
+        while (n < 255) {
+            if (!fgets(one, 2, lex->f)) {
+                eof = 1;
+                break;
+            }
+            if (one[0] == '\n' || one[0] == '\r') {
+                break;
+            }
+            lex->line[n] = one[0];
+            n++;
+        }
+        lex->line[n] = '\0';
+        if (eof && n == 0) {
             return 0;
         }
         /* Skip comments and empty lines */
-        char* p = lex->line;
+        p = lex->line;
         while (isspace(*p)) p++;
         if (*p == ';' || *p == '#' || *p == '\0' || *p == '\n') {
             continue;
