@@ -137,7 +137,10 @@ syscallArchetype = "CALL_D" | "CALL_DA" | "CALL_FORK" .
    d0/d1, the rest on the stack; for variadic calls EVERYTHING on the
    stack). Requires at least one named parameter before "...", as in real
    ISO C. */
-externDecl      = "extern" type pointerDecl externName externParams ";" .
+/* "extern const char *f(void);" (2026-12-01) failed silently: the
+   qualifiers before the return type are read and dropped, as in funcHead
+   (retConstKw/volatileKw carry no action). */
+externDecl      = "extern" [ retConstKw ] [ volatileKw ] type pointerDecl externName externParams ";" .
 externName      = ident .
 /* "(void)" needs the same two-alternative form as funcParams (see there)
    -- an alternation whose second branch starts with an optional group does
@@ -248,7 +251,13 @@ fieldName   = ident .
    OWN pointer level, as everywhere else. */
 typedefDecl = "typedef" typedefType typedefDeclarator { "," typedefDeclarator } ";"
             | fnPtrTypedef .
-typedefDeclarator = pointerDecl typedefTargetName .
+/* ARRAY TYPEDEF (2026-12-01): "typedef char Check[N];". The form occurs as a
+   compile-time check ("typedef char Fits[(sizeof(T) <= 0x200) ? 1 : -1];"):
+   a false condition gives a negative size, which tc_typedefarray reports.
+   QCC has no array types; the name is therefore NOT kept as a type, and a
+   later use of it is reported as an unknown type name. */
+typedefDeclarator = pointerDecl typedefTargetName [ typedefArrayDims ] .
+typedefArrayDims = arraySize { arraySizeN } .
 
 /* Function pointer typedef:
    "typedef void (*ActionFn)(const char*, const char*);"
@@ -308,7 +317,10 @@ typedefTargetName = ident .
    An array dimension is allowed (2026-12-01): "extern unsigned long T[];"
    names the array of another file, see tc_externglobaldecl. */
 globalDecl       = externGlobalDecl | plainGlobalDecl .
-externGlobalDecl = "extern" type pointerDecl globalName [ arraySize { arraySizeN } ] ";" .
+/* "extern const T x;" (2026-12-01): retConstKw instead of constKw, because
+   tc_const would leave tcPendingConst set for the next local; the raw-text
+   action reads the qualifier itself. */
+externGlobalDecl = "extern" [ retConstKw ] [ volatileKw ] type pointerDecl globalName [ arraySize { arraySizeN } ] ";" .
 /* Several declarators per line ("static TCType a[512], b[512][64];").
    tc_globalend splits them itself from the raw text -- see there. */
 /* ADDENDUM 2026-09-09 -- the same pointer bug fix as for
@@ -357,10 +369,25 @@ globalStringInit = "\042" { character } "\042" .
    read the size there anyway, not via the value stack). */
 /* Size specification optional: "char wsSet[] = \"...\";" derives the
    length from the initializer (string length + null byte). */
+/* Since 2026-12-01 a full integer constant expression (parentheses, enum
+   constants, sizeof(type), unary and binary operators, ?:), as macros
+   and compile-time checks write it: "char a[(2 + 3)];",
+   "typedef char Fits[(sizeof(T) <= 0x200) ? 1 : -1];". The rules only READ
+   the form and carry no action; tcConstArrayLen evaluates the raw text with
+   the precedence of C. ceBinOp lists the two-character operators before
+   their one-character prefixes (ordered choice). */
 arraySize  = "[" [ constSize ] "]" .
 arraySizeN = "[" constSize "]" .
-constSize  = globalNumber { constSizeOp globalNumber } .
-constSizeOp = "+" | "-" | "*" .
+constSize  = ceCond .
+ceCond     = ceBinary [ "?" ceCond ":" ceCond ] .
+ceBinary   = ceUnary { ceBinOp ceUnary } .
+ceBinOp    = "||" | "&&" | "==" | "!=" | "<=" | ">=" | "<<" | ">>"
+           | "|" | "^" | "&" | "<" | ">" | "+" | "-" | "*" | "/" | "%" .
+ceUnary    = { ceUnOp } cePrimary .
+ceUnOp     = "-" | "+" | "~" | "!" .
+cePrimary  = "(" ceCond ")" | ceSizeof | globalNumber | ident .
+ceSizeof   = "sizeof" "(" ceTypeWord { ceTypeWord } { "*" } ")" .
+ceTypeWord = ident .
 /* HEX, SUFFIXES AND FLOATING POINT IN THE GLOBAL INITIALIZER
    (2026-09-16): like initNumber, globalNumber read only decimal digits --
    "int g = 0x10;" therefore failed SILENTLY, although the same number is

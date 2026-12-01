@@ -100,7 +100,7 @@
                                   | "CALL_DA" 
                                   | "CALL_FORK" .
 
- <externDecl>                     = "extern" <type> <pointerDecl> <externName> <externParams> ";" .
+ <externDecl>                     = "extern" [ <retConstKw> ] [ <volatileKw> ] <type> <pointerDecl> <externName> <externParams> ";" .
 
  <externName>                     = <ident> .
 
@@ -148,7 +148,9 @@
  <typedefDecl>                    = "typedef" <typedefType> <typedefDeclarator> { "," <typedefDeclarator> } ";" 
                                   | <fnPtrTypedef> .
 
- <typedefDeclarator>              = <pointerDecl> <typedefTargetName> .
+ <typedefDeclarator>              = <pointerDecl> <typedefTargetName> [ <typedefArrayDims> ] .
+
+ <typedefArrayDims>               = <arraySize> { <arraySizeN> } .
 
  <fnPtrTypedef>                   = "typedef" <type> <pointerDecl> <fnPtrOpen> "*" { <pointerStar> } <fnPtrName> ")" <fnPtrParams> ";" .
 
@@ -187,7 +189,7 @@
  <globalDecl>                     = <externGlobalDecl> 
                                   | <plainGlobalDecl> .
 
- <externGlobalDecl>               = "extern" <type> <pointerDecl> <globalName> [ <arraySize> { <arraySizeN> } ] ";" .
+ <externGlobalDecl>               = "extern" [ <retConstKw> ] [ <volatileKw> ] <type> <pointerDecl> <globalName> [ <arraySize> { <arraySizeN> } ] ";" .
 
  <plainGlobalDecl>                = [ <staticKw> ] [ <constKw> ] [ <volatileKw> ] <type> <globalDeclarator> { "," <globalDeclarator> } ";" .
 
@@ -209,11 +211,46 @@
 
  <arraySizeN>                     = "[" <constSize> "]" .
 
- <constSize>                      = <globalNumber> { <constSizeOp> <globalNumber> } .
+ <constSize>                      = <ceCond> .
 
- <constSizeOp>                    = "+" 
+ <ceCond>                         = <ceBinary> [ "?" <ceCond> ":" <ceCond> ] .
+
+ <ceBinary>                       = <ceUnary> { <ceBinOp> <ceUnary> } .
+
+ <ceBinOp>                        = "||" 
+                                  | "&&" 
+                                  | "==" 
+                                  | "!=" 
+                                  | "<=" 
+                                  | ">=" 
+                                  | "<<" 
+                                  | ">>" 
+                                  | "|" 
+                                  | "^" 
+                                  | "&" 
+                                  | "<" 
+                                  | ">" 
+                                  | "+" 
                                   | "-" 
-                                  | "*" .
+                                  | "*" 
+                                  | "/" 
+                                  | "%" .
+
+ <ceUnary>                        = { <ceUnOp> } <cePrimary> .
+
+ <ceUnOp>                         = "-" 
+                                  | "+" 
+                                  | "~" 
+                                  | "!" .
+
+ <cePrimary>                      = "(" <ceCond> ")" 
+                                  | <ceSizeof> 
+                                  | <globalNumber> 
+                                  | <ident> .
+
+ <ceSizeof>                       = "sizeof" "(" <ceTypeWord> { <ceTypeWord> } { "*" } ")" .
+
+ <ceTypeWord>                     = <ident> .
 
  <globalValue>                    = <globalFloat> 
                                   | <globalNumber> 
@@ -1015,7 +1052,10 @@ syscallArchetype = "CALL_D" | "CALL_DA" | "CALL_FORK" .
    d0/d1, the rest on the stack; for variadic calls EVERYTHING on the
    stack). Requires at least one named parameter before "...", as in real
    ISO C. */
-externDecl      = "extern" type pointerDecl externName externParams ";" .
+/* "extern const char *f(void);" (2026-12-01) failed silently: the
+   qualifiers before the return type are read and dropped, as in funcHead
+   (retConstKw/volatileKw carry no action). */
+externDecl      = "extern" [ retConstKw ] [ volatileKw ] type pointerDecl externName externParams ";" .
 externName      = ident .
 /* "(void)" needs the same two-alternative form as funcParams (see there)
    -- an alternation whose second branch starts with an optional group does
@@ -1126,7 +1166,13 @@ fieldName   = ident .
    OWN pointer level, as everywhere else. */
 typedefDecl = "typedef" typedefType typedefDeclarator { "," typedefDeclarator } ";"
             | fnPtrTypedef .
-typedefDeclarator = pointerDecl typedefTargetName .
+/* ARRAY TYPEDEF (2026-12-01): "typedef char Check[N];". The form occurs as a
+   compile-time check ("typedef char Fits[(sizeof(T) <= 0x200) ? 1 : -1];"):
+   a false condition gives a negative size, which tc_typedefarray reports.
+   QCC has no array types; the name is therefore NOT kept as a type, and a
+   later use of it is reported as an unknown type name. */
+typedefDeclarator = pointerDecl typedefTargetName [ typedefArrayDims ] .
+typedefArrayDims = arraySize { arraySizeN } .
 
 /* Function pointer typedef:
    "typedef void (*ActionFn)(const char*, const char*);"
@@ -1186,7 +1232,10 @@ typedefTargetName = ident .
    An array dimension is allowed (2026-12-01): "extern unsigned long T[];"
    names the array of another file, see tc_externglobaldecl. */
 globalDecl       = externGlobalDecl | plainGlobalDecl .
-externGlobalDecl = "extern" type pointerDecl globalName [ arraySize { arraySizeN } ] ";" .
+/* "extern const T x;" (2026-12-01): retConstKw instead of constKw, because
+   tc_const would leave tcPendingConst set for the next local; the raw-text
+   action reads the qualifier itself. */
+externGlobalDecl = "extern" [ retConstKw ] [ volatileKw ] type pointerDecl globalName [ arraySize { arraySizeN } ] ";" .
 /* Several declarators per line ("static TCType a[512], b[512][64];").
    tc_globalend splits them itself from the raw text -- see there. */
 /* ADDENDUM 2026-09-09 -- the same pointer bug fix as for
@@ -1235,10 +1284,25 @@ globalStringInit = "\042" { character } "\042" .
    read the size there anyway, not via the value stack). */
 /* Size specification optional: "char wsSet[] = \"...\";" derives the
    length from the initializer (string length + null byte). */
+/* Since 2026-12-01 a full integer constant expression (parentheses, enum
+   constants, sizeof(type), unary and binary operators, ?:), as macros
+   and compile-time checks write it: "char a[(2 + 3)];",
+   "typedef char Fits[(sizeof(T) <= 0x200) ? 1 : -1];". The rules only READ
+   the form and carry no action; tcConstArrayLen evaluates the raw text with
+   the precedence of C. ceBinOp lists the two-character operators before
+   their one-character prefixes (ordered choice). */
 arraySize  = "[" [ constSize ] "]" .
 arraySizeN = "[" constSize "]" .
-constSize  = globalNumber { constSizeOp globalNumber } .
-constSizeOp = "+" | "-" | "*" .
+constSize  = ceCond .
+ceCond     = ceBinary [ "?" ceCond ":" ceCond ] .
+ceBinary   = ceUnary { ceBinOp ceUnary } .
+ceBinOp    = "||" | "&&" | "==" | "!=" | "<=" | ">=" | "<<" | ">>"
+           | "|" | "^" | "&" | "<" | ">" | "+" | "-" | "*" | "/" | "%" .
+ceUnary    = { ceUnOp } cePrimary .
+ceUnOp     = "-" | "+" | "~" | "!" .
+cePrimary  = "(" ceCond ")" | ceSizeof | globalNumber | ident .
+ceSizeof   = "sizeof" "(" ceTypeWord { ceTypeWord } { "*" } ")" .
+ceTypeWord = ident .
 /* HEX, SUFFIXES AND FLOATING POINT IN THE GLOBAL INITIALIZER
    (2026-09-16): like initNumber, globalNumber read only decimal digits --
    "int g = 0x10;" therefore failed SILENTLY, although the same number is
@@ -1978,39 +2042,7 @@ target    = directTarget | indirectTarget .
    field in a struct ("char t[4][8]") the most natural access form was thus
    a silent FAIL. Now the grammar reads it and tc_varref/tc_target reject it
    by name. */
-directTarget = ident [ index { index } ] [ member [ index { index } ] { member [ index { index } ] } ] .
-/* Read the chain on the TARGET side as well (2026-09-16): "p->n->v = 7".
-   Without it the parser aborted silently, while the reading side has long
-   been able to handle the chain -- a half state would be more confusing
-   than none at all. */
-indirectTarget = "*" factor .
-varRef    = ident [ index { index } ] [ member [ index { index } ] { member [ index { index } ] } ] .
-/* CHAINED MEMBER ACCESSES (2026-09-16): "p->n->v" and "a.b->c" failed
-   SILENTLY until then -- the rule allowed only ONE member, and the parser
-   aborted with "FAIL" without a word. That hits precisely the idiom for
-   which linked lists are built.
-   The repetition here lets the form be READ; it is not emitted (yet) --
-   tc_varref reports it instead, with the hint to use an intermediate
-   variable. That is deliberately the small step: tc_varref is the most
-   branched routine of the frontend and itself warns at this spot against
-   silently letting combinations through without code generation. */
-index     = indexOpen expr "]" .
-indexOpen = "[" .
-/* "->" is only shorthand in C: "p->f" == "(*p).f". The actions tell the
-   two forms apart themselves from the raw text (tcNameEnd now also stops at
-   "-"); the grammar only has to allow them. */
-member    = "." fieldName | "->" fieldName .
-defName   = ident .
-paramName = ident .
-localName = ident .
-globalName = ident .
-funcName  = ident .
-/* On the 68k target "long" is identical to "int" (both 32 bits) and is
-   mapped that way in tc_type -- a type of its own would be meaningless
-   without 64-bit arithmetic. Comes BEFORE typedefRef so that it does not
-   count as a typedef name.
-   ADDENDUM 2026-09-09 -- "short" is a REAL 16-bit base type (system headers
-   need it: they def
+directTarget = ident [ index { index } ] [ member [ index { index } ] { member [ index {
 [END]
 
 [TS-SYMBOL-TABLE]
@@ -2062,81 +2094,81 @@ funcName  = ident .
 44   TS   """
 45   TS   "["
 46   TS   "]"
-47   TS   "+"
-48   TS   "-"
-49   TS   "true"
-50   TS   "false"
-51   TS   "void"
-52   TS   "switch"
-53   TS   "case"
-54   TS   "'"
-55   TS   "default"
-56   TS   "register"
-57   TS   "+="
-58   TS   "-="
-59   TS   "*="
-60   TS   "/="
-61   TS   "%="
-62   TS   "<<="
-63   TS   ">>="
-64   TS   "&="
-65   TS   "^="
-66   TS   "|="
-67   TS   "va_start"
-68   TS   "va_end"
-69   TS   "va_arg"
-70   TS   "return"
-71   TS   "if"
-72   TS   "else"
-73   TS   "while"
-74   TS   "for"
-75   TS   "do"
-76   TS   "break"
-77   TS   "continue"
-78   TS   "goto"
-79   TS   "?"
-80   TS   "||"
-81   TS   "&&"
-82   TS   "|"
-83   TS   "^"
-84   TS   "&"
-85   TS   "<<"
-86   TS   ">>"
-87   TS   "<="
-88   TS   ">="
-89   TS   "=="
-90   TS   "!="
-91   TS   "<"
-92   TS   ">"
-93   TS   "/"
-94   TS   "%"
-95   TS   " "
-96   TS   "\011"
-97   TS   "\015"
-98   TS   "\012"
-99   TS   "\134"
-100  TS   "n"
-101  TS   "t"
-102  TS   "r"
-103  TS   "a"
-104  TS   "b"
-105  TS   "f"
-106  TS   "v"
-107  RNG  "0"~"7"
-108  TS   "x"
-109  TS   "X"
-110  RNG  "0"~"9"
-111  RNG  "a"~"f"
-112  RNG  "A"~"F"
-113  RNG  " "~"&"
-114  RNG  "("~"["
-115  RNG  "]"~"~"
-116  RNG  " "~"!"
-117  RNG  "#"~"~"
-118  RNG  " "~"~"
-119  TS   "!"
-120  TS   "~"
-121  TS   "sizeof"
+47   TS   "?"
+48   TS   "||"
+49   TS   "&&"
+50   TS   "=="
+51   TS   "!="
+52   TS   "<="
+53   TS   ">="
+54   TS   "<<"
+55   TS   ">>"
+56   TS   "|"
+57   TS   "^"
+58   TS   "&"
+59   TS   "<"
+60   TS   ">"
+61   TS   "+"
+62   TS   "-"
+63   TS   "/"
+64   TS   "%"
+65   TS   "~"
+66   TS   "!"
+67   TS   "sizeof"
+68   TS   "true"
+69   TS   "false"
+70   TS   "void"
+71   TS   "switch"
+72   TS   "case"
+73   TS   "'"
+74   TS   "default"
+75   TS   "register"
+76   TS   "+="
+77   TS   "-="
+78   TS   "*="
+79   TS   "/="
+80   TS   "%="
+81   TS   "<<="
+82   TS   ">>="
+83   TS   "&="
+84   TS   "^="
+85   TS   "|="
+86   TS   "va_start"
+87   TS   "va_end"
+88   TS   "va_arg"
+89   TS   "return"
+90   TS   "if"
+91   TS   "else"
+92   TS   "while"
+93   TS   "for"
+94   TS   "do"
+95   TS   "break"
+96   TS   "continue"
+97   TS   "goto"
+98   TS   " "
+99   TS   "\011"
+100  TS   "\015"
+101  TS   "\012"
+102  TS   "\134"
+103  TS   "n"
+104  TS   "t"
+105  TS   "r"
+106  TS   "a"
+107  TS   "b"
+108  TS   "f"
+109  TS   "v"
+110  RNG  "0"~"7"
+111  TS   "x"
+112  TS   "X"
+113  RNG  "0"~"9"
+114  RNG  "a"~"f"
+115  RNG  "A"~"F"
+116  RNG  " "~"&"
+117  RNG  "("~"["
+118  RNG  "]"~"~"
+119  RNG  " "~"!"
+120  RNG  "#"~"~"
+121  RNG  " "~"~"
 122  TS   "unsigned"
 123  TS   "int"
 124  TS   "long"
@@ -2197,298 +2229,306 @@ funcName  = ident .
 29   75          modulSyscall
 30   81          syscallArchetype
 31   84          externDecl
-32   90          externName
-33   91          externParams
-34   93          externRealParams
-35   96          externParamList
-36   101         externParam
-37   106         ellipsisTok
-38   107         enumDecl
-39   115         enumItem
-40   118         enumValue
-41   120         structDecl
-42   123         structTail
-43   129         structBodyOpen
-44   130         unionDecl
-45   133         unionName
-46   134         structName
-47   135         structField
-48   142         fieldConstKw
-49   143         structDeclarator
-50   148         bitFieldWidth
-51   150         fieldName
-52   151         typedefDecl
-53   158         typedefDeclarator
-54   160         fnPtrTypedef
-55   170         fnPtrParams
-56   172         fnPtrOpen
-57   173         fnPtrName
-58   174         typedefType
-59   178         anonEnumType
-60   185         enumTagName
-61   186         anonEnumOpen
-62   187         anonStructType
-63   193         structTagName
-64   194         anonStructOpen
-65   195         anonUnionType
-66   201         unionTagName
-67   202         anonUnionOpen
-68   203         typedefTargetName
-69   204         globalDecl
-70   206         externGlobalDecl
-71   213         plainGlobalDecl
-72   221         globalDeclarator
-73   227         constKw
-74   228         volatileKw
-75   229         staticKw
-76   230         globalInit
-77   233         globalStringInit
-78   236         arraySize
-79   239         arraySizeN
-80   242         constSize
-81   245         constSizeOp
-82   248         globalValue
-83   252         globalFloat
-84   255         globalBool
-85   257         globalNeg
-86   260         globalNumber
-87   263         funcdef
-88   266         funcBody
-89   269         funcBodyOpen
-90   270         protoEnd
-91   271         funcHead
-92   278         retConstKw
-93   279         funcParams
-94   282         krParams
-95   289         krOpen
-96   290         krName
-97   291         krDecl
-98   298         krDeclarator
-99   301         krDeclName
-100  302         krArray
-101  304         voidParams
-102  307         normalParams
-103  310         paramList
-104  315         funcEllipsis
-105  316         param
-106  324         ptrArrayParam
-107  331         fnPtrParam
-108  339         fnPtrParamName
-109  340         paramDecl
-110  342         paramArray
-111  346         paramArrayN
-112  349         block
-113  352         blockOpen
-114  353         statement
-115  355         unlabeledStmt
-116  374         fnPtrVarDecl
-117  383         fnPtrVarName
-118  384         staticVarDecl
-119  394         staticLocalName
-120  395         staticArrayDim
-121  398         staticInit
-122  401         staticRuntimeInit
-123  402         switchStmt
-124  410         switchKw
-125  411         switchCond
-126  412         switchClose
-127  413         caseGroup
-128  415         caseLabelRun
-129  417         caseLabel
-130  420         caseValue
-131  424         caseChar
-132  427         caseNeg
-133  429         caseNumber
-134  432         caseBody
-135  433         defaultGroup
-136  435         defaultLabel
-137  437         varDecl
-138  445         registerKw
-139  446         varDeclarator
-140  448         plainVarDeclarator
-141  452         ptrArrayDecl
-142  458         localDecl
-143  461         varInit
-144  464         arrayStringInit
-145  465         initList
-146  470         initValue
-147  476         initString
-148  479         initBool
-149  481         initNeg
-150  484         initFloat
-151  487         initNumber
-152  490         assignStmt
-153  495         chainAssign
-154  501         assignop
-155  512         callStmt
-156  516         vaStmt
-157  520         vaStartCall
-158  526         vaEndCall
-159  530         vaApRef
-160  531         vaLastName
-161  532         vaArgExpr
-162  539         emptyStmt
-163  540         voidCastStmt
-164  543         voidCastOpen
-165  546         returnStmt
-166  549         retVal
-167  550         ifStmt
-168  557         ifKw
-169  558         elseKw
-170  559         ifCond
-171  560         thenPart
-172  561         elsePart
-173  562         whileStmt
-174  567         whileKw
-175  568         whileCond
-176  569         whileBody
-177  570         forStmt
-178  579         forKw
-179  580         forSep1
-180  581         forSep2
-181  582         forClose
-182  583         forInit
-183  586         forInitItem
-184  591         forComma
-185  592         forCond
-186  593         forStep
-187  596         forStepItem
-188  601         forBody
-189  602         doStmt
-190  609         doKw
-191  610         doWhileTok
-192  611         doCond
-193  612         doClose
-194  613         doBody
-195  614         breakStmt
-196  616         continueStmt
-197  618         gotoStmt
-198  621         labelStmt
-199  623         expr
-200  624         conditionalExpr
-201  629         parenOpen
-202  630         parenClose
-203  631         commaExpr
-204  634         commaTok
-205  635         commaItem
-206  637         commaAssign
-207  640         commaValue
-208  641         qmark
-209  642         conditionalTrue
-210  643         colon
-211  644         conditionalFalse
-212  645         orExpr
-213  648         orop
-214  649         andExpr
-215  652         andop
-216  653         bitOrExpr
-217  656         bitorop
-218  657         bitXorExpr
-219  660         bitxorop
-220  661         bitAndExpr
-221  664         bitandop
-222  665         comparison
-223  668         shiftExpr
-224  671         shiftRhs
-225  672         shiftop
-226  674         relop
-227  680         addExpr
-228  683         addop
-229  685         term
-230  688         mulop
-231  691         factor
-232  715         postfixIndex
-233  716         stringLit
-234  719         stringPiece
-235  722         stringSep
-236  723         stringSpace
-237  727         charLit
-238  730         charLitBody
-239  732         charLitEscape
-240  734         charLitEscChar
-241  747         octEscape
-242  750         hexEscape
-243  758         charLitPlain
-244  761         character
-245  764         strEscape
-246  766         strEscChar
-247  767         negFactor
-248  771         posFactor
-249  773         addressRef
-250  778         sizeofExpr
-251  783         sizeofArg
-252  786         sizeofType
-253  788         sizeofBaseType
-254  805         sizeofVarName
-255  807         sizeofStringLit
-256  810         castExpr
-257  814         castType
-258  817         castQualKw
-259  819         castOperand
-260  841         preIncDec
-261  849         postIncDec
-262  857         memberIncTarget
-263  860         indexIncTarget
-264  862         derefIncTarget
-265  866         incdecOp
-266  868         incDecStmt
-267  872         derefRef
-268  874         call
-269  878         callMember
-270  880         indirectCall
-271  884         indCallOpen
-272  885         argList
-273  888         arg
-274  889         target
-275  891         directTarget
-276  900         indirectTarget
-277  902         varRef
-278  911         index
-279  914         indexOpen
-280  915         member
-281  919         defName
-282  920         paramName
-283  921         localName
-284  922         globalName
-285  923         funcName
-286  924         type
-287  946         longDoubleType
-288  948         longLongType
-289  950         unionTypeRef
-290  951         structTypeRef
-291  952         enumTypeRef
-292  953         typedefRef
-293  954         pointerDecl
-294  956         pointerStar
-295  957         ptrQualKw
-296  959         unsignedInt
-297  963         boolLit
-298  965         ident
-299  968         number
-300  971         integerSuffix
-301  983         hexNumber
-302  987         hexMark
-303  989         hexDigit
-304  992         decNumber
-305  994         floatLit
-306  997         floatTail
-307  999         floatDotTail
-308  1002        floatExp
-309  1007        floatExpSign
-310  1009        letter
-311  1012        digit
+32   92          externName
+33   93          externParams
+34   95          externRealParams
+35   98          externParamList
+36   103         externParam
+37   108         ellipsisTok
+38   109         enumDecl
+39   117         enumItem
+40   120         enumValue
+41   122         structDecl
+42   125         structTail
+43   131         structBodyOpen
+44   132         unionDecl
+45   135         unionName
+46   136         structName
+47   137         structField
+48   144         fieldConstKw
+49   145         structDeclarator
+50   150         bitFieldWidth
+51   152         fieldName
+52   153         typedefDecl
+53   160         typedefDeclarator
+54   163         typedefArrayDims
+55   165         fnPtrTypedef
+56   175         fnPtrParams
+57   177         fnPtrOpen
+58   178         fnPtrName
+59   179         typedefType
+60   183         anonEnumType
+61   190         enumTagName
+62   191         anonEnumOpen
+63   192         anonStructType
+64   198         structTagName
+65   199         anonStructOpen
+66   200         anonUnionType
+67   206         unionTagName
+68   207         anonUnionOpen
+69   208         typedefTargetName
+70   209         globalDecl
+71   211         externGlobalDecl
+72   220         plainGlobalDecl
+73   228         globalDeclarator
+74   234         constKw
+75   235         volatileKw
+76   236         staticKw
+77   237         globalInit
+78   240         globalStringInit
+79   243         arraySize
+80   246         arraySizeN
+81   249         constSize
+82   250         ceCond
+83   255         ceBinary
+84   258         ceBinOp
+85   276         ceUnary
+86   278         ceUnOp
+87   282         cePrimary
+88   288         ceSizeof
+89   294         ceTypeWord
+90   295         globalValue
+91   299         globalFloat
+92   302         globalBool
+93   304         globalNeg
+94   307         globalNumber
+95   310         funcdef
+96   313         funcBody
+97   316         funcBodyOpen
+98   317         protoEnd
+99   318         funcHead
+100  325         retConstKw
+101  326         funcParams
+102  329         krParams
+103  336         krOpen
+104  337         krName
+105  338         krDecl
+106  345         krDeclarator
+107  348         krDeclName
+108  349         krArray
+109  351         voidParams
+110  354         normalParams
+111  357         paramList
+112  362         funcEllipsis
+113  363         param
+114  371         ptrArrayParam
+115  378         fnPtrParam
+116  386         fnPtrParamName
+117  387         paramDecl
+118  389         paramArray
+119  393         paramArrayN
+120  396         block
+121  399         blockOpen
+122  400         statement
+123  402         unlabeledStmt
+124  421         fnPtrVarDecl
+125  430         fnPtrVarName
+126  431         staticVarDecl
+127  441         staticLocalName
+128  442         staticArrayDim
+129  445         staticInit
+130  448         staticRuntimeInit
+131  449         switchStmt
+132  457         switchKw
+133  458         switchCond
+134  459         switchClose
+135  460         caseGroup
+136  462         caseLabelRun
+137  464         caseLabel
+138  467         caseValue
+139  471         caseChar
+140  474         caseNeg
+141  476         caseNumber
+142  479         caseBody
+143  480         defaultGroup
+144  482         defaultLabel
+145  484         varDecl
+146  492         registerKw
+147  493         varDeclarator
+148  495         plainVarDeclarator
+149  499         ptrArrayDecl
+150  505         localDecl
+151  508         varInit
+152  511         arrayStringInit
+153  512         initList
+154  517         initValue
+155  523         initString
+156  526         initBool
+157  528         initNeg
+158  531         initFloat
+159  534         initNumber
+160  537         assignStmt
+161  542         chainAssign
+162  548         assignop
+163  559         callStmt
+164  563         vaStmt
+165  567         vaStartCall
+166  573         vaEndCall
+167  577         vaApRef
+168  578         vaLastName
+169  579         vaArgExpr
+170  586         emptyStmt
+171  587         voidCastStmt
+172  590         voidCastOpen
+173  593         returnStmt
+174  596         retVal
+175  597         ifStmt
+176  604         ifKw
+177  605         elseKw
+178  606         ifCond
+179  607         thenPart
+180  608         elsePart
+181  609         whileStmt
+182  614         whileKw
+183  615         whileCond
+184  616         whileBody
+185  617         forStmt
+186  626         forKw
+187  627         forSep1
+188  628         forSep2
+189  629         forClose
+190  630         forInit
+191  633         forInitItem
+192  638         forComma
+193  639         forCond
+194  640         forStep
+195  643         forStepItem
+196  648         forBody
+197  649         doStmt
+198  656         doKw
+199  657         doWhileTok
+200  658         doCond
+201  659         doClose
+202  660         doBody
+203  661         breakStmt
+204  663         continueStmt
+205  665         gotoStmt
+206  668         labelStmt
+207  670         expr
+208  671         conditionalExpr
+209  676         parenOpen
+210  677         parenClose
+211  678         commaExpr
+212  681         commaTok
+213  682         commaItem
+214  684         commaAssign
+215  687         commaValue
+216  688         qmark
+217  689         conditionalTrue
+218  690         colon
+219  691         conditionalFalse
+220  692         orExpr
+221  695         orop
+222  696         andExpr
+223  699         andop
+224  700         bitOrExpr
+225  703         bitorop
+226  704         bitXorExpr
+227  707         bitxorop
+228  708         bitAndExpr
+229  711         bitandop
+230  712         comparison
+231  715         shiftExpr
+232  718         shiftRhs
+233  719         shiftop
+234  721         relop
+235  727         addExpr
+236  730         addop
+237  732         term
+238  735         mulop
+239  738         factor
+240  762         postfixIndex
+241  763         stringLit
+242  766         stringPiece
+243  769         stringSep
+244  770         stringSpace
+245  774         charLit
+246  777         charLitBody
+247  779         charLitEscape
+248  781         charLitEscChar
+249  794         octEscape
+250  797         hexEscape
+251  805         charLitPlain
+252  808         character
+253  811         strEscape
+254  813         strEscChar
+255  814         negFactor
+256  818         posFactor
+257  820         addressRef
+258  825         sizeofExpr
+259  830         sizeofArg
+260  833         sizeofType
+261  835         sizeofBaseType
+262  852         sizeofVarName
+263  854         sizeofStringLit
+264  857         castExpr
+265  861         castType
+266  864         castQualKw
+267  866         castOperand
+268  888         preIncDec
+269  896         postIncDec
+270  904         memberIncTarget
+271  907         indexIncTarget
+272  909         derefIncTarget
+273  913         incdecOp
+274  915         incDecStmt
+275  919         derefRef
+276  921         call
+277  925         callMember
+278  927         indirectCall
+279  931         indCallOpen
+280  932         argList
+281  935         arg
+282  936         target
+283  938         directTarget
+284  947         indirectTarget
+285  949         varRef
+286  958         index
+287  961         indexOpen
+288  962         member
+289  966         defName
+290  967         paramName
+291  968         localName
+292  969         globalName
+293  970         funcName
+294  971         type
+295  993         longDoubleType
+296  995         longLongType
+297  997         unionTypeRef
+298  998         structTypeRef
+299  999         enumTypeRef
+300  1000        typedefRef
+301  1001        pointerDecl
+302  1003        pointerStar
+303  1004        ptrQualKw
+304  1006        unsignedInt
+305  1010        boolLit
+306  1012        ident
+307  1015        number
+308  1018        integerSuffix
+309  1030        hexNumber
+310  1034        hexMark
+311  1036        hexDigit
+312  1039        decNumber
+313  1041        floatLit
+314  1044        floatTail
+315  1046        floatDotTail
+316  1049        floatExp
+317  1054        floatExpSign
+318  1056        letter
+319  1059        digit
 [END]
 
 [PARSER-TABLE]
 # line true false addr rngLo rngHi rule mode symbol
 # Control characters and backslashes in symbols use octal escapes.
-0     0     1     204   0     0     program          NTS  globalDecl
-1     0     2     120   0     0     -                NTS  structDecl
-2     0     3     130   0     0     -                NTS  unionDecl
-3     0     4     151   0     0     -                NTS  typedefDecl
-4     0     5     107   0     0     -                NTS  enumDecl
+0     0     1     209   0     0     program          NTS  globalDecl
+1     0     2     122   0     0     -                NTS  structDecl
+2     0     3     132   0     0     -                NTS  unionDecl
+3     0     4     153   0     0     -                NTS  typedefDecl
+4     0     5     109   0     0     -                NTS  enumDecl
 5     0     6     84    0     0     -                NTS  externDecl
-6     0     7     263   0     0     -                NTS  funcdef
+6     0     7     310   0     0     -                NTS  funcdef
 7     0     8     64    0     0     -                NTS  defosDecl
 8     0     9     18    0     0     -                NTS  defmodulEntryDecl
 9     0     -1    10    0     0     -                NTS  defmodulDecl
@@ -2502,16 +2542,16 @@ funcName  = ident .
 17    -1    -3    63    0     0     -                NTS  defmodulUnknown
 18    19    -2    -1    0     0     defmodulEntryDecl TS   "#defmodul"
 19    20    -3    -1    0     0     -                TS   "ENTRY"
-20    21    -3    965   0     0     -                NTS  ident
+20    21    -3    1012  0     0     -                NTS  ident
 21    -1    -3    22    0     0     -                NTS  defmodulEntryTarget
-22    -1    23    965   0     0     defmodulEntryTarget NTS  ident
+22    -1    23    1012  0     0     defmodulEntryTarget NTS  ident
 23    -1    -2    27    0     0     -                NTS  defmodulNumber
 24    25    -2    -1    0     0     defmodulName     TS   "NAME"
 25    -1    -3    26    0     0     -                NTS  defmodulNameArg
-26    -1    -2    965   0     0     defmodulNameArg  NTS  ident
-27    29    28    983   0     0     defmodulNumber   NTS  hexNumber
-28    29    -2    992   0     0     -                NTS  decNumber
-29    -1    -1    971   0     0     -                NTS  integerSuffix
+26    -1    -2    1012  0     0     defmodulNameArg  NTS  ident
+27    29    28    1030  0     0     defmodulNumber   NTS  hexNumber
+28    29    -2    1039  0     0     -                NTS  decNumber
+29    -1    -1    1018  0     0     -                NTS  integerSuffix
 30    31    -2    -1    0     0     defmodulEdition  TS   "EDITION"
 31    -1    -3    32    0     0     -                NTS  defmodulEditionArg
 32    -1    -2    27    0     0     defmodulEditionArg NTS  defmodulNumber
@@ -2536,19 +2576,19 @@ funcName  = ident .
 51    52    -2    -1    0     0     -                TS   "BAREMETAL"
 52    -1    -3    59    0     0     -                NTS  defmodulEntryArg
 53    54    -2    -1    0     0     defmodulTypeDriver TS   "DRIVER"
-54    -1    -3    965   0     0     -                NTS  ident
+54    -1    -3    1012  0     0     -                NTS  ident
 55    56    -2    -1    0     0     defmodulTypeManager TS   "MANAGER"
-56    -1    -3    965   0     0     -                NTS  ident
+56    -1    -3    1012  0     0     -                NTS  ident
 57    58    -2    -1    0     0     defmodulTypeTraphandler TS   "TRAPHANDLER"
-58    -1    -3    965   0     0     -                NTS  ident
-59    -1    -2    965   0     0     defmodulEntryArg NTS  ident
+58    -1    -3    1012  0     0     -                NTS  ident
+59    -1    -2    1012  0     0     defmodulEntryArg NTS  ident
 60    62    61    -1    0     0     defmodulNotImpl  TS   "ORG"
 61    62    -2    -1    0     0     -                TS   "ALIGN"
 62    -1    -3    27    0     0     -                NTS  defmodulNumber
-63    -1    -2    965   0     0     defmodulUnknown  NTS  ident
+63    -1    -2    1012  0     0     defmodulUnknown  NTS  ident
 64    65    -2    -1    0     0     defosDecl        TS   "#defos"
 65    -1    -3    66    0     0     -                NTS  defosArg
-66    -1    -2    965   0     0     defosArg         NTS  ident
+66    -1    -2    1012  0     0     defosArg         NTS  ident
 67    68    -2    -1    0     0     modulKw          TS   "modul"
 68    -1    -3    69    0     0     -                NTS  moduleKind
 69    -1    70    71    0     0     moduleKind       NTS  modulConvention
@@ -2567,934 +2607,981 @@ funcName  = ident .
 82    -1    83    -1    0     0     -                TS   "CALL_DA"
 83    -1    -2    -1    0     0     -                TS   "CALL_FORK"
 84    85    -2    -1    0     0     externDecl       TS   "extern"
-85    86    -3    924   0     0     -                NTS  type
-86    87    -3    954   0     0     -                NTS  pointerDecl
-87    88    -3    90    0     0     -                NTS  externName
-88    89    -3    91    0     0     -                NTS  externParams
-89    -1    -3    -1    0     0     -                TS   ";"
-90    -1    -2    965   0     0     externName       NTS  ident
-91    -1    92    304   0     0     externParams     NTS  voidParams
-92    -1    -2    93    0     0     -                NTS  externRealParams
-93    94    -2    -1    0     0     externRealParams TS   "("
-94    95    -3    96    0     0     -                NTS  externParamList
-95    -1    -3    -1    0     0     -                TS   ")"
-96    97    -1    101   0     0     externParamList  NTS  externParam
-97    98    99    -1    0     0     -                TS   ","
-98    97    -3    101   0     0     -                NTS  externParam
-99    100   -1    -1    0     0     -                TS   ","
-100   -1    -3    106   0     0     -                NTS  ellipsisTok
-101   102   102   227   0     0     externParam      NTS  constKw
-102   103   103   228   0     0     -                NTS  volatileKw
-103   104   -2    924   0     0     -                NTS  type
-104   105   -3    954   0     0     -                NTS  pointerDecl
-105   -1    -1    965   0     0     -                NTS  ident
-106   -1    -2    -1    0     0     ellipsisTok      TS   "..."
-107   108   -2    -1    0     0     enumDecl         TS   "enum"
-108   109   -3    965   0     0     -                NTS  ident
-109   110   -3    -1    0     0     -                TS   "{"
-110   111   -3    115   0     0     -                NTS  enumItem
-111   112   113   -1    0     0     -                TS   ","
-112   111   -3    115   0     0     -                NTS  enumItem
-113   114   -3    -1    0     0     -                TS   "}"
-114   -1    -3    -1    0     0     -                TS   ";"
-115   116   -2    965   0     0     enumItem         NTS  ident
-116   117   -1    -1    0     0     -                TS   "="
-117   -1    -3    118   0     0     -                NTS  enumValue
-118   -1    119   257   0     0     enumValue        NTS  globalNeg
-119   -1    -2    260   0     0     -                NTS  globalNumber
-120   121   -2    -1    0     0     structDecl       TS   "struct"
-121   122   -3    134   0     0     -                NTS  structName
-122   -1    -3    123   0     0     -                NTS  structTail
-123   124   128   129   0     0     structTail       NTS  structBodyOpen
-124   125   -3    135   0     0     -                NTS  structField
-125   125   126   135   0     0     -                NTS  structField
-126   127   -3    -1    0     0     -                TS   "}"
-127   -1    -3    -1    0     0     -                TS   ";"
-128   -1    -2    -1    0     0     -                TS   ";"
-129   -1    -2    -1    0     0     structBodyOpen   TS   "{"
-130   131   -2    -1    0     0     unionDecl        TS   "union"
-131   132   -3    133   0     0     -                NTS  unionName
-132   -1    -3    123   0     0     -                NTS  structTail
-133   -1    -2    965   0     0     unionName        NTS  ident
-134   -1    -2    965   0     0     structName       NTS  ident
-135   136   136   142   0     0     structField      NTS  fieldConstKw
-136   137   137   228   0     0     -                NTS  volatileKw
-137   138   -2    924   0     0     -                NTS  type
-138   139   -3    143   0     0     -                NTS  structDeclarator
-139   140   141   -1    0     0     -                TS   ","
-140   139   -3    143   0     0     -                NTS  structDeclarator
-141   -1    -3    -1    0     0     -                TS   ";"
-142   -1    -2    -1    0     0     fieldConstKw     TS   "const"
-143   144   -2    954   0     0     structDeclarator NTS  pointerDecl
-144   145   -3    150   0     0     -                NTS  fieldName
-145   146   146   148   0     0     -                NTS  bitFieldWidth
-146   147   -1    236   0     0     -                NTS  arraySize
-147   -1    -1    239   0     0     -                NTS  arraySizeN
-148   149   -2    -1    0     0     bitFieldWidth    TS   ":"
-149   -1    -3    260   0     0     -                NTS  globalNumber
-150   -1    -2    965   0     0     fieldName        NTS  ident
-151   152   157   -1    0     0     typedefDecl      TS   "typedef"
-152   153   -3    174   0     0     -                NTS  typedefType
-153   154   -3    158   0     0     -                NTS  typedefDeclarator
-154   155   156   -1    0     0     -                TS   ","
-155   154   -3    158   0     0     -                NTS  typedefDeclarator
-156   -1    -3    -1    0     0     -                TS   ";"
-157   -1    -2    160   0     0     -                NTS  fnPtrTypedef
-158   159   -2    954   0     0     typedefDeclarator NTS  pointerDecl
-159   -1    -3    203   0     0     -                NTS  typedefTargetName
-160   161   -2    -1    0     0     fnPtrTypedef     TS   "typedef"
-161   162   -3    924   0     0     -                NTS  type
-162   163   -3    954   0     0     -                NTS  pointerDecl
-163   164   -3    172   0     0     -                NTS  fnPtrOpen
-164   165   -3    -1    0     0     -                TS   "*"
-165   165   166   956   0     0     -                NTS  pointerStar
-166   167   -3    173   0     0     -                NTS  fnPtrName
-167   168   -3    -1    0     0     -                TS   ")"
-168   169   -3    170   0     0     -                NTS  fnPtrParams
-169   -1    -3    -1    0     0     -                TS   ";"
-170   -1    171   304   0     0     fnPtrParams      NTS  voidParams
-171   -1    -2    93    0     0     -                NTS  externRealParams
-172   -1    -2    -1    0     0     fnPtrOpen        TS   "("
-173   -1    -2    965   0     0     fnPtrName        NTS  ident
-174   -1    175   187   0     0     typedefType      NTS  anonStructType
-175   -1    176   195   0     0     -                NTS  anonUnionType
-176   -1    177   178   0     0     -                NTS  anonEnumType
-177   -1    -2    924   0     0     -                NTS  type
-178   179   -2    -1    0     0     anonEnumType     TS   "enum"
-179   180   180   185   0     0     -                NTS  enumTagName
-180   181   -3    186   0     0     -                NTS  anonEnumOpen
-181   182   -3    115   0     0     -                NTS  enumItem
-182   183   184   -1    0     0     -                TS   ","
-183   182   -3    115   0     0     -                NTS  enumItem
-184   -1    -3    -1    0     0     -                TS   "}"
-185   -1    -2    965   0     0     enumTagName      NTS  ident
-186   -1    -2    -1    0     0     anonEnumOpen     TS   "{"
-187   188   -2    -1    0     0     anonStructType   TS   "struct"
-188   189   189   193   0     0     -                NTS  structTagName
-189   190   -3    194   0     0     -                NTS  anonStructOpen
-190   191   -3    135   0     0     -                NTS  structField
-191   191   192   135   0     0     -                NTS  structField
-192   -1    -3    -1    0     0     -                TS   "}"
-193   -1    -2    965   0     0     structTagName    NTS  ident
-194   -1    -2    -1    0     0     anonStructOpen   TS   "{"
-195   196   -2    -1    0     0     anonUnionType    TS   "union"
-196   197   197   201   0     0     -                NTS  unionTagName
-197   198   -3    202   0     0     -                NTS  anonUnionOpen
-198   199   -3    135   0     0     -                NTS  structField
-199   199   200   135   0     0     -                NTS  structField
-200   -1    -3    -1    0     0     -                TS   "}"
-201   -1    -2    965   0     0     unionTagName     NTS  ident
-202   -1    -2    -1    0     0     anonUnionOpen    TS   "{"
-203   -1    -2    965   0     0     typedefTargetName NTS  ident
-204   -1    205   206   0     0     globalDecl       NTS  externGlobalDecl
-205   -1    -2    213   0     0     -                NTS  plainGlobalDecl
-206   207   -2    -1    0     0     externGlobalDecl TS   "extern"
-207   208   -3    924   0     0     -                NTS  type
-208   209   -3    954   0     0     -                NTS  pointerDecl
-209   210   -3    922   0     0     -                NTS  globalName
-210   211   212   236   0     0     -                NTS  arraySize
-211   211   212   239   0     0     -                NTS  arraySizeN
-212   -1    -3    -1    0     0     -                TS   ";"
-213   214   214   229   0     0     plainGlobalDecl  NTS  staticKw
-214   215   215   227   0     0     -                NTS  constKw
-215   216   216   228   0     0     -                NTS  volatileKw
-216   217   -2    924   0     0     -                NTS  type
-217   218   -3    221   0     0     -                NTS  globalDeclarator
-218   219   220   -1    0     0     -                TS   ","
-219   218   -3    221   0     0     -                NTS  globalDeclarator
-220   -1    -3    -1    0     0     -                TS   ";"
-221   222   -2    954   0     0     globalDeclarator NTS  pointerDecl
-222   223   -3    922   0     0     -                NTS  globalName
-223   224   225   236   0     0     -                NTS  arraySize
-224   224   225   239   0     0     -                NTS  arraySizeN
-225   226   -1    -1    0     0     -                TS   "="
-226   -1    -3    230   0     0     -                NTS  globalInit
-227   -1    -2    -1    0     0     constKw          TS   "const"
-228   -1    -2    -1    0     0     volatileKw       TS   "volatile"
-229   -1    -2    -1    0     0     staticKw         TS   "static"
-230   -1    231   248   0     0     globalInit       NTS  globalValue
-231   -1    232   465   0     0     -                NTS  initList
-232   -1    -2    233   0     0     -                NTS  globalStringInit
-233   234   -2    -1    0     0     globalStringInit TS   """
-234   234   235   761   0     0     -                NTS  character
-235   -1    -3    -1    0     0     -                TS   """
-236   237   -2    -1    0     0     arraySize        TS   "["
-237   238   238   242   0     0     -                NTS  constSize
-238   -1    -3    -1    0     0     -                TS   "]"
-239   240   -2    -1    0     0     arraySizeN       TS   "["
-240   241   -3    242   0     0     -                NTS  constSize
-241   -1    -3    -1    0     0     -                TS   "]"
-242   243   -2    260   0     0     constSize        NTS  globalNumber
-243   244   -1    245   0     0     -                NTS  constSizeOp
-244   243   -3    260   0     0     -                NTS  globalNumber
-245   -1    246   -1    0     0     constSizeOp      TS   "+"
-246   -1    247   -1    0     0     -                TS   "-"
-247   -1    -2    -1    0     0     -                TS   "*"
-248   -1    249   252   0     0     globalValue      NTS  globalFloat
-249   -1    250   260   0     0     -                NTS  globalNumber
-250   -1    251   257   0     0     -                NTS  globalNeg
-251   -1    -2    255   0     0     -                NTS  globalBool
-252   253   -2    1012  0     0     globalFloat      NTS  digit
-253   253   254   1012  0     0     -                NTS  digit
-254   -1    -3    997   0     0     -                NTS  floatTail
-255   -1    256   -1    0     0     globalBool       TS   "true"
-256   -1    -2    -1    0     0     -                TS   "false"
-257   258   -2    -1    0     0     globalNeg        TS   "-"
-258   -1    259   252   0     0     -                NTS  globalFloat
-259   -1    -3    260   0     0     -                NTS  globalNumber
-260   262   261   983   0     0     globalNumber     NTS  hexNumber
-261   262   -2    992   0     0     -                NTS  decNumber
-262   -1    -1    971   0     0     -                NTS  integerSuffix
-263   264   -2    271   0     0     funcdef          NTS  funcHead
-264   -1    265   266   0     0     -                NTS  funcBody
-265   -1    -3    270   0     0     -                NTS  protoEnd
-266   267   -2    269   0     0     funcBody         NTS  funcBodyOpen
-267   267   268   353   0     0     -                NTS  statement
-268   -1    -3    -1    0     0     -                TS   "}"
-269   -1    -2    -1    0     0     funcBodyOpen     TS   "{"
-270   -1    -2    -1    0     0     protoEnd         TS   ";"
-271   272   272   229   0     0     funcHead         NTS  staticKw
-272   273   273   67    0     0     -                NTS  modulKw
-273   274   274   278   0     0     -                NTS  retConstKw
-274   275   -2    924   0     0     -                NTS  type
-275   276   -3    954   0     0     -                NTS  pointerDecl
-276   277   -3    919   0     0     -                NTS  defName
-277   -1    -3    279   0     0     -                NTS  funcParams
-278   -1    -2    -1    0     0     retConstKw       TS   "const"
-279   -1    280   304   0     0     funcParams       NTS  voidParams
-280   -1    281   282   0     0     -                NTS  krParams
-281   -1    -2    307   0     0     -                NTS  normalParams
-282   283   -2    289   0     0     krParams         NTS  krOpen
-283   284   -3    290   0     0     -                NTS  krName
-284   285   286   -1    0     0     -                TS   ","
-285   284   -3    290   0     0     -                NTS  krName
-286   287   -3    -1    0     0     -                TS   ")"
-287   288   -3    291   0     0     -                NTS  krDecl
-288   288   -1    291   0     0     -                NTS  krDecl
-289   -1    -2    -1    0     0     krOpen           TS   "("
-290   -1    -2    965   0     0     krName           NTS  ident
-291   292   292   445   0     0     krDecl           NTS  registerKw
-292   293   293   227   0     0     -                NTS  constKw
-293   294   -2    924   0     0     -                NTS  type
-294   295   -3    298   0     0     -                NTS  krDeclarator
-295   296   297   -1    0     0     -                TS   ","
-296   295   -3    298   0     0     -                NTS  krDeclarator
-297   -1    -3    -1    0     0     -                TS   ";"
-298   299   -2    954   0     0     krDeclarator     NTS  pointerDecl
-299   300   -3    301   0     0     -                NTS  krDeclName
-300   -1    -1    302   0     0     -                NTS  krArray
-301   -1    -2    965   0     0     krDeclName       NTS  ident
-302   303   -2    -1    0     0     krArray          TS   "["
-303   -1    -3    -1    0     0     -                TS   "]"
-304   305   -2    -1    0     0     voidParams       TS   "("
-305   306   -3    -1    0     0     -                TS   "void"
-306   -1    -3    -1    0     0     -                TS   ")"
-307   308   -2    -1    0     0     normalParams     TS   "("
-308   309   -3    310   0     0     -                NTS  paramList
-309   -1    -3    -1    0     0     -                TS   ")"
-310   311   -1    316   0     0     paramList        NTS  param
-311   312   313   -1    0     0     -                TS   ","
-312   311   -3    316   0     0     -                NTS  param
-313   314   -1    -1    0     0     -                TS   ","
-314   -1    -3    315   0     0     -                NTS  funcEllipsis
-315   -1    -2    -1    0     0     funcEllipsis     TS   "..."
-316   -1    317   331   0     0     param            NTS  fnPtrParam
-317   -1    318   324   0     0     -                NTS  ptrArrayParam
-318   319   319   445   0     0     -                NTS  registerKw
-319   320   320   227   0     0     -                NTS  constKw
-320   321   321   228   0     0     -                NTS  volatileKw
-321   322   -2    924   0     0     -                NTS  type
-322   323   -3    954   0     0     -                NTS  pointerDecl
-323   -1    -1    340   0     0     -                NTS  paramDecl
-324   325   -2    924   0     0     ptrArrayParam    NTS  type
-325   326   -3    -1    0     0     -                TS   "("
-326   327   -3    -1    0     0     -                TS   "*"
-327   328   -3    339   0     0     -                NTS  fnPtrParamName
-328   329   -3    -1    0     0     -                TS   ")"
-329   330   -3    239   0     0     -                NTS  arraySizeN
-330   330   -1    239   0     0     -                NTS  arraySizeN
-331   332   -2    924   0     0     fnPtrParam       NTS  type
-332   333   -3    954   0     0     -                NTS  pointerDecl
-333   334   -3    172   0     0     -                NTS  fnPtrOpen
-334   335   -3    -1    0     0     -                TS   "*"
-335   335   336   956   0     0     -                NTS  pointerStar
-336   337   -3    339   0     0     -                NTS  fnPtrParamName
-337   338   -3    -1    0     0     -                TS   ")"
-338   -1    -3    170   0     0     -                NTS  fnPtrParams
-339   -1    -2    965   0     0     fnPtrParamName   NTS  ident
-340   341   -2    920   0     0     paramDecl        NTS  paramName
-341   -1    -1    342   0     0     -                NTS  paramArray
-342   343   -2    -1    0     0     paramArray       TS   "["
-343   344   344   242   0     0     -                NTS  constSize
-344   345   -3    -1    0     0     -                TS   "]"
-345   345   -1    346   0     0     -                NTS  paramArrayN
-346   347   -2    -1    0     0     paramArrayN      TS   "["
-347   348   348   242   0     0     -                NTS  constSize
-348   -1    -3    -1    0     0     -                TS   "]"
-349   350   -2    352   0     0     block            NTS  blockOpen
-350   350   351   353   0     0     -                NTS  statement
-351   -1    -3    -1    0     0     -                TS   "}"
-352   -1    -2    -1    0     0     blockOpen        TS   "{"
-353   -1    354   621   0     0     statement        NTS  labelStmt
-354   -1    -2    355   0     0     -                NTS  unlabeledStmt
-355   -1    356   550   0     0     unlabeledStmt    NTS  ifStmt
-356   -1    357   562   0     0     -                NTS  whileStmt
-357   -1    358   570   0     0     -                NTS  forStmt
-358   -1    359   602   0     0     -                NTS  doStmt
-359   -1    360   402   0     0     -                NTS  switchStmt
-360   -1    361   614   0     0     -                NTS  breakStmt
-361   -1    362   616   0     0     -                NTS  continueStmt
-362   -1    363   618   0     0     -                NTS  gotoStmt
-363   -1    364   546   0     0     -                NTS  returnStmt
-364   -1    365   349   0     0     -                NTS  block
-365   -1    366   539   0     0     -                NTS  emptyStmt
-366   -1    367   540   0     0     -                NTS  voidCastStmt
-367   -1    368   516   0     0     -                NTS  vaStmt
-368   -1    369   512   0     0     -                NTS  callStmt
-369   -1    370   868   0     0     -                NTS  incDecStmt
-370   -1    371   490   0     0     -                NTS  assignStmt
-371   -1    372   374   0     0     -                NTS  fnPtrVarDecl
-372   -1    373   384   0     0     -                NTS  staticVarDecl
-373   -1    -2    437   0     0     -                NTS  varDecl
-374   375   -2    924   0     0     fnPtrVarDecl     NTS  type
-375   376   -3    954   0     0     -                NTS  pointerDecl
-376   377   -3    172   0     0     -                NTS  fnPtrOpen
-377   378   -3    -1    0     0     -                TS   "*"
-378   378   379   956   0     0     -                NTS  pointerStar
-379   380   -3    383   0     0     -                NTS  fnPtrVarName
-380   381   -3    -1    0     0     -                TS   ")"
-381   382   -3    170   0     0     -                NTS  fnPtrParams
-382   -1    -3    -1    0     0     -                TS   ";"
-383   -1    -2    965   0     0     fnPtrVarName     NTS  ident
-384   385   -2    229   0     0     staticVarDecl    NTS  staticKw
-385   386   386   227   0     0     -                NTS  constKw
-386   387   387   228   0     0     -                NTS  volatileKw
-387   388   -3    924   0     0     -                NTS  type
-388   389   -3    954   0     0     -                NTS  pointerDecl
-389   390   -3    394   0     0     -                NTS  staticLocalName
-390   391   391   395   0     0     -                NTS  staticArrayDim
-391   392   393   -1    0     0     -                TS   "="
-392   393   -3    398   0     0     -                NTS  staticInit
-393   -1    -3    -1    0     0     -                TS   ";"
-394   -1    -2    965   0     0     staticLocalName  NTS  ident
-395   396   -2    -1    0     0     staticArrayDim   TS   "["
-396   397   397   487   0     0     -                NTS  initNumber
-397   -1    -3    -1    0     0     -                TS   "]"
-398   -1    399   248   0     0     staticInit       NTS  globalValue
-399   -1    400   465   0     0     -                NTS  initList
-400   -1    -2    401   0     0     -                NTS  staticRuntimeInit
-401   -1    -2    623   0     0     staticRuntimeInit NTS  expr
-402   403   -2    410   0     0     switchStmt       NTS  switchKw
-403   404   -3    -1    0     0     -                TS   "("
-404   405   -3    411   0     0     -                NTS  switchCond
-405   406   -3    -1    0     0     -                TS   ")"
-406   407   -3    -1    0     0     -                TS   "{"
-407   407   408   413   0     0     -                NTS  caseGroup
-408   409   409   433   0     0     -                NTS  defaultGroup
-409   -1    -3    412   0     0     -                NTS  switchClose
-410   -1    -2    -1    0     0     switchKw         TS   "switch"
-411   -1    -2    623   0     0     switchCond       NTS  expr
-412   -1    -2    -1    0     0     switchClose      TS   "}"
-413   414   -2    415   0     0     caseGroup        NTS  caseLabelRun
-414   -1    -3    432   0     0     -                NTS  caseBody
-415   416   -2    417   0     0     caseLabelRun     NTS  caseLabel
-416   416   -1    417   0     0     -                NTS  caseLabel
-417   418   -2    -1    0     0     caseLabel        TS   "case"
-418   419   -3    420   0     0     -                NTS  caseValue
-419   -1    -3    -1    0     0     -                TS   ":"
-420   -1    421   965   0     0     caseValue        NTS  ident
-421   -1    422   427   0     0     -                NTS  caseNeg
-422   -1    423   429   0     0     -                NTS  caseNumber
-423   -1    -2    424   0     0     -                NTS  caseChar
-424   425   -2    -1    0     0     caseChar         TS   "'"
-425   426   -3    730   0     0     -                NTS  charLitBody
-426   -1    -3    -1    0     0     -                TS   "'"
-427   428   -2    -1    0     0     caseNeg          TS   "-"
-428   -1    -3    429   0     0     -                NTS  caseNumber
-429   431   430   983   0     0     caseNumber       NTS  hexNumber
-430   431   -2    992   0     0     -                NTS  decNumber
-431   -1    -1    971   0     0     -                NTS  integerSuffix
-432   432   -1    355   0     0     caseBody         NTS  unlabeledStmt
-433   434   -2    435   0     0     defaultGroup     NTS  defaultLabel
-434   -1    -3    432   0     0     -                NTS  caseBody
-435   436   -2    -1    0     0     defaultLabel     TS   "default"
-436   -1    -3    -1    0     0     -                TS   ":"
-437   438   438   445   0     0     varDecl          NTS  registerKw
-438   439   439   227   0     0     -                NTS  constKw
-439   440   440   228   0     0     -                NTS  volatileKw
-440   441   -2    924   0     0     -                NTS  type
-441   442   -3    446   0     0     -                NTS  varDeclarator
-442   443   444   -1    0     0     -                TS   ","
-443   442   -3    446   0     0     -                NTS  varDeclarator
-444   -1    -3    -1    0     0     -                TS   ";"
-445   -1    -2    -1    0     0     registerKw       TS   "register"
-446   -1    447   452   0     0     varDeclarator    NTS  ptrArrayDecl
-447   -1    -2    448   0     0     -                NTS  plainVarDeclarator
-448   449   -2    954   0     0     plainVarDeclarator NTS  pointerDecl
-449   450   -3    458   0     0     -                NTS  localDecl
-450   451   -1    -1    0     0     -                TS   "="
-451   -1    -3    461   0     0     -                NTS  varInit
-452   453   -2    -1    0     0     ptrArrayDecl     TS   "("
-453   454   -3    -1    0     0     -                TS   "*"
-454   455   -3    921   0     0     -                NTS  localName
-455   456   -3    -1    0     0     -                TS   ")"
-456   457   -3    239   0     0     -                NTS  arraySizeN
-457   457   -1    239   0     0     -                NTS  arraySizeN
-458   459   -2    921   0     0     localDecl        NTS  localName
-459   460   -1    236   0     0     -                NTS  arraySize
-460   460   -1    239   0     0     -                NTS  arraySizeN
-461   -1    462   464   0     0     varInit          NTS  arrayStringInit
-462   -1    463   623   0     0     -                NTS  expr
-463   -1    -2    465   0     0     -                NTS  initList
-464   -1    -2    716   0     0     arrayStringInit  NTS  stringLit
-465   466   -2    -1    0     0     initList         TS   "{"
-466   467   469   470   0     0     -                NTS  initValue
-467   468   469   -1    0     0     -                TS   ","
-468   467   -3    470   0     0     -                NTS  initValue
-469   -1    -3    -1    0     0     -                TS   "}"
-470   -1    471   484   0     0     initValue        NTS  initFloat
-471   -1    472   487   0     0     -                NTS  initNumber
-472   -1    473   481   0     0     -                NTS  initNeg
-473   -1    474   479   0     0     -                NTS  initBool
-474   -1    475   476   0     0     -                NTS  initString
-475   -1    -2    465   0     0     -                NTS  initList
-476   477   -2    -1    0     0     initString       TS   """
-477   477   478   761   0     0     -                NTS  character
-478   -1    -3    -1    0     0     -                TS   """
-479   -1    480   -1    0     0     initBool         TS   "true"
-480   -1    -2    -1    0     0     -                TS   "false"
-481   482   -2    -1    0     0     initNeg          TS   "-"
-482   -1    483   484   0     0     -                NTS  initFloat
-483   -1    -3    487   0     0     -                NTS  initNumber
-484   485   -2    1012  0     0     initFloat        NTS  digit
-485   485   486   1012  0     0     -                NTS  digit
-486   -1    -3    997   0     0     -                NTS  floatTail
-487   489   488   983   0     0     initNumber       NTS  hexNumber
-488   489   -2    992   0     0     -                NTS  decNumber
-489   -1    -1    971   0     0     -                NTS  integerSuffix
-490   -1    491   495   0     0     assignStmt       NTS  chainAssign
-491   492   -2    889   0     0     -                NTS  target
-492   493   -3    501   0     0     -                NTS  assignop
-493   494   -3    623   0     0     -                NTS  expr
-494   -1    -3    -1    0     0     -                TS   ";"
-495   496   -2    889   0     0     chainAssign      NTS  target
-496   497   -3    501   0     0     -                NTS  assignop
-497   498   -3    889   0     0     -                NTS  target
-498   499   -3    501   0     0     -                NTS  assignop
-499   500   -3    623   0     0     -                NTS  expr
-500   -1    -3    -1    0     0     -                TS   ";"
-501   -1    502   -1    0     0     assignop         TS   "="
-502   -1    503   -1    0     0     -                TS   "+="
-503   -1    504   -1    0     0     -                TS   "-="
-504   -1    505   -1    0     0     -                TS   "*="
-505   -1    506   -1    0     0     -                TS   "/="
-506   -1    507   -1    0     0     -                TS   "%="
-507   -1    508   -1    0     0     -                TS   "<<="
-508   -1    509   -1    0     0     -                TS   ">>="
-509   -1    510   -1    0     0     -                TS   "&="
-510   -1    511   -1    0     0     -                TS   "^="
-511   -1    -2    -1    0     0     -                TS   "|="
-512   513   514   874   0     0     callStmt         NTS  call
-513   -1    -3    -1    0     0     -                TS   ";"
-514   515   -2    880   0     0     -                NTS  indirectCall
-515   -1    -3    -1    0     0     -                TS   ";"
-516   517   518   520   0     0     vaStmt           NTS  vaStartCall
-517   -1    -3    -1    0     0     -                TS   ";"
-518   519   -2    526   0     0     -                NTS  vaEndCall
-519   -1    -3    -1    0     0     -                TS   ";"
-520   521   -2    -1    0     0     vaStartCall      TS   "va_start"
-521   522   -3    -1    0     0     -                TS   "("
-522   523   -3    530   0     0     -                NTS  vaApRef
-523   524   -3    -1    0     0     -                TS   ","
-524   525   -3    531   0     0     -                NTS  vaLastName
-525   -1    -3    -1    0     0     -                TS   ")"
-526   527   -2    -1    0     0     vaEndCall        TS   "va_end"
-527   528   -3    -1    0     0     -                TS   "("
-528   529   -3    530   0     0     -                NTS  vaApRef
-529   -1    -3    -1    0     0     -                TS   ")"
-530   -1    -2    965   0     0     vaApRef          NTS  ident
-531   -1    -2    965   0     0     vaLastName       NTS  ident
-532   533   -2    -1    0     0     vaArgExpr        TS   "va_arg"
-533   534   -3    -1    0     0     -                TS   "("
-534   535   -3    530   0     0     -                NTS  vaApRef
-535   536   -3    -1    0     0     -                TS   ","
-536   537   -3    924   0     0     -                NTS  type
-537   538   -3    954   0     0     -                NTS  pointerDecl
-538   -1    -3    -1    0     0     -                TS   ")"
-539   -1    -2    -1    0     0     emptyStmt        TS   ";"
-540   541   -2    543   0     0     voidCastStmt     NTS  voidCastOpen
-541   542   -3    623   0     0     -                NTS  expr
-542   -1    -3    -1    0     0     -                TS   ";"
-543   544   -2    -1    0     0     voidCastOpen     TS   "("
-544   545   -3    -1    0     0     -                TS   "void"
-545   -1    -3    -1    0     0     -                TS   ")"
-546   547   -2    -1    0     0     returnStmt       TS   "return"
-547   548   548   549   0     0     -                NTS  retVal
-548   -1    -3    -1    0     0     -                TS   ";"
-549   -1    -2    623   0     0     retVal           NTS  expr
-550   551   -2    557   0     0     ifStmt           NTS  ifKw
-551   552   -3    -1    0     0     -                TS   "("
-552   553   -3    559   0     0     -                NTS  ifCond
-553   554   -3    -1    0     0     -                TS   ")"
-554   555   -3    560   0     0     -                NTS  thenPart
-555   556   -1    558   0     0     -                NTS  elseKw
-556   -1    -3    561   0     0     -                NTS  elsePart
-557   -1    -2    -1    0     0     ifKw             TS   "if"
-558   -1    -2    -1    0     0     elseKw           TS   "else"
-559   -1    -2    623   0     0     ifCond           NTS  expr
-560   -1    -2    353   0     0     thenPart         NTS  statement
-561   -1    -2    353   0     0     elsePart         NTS  statement
-562   563   -2    567   0     0     whileStmt        NTS  whileKw
-563   564   -3    -1    0     0     -                TS   "("
-564   565   -3    568   0     0     -                NTS  whileCond
-565   566   -3    -1    0     0     -                TS   ")"
-566   -1    -3    569   0     0     -                NTS  whileBody
-567   -1    -2    -1    0     0     whileKw          TS   "while"
-568   -1    -2    623   0     0     whileCond        NTS  expr
-569   -1    -2    353   0     0     whileBody        NTS  statement
-570   571   -2    579   0     0     forStmt          NTS  forKw
-571   572   -3    -1    0     0     -                TS   "("
-572   573   573   583   0     0     -                NTS  forInit
-573   574   -3    580   0     0     -                NTS  forSep1
-574   575   575   592   0     0     -                NTS  forCond
-575   576   -3    581   0     0     -                NTS  forSep2
-576   577   577   593   0     0     -                NTS  forStep
-577   578   -3    582   0     0     -                NTS  forClose
-578   -1    -3    601   0     0     -                NTS  forBody
-579   -1    -2    -1    0     0     forKw            TS   "for"
-580   -1    -2    -1    0     0     forSep1          TS   ";"
-581   -1    -2    -1    0     0     forSep2          TS   ";"
-582   -1    -2    -1    0     0     forClose         TS   ")"
-583   584   -2    586   0     0     forInit          NTS  forInitItem
-584   585   -1    591   0     0     -                NTS  forComma
-585   584   -3    586   0     0     -                NTS  forInitItem
-586   587   589   889   0     0     forInitItem      NTS  target
-587   588   -3    501   0     0     -                NTS  assignop
-588   -1    -3    623   0     0     -                NTS  expr
-589   -1    590   849   0     0     -                NTS  postIncDec
-590   -1    -2    841   0     0     -                NTS  preIncDec
-591   -1    -2    -1    0     0     forComma         TS   ","
-592   -1    -2    623   0     0     forCond          NTS  expr
-593   594   -2    596   0     0     forStep          NTS  forStepItem
-594   595   -1    591   0     0     -                NTS  forComma
-595   594   -3    596   0     0     -                NTS  forStepItem
-596   597   599   889   0     0     forStepItem      NTS  target
-597   598   -3    501   0     0     -                NTS  assignop
-598   -1    -3    623   0     0     -                NTS  expr
-599   -1    600   849   0     0     -                NTS  postIncDec
-600   -1    -2    841   0     0     -                NTS  preIncDec
-601   -1    -2    353   0     0     forBody          NTS  statement
-602   603   -2    609   0     0     doStmt           NTS  doKw
-603   604   -3    613   0     0     -                NTS  doBody
-604   605   -3    610   0     0     -                NTS  doWhileTok
-605   606   -3    -1    0     0     -                TS   "("
-606   607   -3    611   0     0     -                NTS  doCond
-607   608   -3    -1    0     0     -                TS   ")"
-608   -1    -3    612   0     0     -                NTS  doClose
-609   -1    -2    -1    0     0     doKw             TS   "do"
-610   -1    -2    -1    0     0     doWhileTok       TS   "while"
-611   -1    -2    623   0     0     doCond           NTS  expr
-612   -1    -2    -1    0     0     doClose          TS   ";"
-613   -1    -2    353   0     0     doBody           NTS  statement
-614   615   -2    -1    0     0     breakStmt        TS   "break"
-615   -1    -3    -1    0     0     -                TS   ";"
-616   617   -2    -1    0     0     continueStmt     TS   "continue"
-617   -1    -3    -1    0     0     -                TS   ";"
-618   619   -2    -1    0     0     gotoStmt         TS   "goto"
-619   620   -3    965   0     0     -                NTS  ident
-620   -1    -3    -1    0     0     -                TS   ";"
-621   622   -2    965   0     0     labelStmt        NTS  ident
-622   -1    -3    -1    0     0     -                TS   ":"
-623   -1    -2    624   0     0     expr             NTS  conditionalExpr
-624   625   -2    645   0     0     conditionalExpr  NTS  orExpr
-625   626   -1    641   0     0     -                NTS  qmark
-626   627   -3    642   0     0     -                NTS  conditionalTrue
-627   628   -3    643   0     0     -                NTS  colon
-628   -1    -3    644   0     0     -                NTS  conditionalFalse
-629   -1    -2    -1    0     0     parenOpen        TS   "("
-630   -1    -2    -1    0     0     parenClose       TS   ")"
-631   632   -2    635   0     0     commaExpr        NTS  commaItem
-632   633   -1    634   0     0     -                NTS  commaTok
-633   632   -3    635   0     0     -                NTS  commaItem
-634   -1    -2    -1    0     0     commaTok         TS   ","
-635   -1    636   637   0     0     commaItem        NTS  commaAssign
-636   -1    -2    640   0     0     -                NTS  commaValue
-637   638   -2    889   0     0     commaAssign      NTS  target
-638   639   -3    501   0     0     -                NTS  assignop
-639   -1    -3    623   0     0     -                NTS  expr
-640   -1    -2    623   0     0     commaValue       NTS  expr
-641   -1    -2    -1    0     0     qmark            TS   "?"
-642   -1    -2    623   0     0     conditionalTrue  NTS  expr
-643   -1    -2    -1    0     0     colon            TS   ":"
-644   -1    -2    624   0     0     conditionalFalse NTS  conditionalExpr
-645   646   -2    649   0     0     orExpr           NTS  andExpr
-646   647   -1    648   0     0     -                NTS  orop
-647   -1    -3    645   0     0     -                NTS  orExpr
-648   -1    -2    -1    0     0     orop             TS   "||"
-649   650   -2    653   0     0     andExpr          NTS  bitOrExpr
-650   651   -1    652   0     0     -                NTS  andop
-651   -1    -3    649   0     0     -                NTS  andExpr
-652   -1    -2    -1    0     0     andop            TS   "&&"
-653   654   -2    657   0     0     bitOrExpr        NTS  bitXorExpr
-654   655   -1    656   0     0     -                NTS  bitorop
-655   -1    -3    653   0     0     -                NTS  bitOrExpr
-656   -1    -2    -1    0     0     bitorop          TS   "|"
-657   658   -2    661   0     0     bitXorExpr       NTS  bitAndExpr
-658   659   -1    660   0     0     -                NTS  bitxorop
-659   -1    -3    657   0     0     -                NTS  bitXorExpr
-660   -1    -2    -1    0     0     bitxorop         TS   "^"
-661   662   -2    665   0     0     bitAndExpr       NTS  comparison
-662   663   -1    664   0     0     -                NTS  bitandop
-663   -1    -3    661   0     0     -                NTS  bitAndExpr
-664   -1    -2    -1    0     0     bitandop         TS   "&"
-665   666   -2    668   0     0     comparison       NTS  shiftExpr
-666   667   -1    674   0     0     -                NTS  relop
-667   -1    -3    668   0     0     -                NTS  shiftExpr
-668   669   -2    680   0     0     shiftExpr        NTS  addExpr
-669   670   -1    672   0     0     -                NTS  shiftop
-670   669   -3    671   0     0     -                NTS  shiftRhs
-671   -1    -2    680   0     0     shiftRhs         NTS  addExpr
-672   -1    673   -1    0     0     shiftop          TS   "<<"
-673   -1    -2    -1    0     0     -                TS   ">>"
-674   -1    675   -1    0     0     relop            TS   "<="
-675   -1    676   -1    0     0     -                TS   ">="
-676   -1    677   -1    0     0     -                TS   "=="
-677   -1    678   -1    0     0     -                TS   "!="
-678   -1    679   -1    0     0     -                TS   "<"
-679   -1    -2    -1    0     0     -                TS   ">"
-680   681   -2    685   0     0     addExpr          NTS  term
-681   682   -1    683   0     0     -                NTS  addop
-682   681   -3    685   0     0     -                NTS  term
-683   -1    684   -1    0     0     addop            TS   "+"
-684   -1    -2    -1    0     0     -                TS   "-"
-685   686   -2    691   0     0     term             NTS  factor
-686   687   -1    688   0     0     -                NTS  mulop
-687   686   -3    691   0     0     -                NTS  factor
-688   -1    689   -1    0     0     mulop            TS   "*"
-689   -1    690   -1    0     0     -                TS   "/"
-690   -1    -2    -1    0     0     -                TS   "%"
-691   -1    692   778   0     0     factor           NTS  sizeofExpr
-692   -1    693   532   0     0     -                NTS  vaArgExpr
-693   -1    694   810   0     0     -                NTS  castExpr
-694   -1    695   841   0     0     -                NTS  preIncDec
-695   -1    696   849   0     0     -                NTS  postIncDec
-696   697   700   629   0     0     -                NTS  parenOpen
-697   698   -3    631   0     0     -                NTS  commaExpr
-698   699   -3    630   0     0     -                NTS  parenClose
-699   -1    700   715   0     0     -                NTS  postfixIndex
-700   701   703   874   0     0     -                NTS  call
-701   702   702   715   0     0     -                NTS  postfixIndex
-702   -1    703   878   0     0     -                NTS  callMember
-703   -1    704   880   0     0     -                NTS  indirectCall
-704   -1    705   963   0     0     -                NTS  boolLit
-705   -1    706   773   0     0     -                NTS  addressRef
-706   -1    707   872   0     0     -                NTS  derefRef
-707   -1    708   902   0     0     -                NTS  varRef
-708   -1    709   727   0     0     -                NTS  charLit
-709   -1    710   994   0     0     -                NTS  floatLit
-710   -1    711   968   0     0     -                NTS  number
-711   712   713   716   0     0     -                NTS  stringLit
-712   -1    713   715   0     0     -                NTS  postfixIndex
-713   -1    714   771   0     0     -                NTS  posFactor
-714   -1    -2    767   0     0     -                NTS  negFactor
-715   -1    -2    911   0     0     postfixIndex     NTS  index
-716   717   -2    719   0     0     stringLit        NTS  stringPiece
-717   718   -1    722   0     0     -                NTS  stringSep
-718   717   -3    719   0     0     -                NTS  stringPiece
-719   720   -2    -1    0     0     stringPiece      TS   """
-720   720   721   761   0     0     -                NTS  character
-721   -1    -3    -1    0     0     -                TS   """
-722   722   -1    723   0     0     stringSep        NTS  stringSpace
-723   -1    724   -1    0     0     stringSpace      TS   " "
-724   -1    725   -1    0     0     -                TS   "\011"
-725   -1    726   -1    0     0     -                TS   "\015"
-726   -1    -2    -1    0     0     -                TS   "\012"
-727   728   -2    -1    0     0     charLit          TS   "'"
-728   729   -3    730   0     0     -                NTS  charLitBody
-729   -1    -3    -1    0     0     -                TS   "'"
-730   -1    731   732   0     0     charLitBody      NTS  charLitEscape
-731   -1    -2    758   0     0     -                NTS  charLitPlain
-732   733   -2    -1    0     0     charLitEscape    TS   "\134"
-733   -1    -3    734   0     0     -                NTS  charLitEscChar
-734   -1    735   747   0     0     charLitEscChar   NTS  octEscape
-735   -1    736   750   0     0     -                NTS  hexEscape
-736   -1    737   -1    0     0     -                TS   "n"
-737   -1    738   -1    0     0     -                TS   "t"
-738   -1    739   -1    0     0     -                TS   "r"
-739   -1    740   -1    0     0     -                TS   "a"
-740   -1    741   -1    0     0     -                TS   "b"
-741   -1    742   -1    0     0     -                TS   "f"
-742   -1    743   -1    0     0     -                TS   "v"
-743   -1    744   -1    0     0     -                TS   "'"
-744   -1    745   -1    0     0     -                TS   """
-745   -1    746   -1    0     0     -                TS   "?"
-746   -1    -2    -1    0     0     -                TS   "\134"
-747   748   -2    -1    48    55    octEscape        RNG  "0"~"7"
-748   749   -1    -1    48    55    -                RNG  "0"~"7"
-749   -1    -1    -1    48    55    -                RNG  "0"~"7"
-750   752   751   -1    0     0     hexEscape        TS   "x"
-751   752   -2    -1    0     0     -                TS   "X"
-752   755   753   -1    48    57    -                RNG  "0"~"9"
-753   755   754   -1    97    102   -                RNG  "a"~"f"
-754   755   -3    -1    65    70    -                RNG  "A"~"F"
-755   -1    756   -1    48    57    -                RNG  "0"~"9"
-756   -1    757   -1    97    102   -                RNG  "a"~"f"
-757   -1    -1    -1    65    70    -                RNG  "A"~"F"
-758   -1    759   -1    32    38    charLitPlain     RNG  " "~"&"
-759   -1    760   -1    40    91    -                RNG  "("~"["
-760   -1    -2    -1    93    126   -                RNG  "]"~"~"
-761   -1    762   764   0     0     character        NTS  strEscape
-762   -1    763   -1    32    33    -                RNG  " "~"!"
-763   -1    -2    -1    35    126   -                RNG  "#"~"~"
-764   765   -2    -1    0     0     strEscape        TS   "\134"
-765   -1    -3    766   0     0     -                NTS  strEscChar
-766   -1    -2    -1    32    126   strEscChar       RNG  " "~"~"
-767   770   768   -1    0     0     negFactor        TS   "-"
-768   770   769   -1    0     0     -                TS   "!"
-769   770   -2    -1    0     0     -                TS   "~"
-770   -1    -3    691   0     0     -                NTS  factor
-771   772   -2    -1    0     0     posFactor        TS   "+"
-772   -1    -3    691   0     0     -                NTS  factor
-773   774   -2    -1    0     0     addressRef       TS   "&"
-774   775   -3    965   0     0     -                NTS  ident
-775   776   776   911   0     0     -                NTS  index
-776   777   -1    915   0     0     -                NTS  member
-777   777   -1    915   0     0     -                NTS  member
-778   779   -2    -1    0     0     sizeofExpr       TS   "sizeof"
-779   780   782   -1    0     0     -                TS   "("
-780   781   -3    783   0     0     -                NTS  sizeofArg
-781   -1    -3    -1    0     0     -                TS   ")"
-782   -1    -3    805   0     0     -                NTS  sizeofVarName
-783   -1    784   786   0     0     sizeofArg        NTS  sizeofType
-784   -1    785   805   0     0     -                NTS  sizeofVarName
-785   -1    -2    807   0     0     -                NTS  sizeofStringLit
-786   787   -2    788   0     0     sizeofType       NTS  sizeofBaseType
-787   -1    -3    954   0     0     -                NTS  pointerDecl
-788   789   790   -1    0     0     sizeofBaseType   TS   "unsigned"
-789   -1    -3    959   0     0     -                NTS  unsignedInt
-790   -1    791   -1    0     0     -                TS   "int"
-791   -1    792   948   0     0     -                NTS  longLongType
-792   -1    793   -1    0     0     -                TS   "long"
-793   -1    794   -1    0     0     -                TS   "char"
-794   -1    795   -1    0     0     -                TS   "short"
-795   -1    796   -1    0     0     -                TS   "bool"
-796   -1    797   -1    0     0     -                TS   "double"
-797   -1    798   -1    0     0     -                TS   "float"
-798   799   800   -1    0     0     -                TS   "struct"
-799   -1    -3    951   0     0     -                NTS  structTypeRef
-800   801   802   -1    0     0     -                TS   "union"
-801   -1    -3    950   0     0     -                NTS  unionTypeRef
-802   803   804   -1    0     0     -                TS   "enum"
-803   -1    -3    952   0     0     -                NTS  enumTypeRef
-804   -1    -2    -1    0     0     -                TS   "void"
-805   805   806   -1    0     0     sizeofVarName    TS   "*"
-806   -1    -2    965   0     0     -                NTS  ident
-807   808   -2    719   0     0     sizeofStringLit  NTS  stringPiece
-808   809   -1    722   0     0     -                NTS  stringSep
-809   808   -3    719   0     0     -                NTS  stringPiece
-810   811   -2    -1    0     0     castExpr         TS   "("
-811   812   -3    814   0     0     -                NTS  castType
-812   813   -3    -1    0     0     -                TS   ")"
-813   -1    -3    819   0     0     -                NTS  castOperand
-814   814   815   817   0     0     castType         NTS  castQualKw
-815   816   -2    924   0     0     -                NTS  type
-816   -1    -3    954   0     0     -                NTS  pointerDecl
-817   -1    818   -1    0     0     castQualKw       TS   "const"
-818   -1    -2    -1    0     0     -                TS   "volatile"
-819   -1    820   778   0     0     castOperand      NTS  sizeofExpr
-820   -1    821   532   0     0     -                NTS  vaArgExpr
-821   -1    822   810   0     0     -                NTS  castExpr
-822   -1    823   841   0     0     -                NTS  preIncDec
-823   -1    824   849   0     0     -                NTS  postIncDec
-824   825   827   629   0     0     -                NTS  parenOpen
-825   826   -3    631   0     0     -                NTS  commaExpr
-826   -1    -3    630   0     0     -                NTS  parenClose
-827   828   830   874   0     0     -                NTS  call
-828   829   829   715   0     0     -                NTS  postfixIndex
-829   -1    830   878   0     0     -                NTS  callMember
-830   -1    831   880   0     0     -                NTS  indirectCall
-831   -1    832   963   0     0     -                NTS  boolLit
-832   -1    833   773   0     0     -                NTS  addressRef
-833   -1    834   872   0     0     -                NTS  derefRef
-834   -1    835   902   0     0     -                NTS  varRef
-835   -1    836   727   0     0     -                NTS  charLit
-836   -1    837   994   0     0     -                NTS  floatLit
-837   -1    838   968   0     0     -                NTS  number
-838   839   840   716   0     0     -                NTS  stringLit
-839   -1    840   715   0     0     -                NTS  postfixIndex
-840   -1    -2    767   0     0     -                NTS  negFactor
-841   842   843   866   0     0     preIncDec        NTS  incdecOp
-842   -1    -3    862   0     0     -                NTS  derefIncTarget
-843   844   845   866   0     0     -                NTS  incdecOp
-844   -1    -3    857   0     0     -                NTS  memberIncTarget
-845   846   847   866   0     0     -                NTS  incdecOp
-846   -1    -3    860   0     0     -                NTS  indexIncTarget
-847   848   -2    866   0     0     -                NTS  incdecOp
-848   -1    -3    965   0     0     -                NTS  ident
-849   850   851   862   0     0     postIncDec       NTS  derefIncTarget
-850   -1    -3    866   0     0     -                NTS  incdecOp
-851   852   853   857   0     0     -                NTS  memberIncTarget
-852   -1    -3    866   0     0     -                NTS  incdecOp
-853   854   855   860   0     0     -                NTS  indexIncTarget
-854   -1    -3    866   0     0     -                NTS  incdecOp
-855   856   -2    965   0     0     -                NTS  ident
-856   -1    -3    866   0     0     -                NTS  incdecOp
-857   858   -2    965   0     0     memberIncTarget  NTS  ident
-858   859   -3    915   0     0     -                NTS  member
-859   -1    -1    911   0     0     -                NTS  index
-860   861   -2    965   0     0     indexIncTarget   NTS  ident
-861   -1    -3    911   0     0     -                NTS  index
-862   863   -2    -1    0     0     derefIncTarget   TS   "("
-863   864   -3    -1    0     0     -                TS   "*"
-864   865   -3    965   0     0     -                NTS  ident
-865   -1    -3    -1    0     0     -                TS   ")"
-866   -1    867   -1    0     0     incdecOp         TS   "++"
-867   -1    -2    -1    0     0     -                TS   "--"
-868   869   870   841   0     0     incDecStmt       NTS  preIncDec
-869   -1    -3    -1    0     0     -                TS   ";"
-870   871   -2    849   0     0     -                NTS  postIncDec
-871   -1    -3    -1    0     0     -                TS   ";"
-872   873   -2    -1    0     0     derefRef         TS   "*"
-873   -1    -3    691   0     0     -                NTS  factor
-874   875   -2    923   0     0     call             NTS  funcName
-875   876   -3    -1    0     0     -                TS   "("
-876   877   -3    885   0     0     -                NTS  argList
-877   -1    -3    -1    0     0     -                TS   ")"
-878   879   -2    915   0     0     callMember       NTS  member
-879   -1    -1    911   0     0     -                NTS  index
-880   881   -2    902   0     0     indirectCall     NTS  varRef
-881   882   -3    884   0     0     -                NTS  indCallOpen
-882   883   -3    885   0     0     -                NTS  argList
-883   -1    -3    -1    0     0     -                TS   ")"
-884   -1    -2    -1    0     0     indCallOpen      TS   "("
-885   886   -1    888   0     0     argList          NTS  arg
-886   887   -1    -1    0     0     -                TS   ","
-887   886   -3    888   0     0     -                NTS  arg
-888   -1    -2    623   0     0     arg              NTS  expr
-889   -1    890   891   0     0     target           NTS  directTarget
-890   -1    -2    900   0     0     -                NTS  indirectTarget
-891   892   -2    965   0     0     directTarget     NTS  ident
-892   893   894   911   0     0     -                NTS  index
-893   893   894   911   0     0     -                NTS  index
-894   895   -1    915   0     0     -                NTS  member
-895   896   897   911   0     0     -                NTS  index
-896   896   897   911   0     0     -                NTS  index
-897   898   -1    915   0     0     -                NTS  member
-898   899   -1    911   0     0     -                NTS  index
-899   899   -1    911   0     0     -                NTS  index
-900   901   -2    -1    0     0     indirectTarget   TS   "*"
-901   -1    -3    691   0     0     -                NTS  factor
-902   903   -2    965   0     0     varRef           NTS  ident
-903   904   905   911   0     0     -                NTS  index
-904   904   905   911   0     0     -                NTS  index
-905   906   -1    915   0     0     -                NTS  member
-906   907   908   911   0     0     -                NTS  index
-907   907   908   911   0     0     -                NTS  index
-908   909   -1    915   0     0     -                NTS  member
-909   910   -1    911   0     0     -                NTS  index
-910   910   -1    911   0     0     -                NTS  index
-911   912   -2    914   0     0     index            NTS  indexOpen
-912   913   -3    623   0     0     -                NTS  expr
-913   -1    -3    -1    0     0     -                TS   "]"
-914   -1    -2    -1    0     0     indexOpen        TS   "["
-915   916   917   -1    0     0     member           TS   "."
-916   -1    -3    150   0     0     -                NTS  fieldName
-917   918   -2    -1    0     0     -                TS   "->"
-918   -1    -3    150   0     0     -                NTS  fieldName
-919   -1    -2    965   0     0     defName          NTS  ident
-920   -1    -2    965   0     0     paramName        NTS  ident
-921   -1    -2    965   0     0     localName        NTS  ident
-922   -1    -2    965   0     0     globalName       NTS  ident
-923   -1    -2    965   0     0     funcName         NTS  ident
-924   925   926   -1    0     0     type             TS   "unsigned"
-925   -1    -3    959   0     0     -                NTS  unsignedInt
-926   927   928   -1    0     0     -                TS   "signed"
-927   -1    -3    959   0     0     -                NTS  unsignedInt
-928   -1    929   -1    0     0     -                TS   "int"
-929   -1    930   948   0     0     -                NTS  longLongType
-930   -1    931   946   0     0     -                NTS  longDoubleType
-931   -1    932   -1    0     0     -                TS   "long"
-932   -1    933   -1    0     0     -                TS   "short"
-933   -1    934   -1    0     0     -                TS   "char"
-934   -1    935   -1    0     0     -                TS   "bool"
-935   -1    936   -1    0     0     -                TS   "double"
-936   -1    937   -1    0     0     -                TS   "float"
-937   -1    938   -1    0     0     -                TS   "va_list"
-938   939   940   -1    0     0     -                TS   "struct"
-939   -1    -3    951   0     0     -                NTS  structTypeRef
-940   941   942   -1    0     0     -                TS   "union"
-941   -1    -3    950   0     0     -                NTS  unionTypeRef
-942   943   944   -1    0     0     -                TS   "enum"
-943   -1    -3    952   0     0     -                NTS  enumTypeRef
-944   -1    945   -1    0     0     -                TS   "void"
-945   -1    -2    953   0     0     -                NTS  typedefRef
-946   947   -2    -1    0     0     longDoubleType   TS   "long"
-947   -1    -3    -1    0     0     -                TS   "double"
-948   949   -2    -1    0     0     longLongType     TS   "long"
-949   -1    -3    -1    0     0     -                TS   "long"
-950   -1    -2    965   0     0     unionTypeRef     NTS  ident
-951   -1    -2    965   0     0     structTypeRef    NTS  ident
-952   -1    -2    965   0     0     enumTypeRef      NTS  ident
-953   -1    -2    965   0     0     typedefRef       NTS  ident
-954   955   -1    956   0     0     pointerDecl      NTS  pointerStar
-955   955   -1    957   0     0     -                NTS  ptrQualKw
-956   -1    -2    -1    0     0     pointerStar      TS   "*"
-957   -1    958   -1    0     0     ptrQualKw        TS   "const"
-958   -1    -2    -1    0     0     -                TS   "volatile"
-959   -1    960   -1    0     0     unsignedInt      TS   "int"
-960   -1    961   -1    0     0     -                TS   "char"
-961   -1    962   -1    0     0     -                TS   "long"
-962   -1    -2    -1    0     0     -                TS   "short"
-963   -1    964   -1    0     0     boolLit          TS   "true"
-964   -1    -2    -1    0     0     -                TS   "false"
-965   966   -2    1009  0     0     ident            NTS  letter
-966   966   967   1009  0     0     -                NTS  letter
-967   966   -1    1012  0     0     -                NTS  digit
-968   970   969   983   0     0     number           NTS  hexNumber
-969   970   -2    992   0     0     -                NTS  decNumber
-970   -1    -1    971   0     0     -                NTS  integerSuffix
-971   972   973   -1    0     0     integerSuffix    TS   "u"
-972   -1    -3    -1    0     0     -                TS   "l"
-973   974   975   -1    0     0     -                TS   "U"
-974   -1    -3    -1    0     0     -                TS   "L"
-975   976   977   -1    0     0     -                TS   "l"
-976   -1    -3    -1    0     0     -                TS   "u"
-977   978   979   -1    0     0     -                TS   "L"
-978   -1    -3    -1    0     0     -                TS   "U"
-979   -1    980   -1    0     0     -                TS   "u"
-980   -1    981   -1    0     0     -                TS   "U"
-981   -1    982   -1    0     0     -                TS   "l"
-982   -1    -2    -1    0     0     -                TS   "L"
-983   984   -2    -1    0     0     hexNumber        TS   "0"
-984   985   -3    987   0     0     -                NTS  hexMark
-985   986   -3    989   0     0     -                NTS  hexDigit
-986   986   -1    989   0     0     -                NTS  hexDigit
-987   -1    988   -1    0     0     hexMark          TS   "x"
-988   -1    -2    -1    0     0     -                TS   "X"
-989   -1    990   1012  0     0     hexDigit         NTS  digit
-990   -1    991   -1    97    102   -                RNG  "a"~"f"
-991   -1    -2    -1    65    70    -                RNG  "A"~"F"
-992   993   -2    1012  0     0     decNumber        NTS  digit
-993   993   -1    1012  0     0     -                NTS  digit
-994   995   -2    1012  0     0     floatLit         NTS  digit
-995   995   996   1012  0     0     -                NTS  digit
-996   -1    -3    997   0     0     -                NTS  floatTail
-997   -1    998   999   0     0     floatTail        NTS  floatDotTail
-998   -1    -2    1002  0     0     -                NTS  floatExp
-999   1000  -2    -1    0     0     floatDotTail     TS   "."
-1000  1000  1001  1012  0     0     -                NTS  digit
-1001  -1    -1    1002  0     0     -                NTS  floatExp
-1002  1004  1003  -1    0     0     floatExp         TS   "e"
-1003  1004  -2    -1    0     0     -                TS   "E"
-1004  1005  1005  1007  0     0     -                NTS  floatExpSign
-1005  1006  -3    1012  0     0     -                NTS  digit
-1006  1006  -1    1012  0     0     -                NTS  digit
-1007  -1    1008  -1    0     0     floatExpSign     TS   "+"
-1008  -1    -2    -1    0     0     -                TS   "-"
-1009  -1    1010  -1    97    122   letter           RNG  "a"~"z"
-1010  -1    1011  -1    65    90    -                RNG  "A"~"Z"
-1011  -1    -2    -1    0     0     -                TS   "_"
-1012  -1    -2    -1    48    57    digit            RNG  "0"~"9"
+85    86    86    325   0     0     -                NTS  retConstKw
+86    87    87    235   0     0     -                NTS  volatileKw
+87    88    -3    971   0     0     -                NTS  type
+88    89    -3    1001  0     0     -                NTS  pointerDecl
+89    90    -3    92    0     0     -                NTS  externName
+90    91    -3    93    0     0     -                NTS  externParams
+91    -1    -3    -1    0     0     -                TS   ";"
+92    -1    -2    1012  0     0     externName       NTS  ident
+93    -1    94    351   0     0     externParams     NTS  voidParams
+94    -1    -2    95    0     0     -                NTS  externRealParams
+95    96    -2    -1    0     0     externRealParams TS   "("
+96    97    -3    98    0     0     -                NTS  externParamList
+97    -1    -3    -1    0     0     -                TS   ")"
+98    99    -1    103   0     0     externParamList  NTS  externParam
+99    100   101   -1    0     0     -                TS   ","
+100   99    -3    103   0     0     -                NTS  externParam
+101   102   -1    -1    0     0     -                TS   ","
+102   -1    -3    108   0     0     -                NTS  ellipsisTok
+103   104   104   234   0     0     externParam      NTS  constKw
+104   105   105   235   0     0     -                NTS  volatileKw
+105   106   -2    971   0     0     -                NTS  type
+106   107   -3    1001  0     0     -                NTS  pointerDecl
+107   -1    -1    1012  0     0     -                NTS  ident
+108   -1    -2    -1    0     0     ellipsisTok      TS   "..."
+109   110   -2    -1    0     0     enumDecl         TS   "enum"
+110   111   -3    1012  0     0     -                NTS  ident
+111   112   -3    -1    0     0     -                TS   "{"
+112   113   -3    117   0     0     -                NTS  enumItem
+113   114   115   -1    0     0     -                TS   ","
+114   113   -3    117   0     0     -                NTS  enumItem
+115   116   -3    -1    0     0     -                TS   "}"
+116   -1    -3    -1    0     0     -                TS   ";"
+117   118   -2    1012  0     0     enumItem         NTS  ident
+118   119   -1    -1    0     0     -                TS   "="
+119   -1    -3    120   0     0     -                NTS  enumValue
+120   -1    121   304   0     0     enumValue        NTS  globalNeg
+121   -1    -2    307   0     0     -                NTS  globalNumber
+122   123   -2    -1    0     0     structDecl       TS   "struct"
+123   124   -3    136   0     0     -                NTS  structName
+124   -1    -3    125   0     0     -                NTS  structTail
+125   126   130   131   0     0     structTail       NTS  structBodyOpen
+126   127   -3    137   0     0     -                NTS  structField
+127   127   128   137   0     0     -                NTS  structField
+128   129   -3    -1    0     0     -                TS   "}"
+129   -1    -3    -1    0     0     -                TS   ";"
+130   -1    -2    -1    0     0     -                TS   ";"
+131   -1    -2    -1    0     0     structBodyOpen   TS   "{"
+132   133   -2    -1    0     0     unionDecl        TS   "union"
+133   134   -3    135   0     0     -                NTS  unionName
+134   -1    -3    125   0     0     -                NTS  structTail
+135   -1    -2    1012  0     0     unionName        NTS  ident
+136   -1    -2    1012  0     0     structName       NTS  ident
+137   138   138   144   0     0     structField      NTS  fieldConstKw
+138   139   139   235   0     0     -                NTS  volatileKw
+139   140   -2    971   0     0     -                NTS  type
+140   141   -3    145   0     0     -                NTS  structDeclarator
+141   142   143   -1    0     0     -                TS   ","
+142   141   -3    145   0     0     -                NTS  structDeclarator
+143   -1    -3    -1    0     0     -                TS   ";"
+144   -1    -2    -1    0     0     fieldConstKw     TS   "const"
+145   146   -2    1001  0     0     structDeclarator NTS  pointerDecl
+146   147   -3    152   0     0     -                NTS  fieldName
+147   148   148   150   0     0     -                NTS  bitFieldWidth
+148   149   -1    243   0     0     -                NTS  arraySize
+149   -1    -1    246   0     0     -                NTS  arraySizeN
+150   151   -2    -1    0     0     bitFieldWidth    TS   ":"
+151   -1    -3    307   0     0     -                NTS  globalNumber
+152   -1    -2    1012  0     0     fieldName        NTS  ident
+153   154   159   -1    0     0     typedefDecl      TS   "typedef"
+154   155   -3    179   0     0     -                NTS  typedefType
+155   156   -3    160   0     0     -                NTS  typedefDeclarator
+156   157   158   -1    0     0     -                TS   ","
+157   156   -3    160   0     0     -                NTS  typedefDeclarator
+158   -1    -3    -1    0     0     -                TS   ";"
+159   -1    -2    165   0     0     -                NTS  fnPtrTypedef
+160   161   -2    1001  0     0     typedefDeclarator NTS  pointerDecl
+161   162   -3    208   0     0     -                NTS  typedefTargetName
+162   -1    -1    163   0     0     -                NTS  typedefArrayDims
+163   164   -2    243   0     0     typedefArrayDims NTS  arraySize
+164   164   -1    246   0     0     -                NTS  arraySizeN
+165   166   -2    -1    0     0     fnPtrTypedef     TS   "typedef"
+166   167   -3    971   0     0     -                NTS  type
+167   168   -3    1001  0     0     -                NTS  pointerDecl
+168   169   -3    177   0     0     -                NTS  fnPtrOpen
+169   170   -3    -1    0     0     -                TS   "*"
+170   170   171   1003  0     0     -                NTS  pointerStar
+171   172   -3    178   0     0     -                NTS  fnPtrName
+172   173   -3    -1    0     0     -                TS   ")"
+173   174   -3    175   0     0     -                NTS  fnPtrParams
+174   -1    -3    -1    0     0     -                TS   ";"
+175   -1    176   351   0     0     fnPtrParams      NTS  voidParams
+176   -1    -2    95    0     0     -                NTS  externRealParams
+177   -1    -2    -1    0     0     fnPtrOpen        TS   "("
+178   -1    -2    1012  0     0     fnPtrName        NTS  ident
+179   -1    180   192   0     0     typedefType      NTS  anonStructType
+180   -1    181   200   0     0     -                NTS  anonUnionType
+181   -1    182   183   0     0     -                NTS  anonEnumType
+182   -1    -2    971   0     0     -                NTS  type
+183   184   -2    -1    0     0     anonEnumType     TS   "enum"
+184   185   185   190   0     0     -                NTS  enumTagName
+185   186   -3    191   0     0     -                NTS  anonEnumOpen
+186   187   -3    117   0     0     -                NTS  enumItem
+187   188   189   -1    0     0     -                TS   ","
+188   187   -3    117   0     0     -                NTS  enumItem
+189   -1    -3    -1    0     0     -                TS   "}"
+190   -1    -2    1012  0     0     enumTagName      NTS  ident
+191   -1    -2    -1    0     0     anonEnumOpen     TS   "{"
+192   193   -2    -1    0     0     anonStructType   TS   "struct"
+193   194   194   198   0     0     -                NTS  structTagName
+194   195   -3    199   0     0     -                NTS  anonStructOpen
+195   196   -3    137   0     0     -                NTS  structField
+196   196   197   137   0     0     -                NTS  structField
+197   -1    -3    -1    0     0     -                TS   "}"
+198   -1    -2    1012  0     0     structTagName    NTS  ident
+199   -1    -2    -1    0     0     anonStructOpen   TS   "{"
+200   201   -2    -1    0     0     anonUnionType    TS   "union"
+201   202   202   206   0     0     -                NTS  unionTagName
+202   203   -3    207   0     0     -                NTS  anonUnionOpen
+203   204   -3    137   0     0     -                NTS  structField
+204   204   205   137   0     0     -                NTS  structField
+205   -1    -3    -1    0     0     -                TS   "}"
+206   -1    -2    1012  0     0     unionTagName     NTS  ident
+207   -1    -2    -1    0     0     anonUnionOpen    TS   "{"
+208   -1    -2    1012  0     0     typedefTargetName NTS  ident
+209   -1    210   211   0     0     globalDecl       NTS  externGlobalDecl
+210   -1    -2    220   0     0     -                NTS  plainGlobalDecl
+211   212   -2    -1    0     0     externGlobalDecl TS   "extern"
+212   213   213   325   0     0     -                NTS  retConstKw
+213   214   214   235   0     0     -                NTS  volatileKw
+214   215   -3    971   0     0     -                NTS  type
+215   216   -3    1001  0     0     -                NTS  pointerDecl
+216   217   -3    969   0     0     -                NTS  globalName
+217   218   219   243   0     0     -                NTS  arraySize
+218   218   219   246   0     0     -                NTS  arraySizeN
+219   -1    -3    -1    0     0     -                TS   ";"
+220   221   221   236   0     0     plainGlobalDecl  NTS  staticKw
+221   222   222   234   0     0     -                NTS  constKw
+222   223   223   235   0     0     -                NTS  volatileKw
+223   224   -2    971   0     0     -                NTS  type
+224   225   -3    228   0     0     -                NTS  globalDeclarator
+225   226   227   -1    0     0     -                TS   ","
+226   225   -3    228   0     0     -                NTS  globalDeclarator
+227   -1    -3    -1    0     0     -                TS   ";"
+228   229   -2    1001  0     0     globalDeclarator NTS  pointerDecl
+229   230   -3    969   0     0     -                NTS  globalName
+230   231   232   243   0     0     -                NTS  arraySize
+231   231   232   246   0     0     -                NTS  arraySizeN
+232   233   -1    -1    0     0     -                TS   "="
+233   -1    -3    237   0     0     -                NTS  globalInit
+234   -1    -2    -1    0     0     constKw          TS   "const"
+235   -1    -2    -1    0     0     volatileKw       TS   "volatile"
+236   -1    -2    -1    0     0     staticKw         TS   "static"
+237   -1    238   295   0     0     globalInit       NTS  globalValue
+238   -1    239   512   0     0     -                NTS  initList
+239   -1    -2    240   0     0     -                NTS  globalStringInit
+240   241   -2    -1    0     0     globalStringInit TS   """
+241   241   242   808   0     0     -                NTS  character
+242   -1    -3    -1    0     0     -                TS   """
+243   244   -2    -1    0     0     arraySize        TS   "["
+244   245   245   249   0     0     -                NTS  constSize
+245   -1    -3    -1    0     0     -                TS   "]"
+246   247   -2    -1    0     0     arraySizeN       TS   "["
+247   248   -3    249   0     0     -                NTS  constSize
+248   -1    -3    -1    0     0     -                TS   "]"
+249   -1    -2    250   0     0     constSize        NTS  ceCond
+250   251   -2    255   0     0     ceCond           NTS  ceBinary
+251   252   -1    -1    0     0     -                TS   "?"
+252   253   -3    250   0     0     -                NTS  ceCond
+253   254   -3    -1    0     0     -                TS   ":"
+254   -1    -3    250   0     0     -                NTS  ceCond
+255   256   -2    276   0     0     ceBinary         NTS  ceUnary
+256   257   -1    258   0     0     -                NTS  ceBinOp
+257   256   -3    276   0     0     -                NTS  ceUnary
+258   -1    259   -1    0     0     ceBinOp          TS   "||"
+259   -1    260   -1    0     0     -                TS   "&&"
+260   -1    261   -1    0     0     -                TS   "=="
+261   -1    262   -1    0     0     -                TS   "!="
+262   -1    263   -1    0     0     -                TS   "<="
+263   -1    264   -1    0     0     -                TS   ">="
+264   -1    265   -1    0     0     -                TS   "<<"
+265   -1    266   -1    0     0     -                TS   ">>"
+266   -1    267   -1    0     0     -                TS   "|"
+267   -1    268   -1    0     0     -                TS   "^"
+268   -1    269   -1    0     0     -                TS   "&"
+269   -1    270   -1    0     0     -                TS   "<"
+270   -1    271   -1    0     0     -                TS   ">"
+271   -1    272   -1    0     0     -                TS   "+"
+272   -1    273   -1    0     0     -                TS   "-"
+273   -1    274   -1    0     0     -                TS   "*"
+274   -1    275   -1    0     0     -                TS   "/"
+275   -1    -2    -1    0     0     -                TS   "%"
+276   276   277   278   0     0     ceUnary          NTS  ceUnOp
+277   -1    -2    282   0     0     -                NTS  cePrimary
+278   -1    279   -1    0     0     ceUnOp           TS   "-"
+279   -1    280   -1    0     0     -                TS   "+"
+280   -1    281   -1    0     0     -                TS   "~"
+281   -1    -2    -1    0     0     -                TS   "!"
+282   283   285   -1    0     0     cePrimary        TS   "("
+283   284   -3    250   0     0     -                NTS  ceCond
+284   -1    -3    -1    0     0     -                TS   ")"
+285   -1    286   288   0     0     -                NTS  ceSizeof
+286   -1    287   307   0     0     -                NTS  globalNumber
+287   -1    -2    1012  0     0     -                NTS  ident
+288   289   -2    -1    0     0     ceSizeof         TS   "sizeof"
+289   290   -3    -1    0     0     -                TS   "("
+290   291   -3    294   0     0     -                NTS  ceTypeWord
+291   291   292   294   0     0     -                NTS  ceTypeWord
+292   292   293   -1    0     0     -                TS   "*"
+293   -1    -3    -1    0     0     -                TS   ")"
+294   -1    -2    1012  0     0     ceTypeWord       NTS  ident
+295   -1    296   299   0     0     globalValue      NTS  globalFloat
+296   -1    297   307   0     0     -                NTS  globalNumber
+297   -1    298   304   0     0     -                NTS  globalNeg
+298   -1    -2    302   0     0     -                NTS  globalBool
+299   300   -2    1059  0     0     globalFloat      NTS  digit
+300   300   301   1059  0     0     -                NTS  digit
+301   -1    -3    1044  0     0     -                NTS  floatTail
+302   -1    303   -1    0     0     globalBool       TS   "true"
+303   -1    -2    -1    0     0     -                TS   "false"
+304   305   -2    -1    0     0     globalNeg        TS   "-"
+305   -1    306   299   0     0     -                NTS  globalFloat
+306   -1    -3    307   0     0     -                NTS  globalNumber
+307   309   308   1030  0     0     globalNumber     NTS  hexNumber
+308   309   -2    1039  0     0     -                NTS  decNumber
+309   -1    -1    1018  0     0     -                NTS  integerSuffix
+310   311   -2    318   0     0     funcdef          NTS  funcHead
+311   -1    312   313   0     0     -                NTS  funcBody
+312   -1    -3    317   0     0     -                NTS  protoEnd
+313   314   -2    316   0     0     funcBody         NTS  funcBodyOpen
+314   314   315   400   0     0     -                NTS  statement
+315   -1    -3    -1    0     0     -                TS   "}"
+316   -1    -2    -1    0     0     funcBodyOpen     TS   "{"
+317   -1    -2    -1    0     0     protoEnd         TS   ";"
+318   319   319   236   0     0     funcHead         NTS  staticKw
+319   320   320   67    0     0     -                NTS  modulKw
+320   321   321   325   0     0     -                NTS  retConstKw
+321   322   -2    971   0     0     -                NTS  type
+322   323   -3    1001  0     0     -                NTS  pointerDecl
+323   324   -3    966   0     0     -                NTS  defName
+324   -1    -3    326   0     0     -                NTS  funcParams
+325   -1    -2    -1    0     0     retConstKw       TS   "const"
+326   -1    327   351   0     0     funcParams       NTS  voidParams
+327   -1    328   329   0     0     -                NTS  krParams
+328   -1    -2    354   0     0     -                NTS  normalParams
+329   330   -2    336   0     0     krParams         NTS  krOpen
+330   331   -3    337   0     0     -                NTS  krName
+331   332   333   -1    0     0     -                TS   ","
+332   331   -3    337   0     0     -                NTS  krName
+333   334   -3    -1    0     0     -                TS   ")"
+334   335   -3    338   0     0     -                NTS  krDecl
+335   335   -1    338   0     0     -                NTS  krDecl
+336   -1    -2    -1    0     0     krOpen           TS   "("
+337   -1    -2    1012  0     0     krName           NTS  ident
+338   339   339   492   0     0     krDecl           NTS  registerKw
+339   340   340   234   0     0     -                NTS  constKw
+340   341   -2    971   0     0     -                NTS  type
+341   342   -3    345   0     0     -                NTS  krDeclarator
+342   343   344   -1    0     0     -                TS   ","
+343   342   -3    345   0     0     -                NTS  krDeclarator
+344   -1    -3    -1    0     0     -                TS   ";"
+345   346   -2    1001  0     0     krDeclarator     NTS  pointerDecl
+346   347   -3    348   0     0     -                NTS  krDeclName
+347   -1    -1    349   0     0     -                NTS  krArray
+348   -1    -2    1012  0     0     krDeclName       NTS  ident
+349   350   -2    -1    0     0     krArray          TS   "["
+350   -1    -3    -1    0     0     -                TS   "]"
+351   352   -2    -1    0     0     voidParams       TS   "("
+352   353   -3    -1    0     0     -                TS   "void"
+353   -1    -3    -1    0     0     -                TS   ")"
+354   355   -2    -1    0     0     normalParams     TS   "("
+355   356   -3    357   0     0     -                NTS  paramList
+356   -1    -3    -1    0     0     -                TS   ")"
+357   358   -1    363   0     0     paramList        NTS  param
+358   359   360   -1    0     0     -                TS   ","
+359   358   -3    363   0     0     -                NTS  param
+360   361   -1    -1    0     0     -                TS   ","
+361   -1    -3    362   0     0     -                NTS  funcEllipsis
+362   -1    -2    -1    0     0     funcEllipsis     TS   "..."
+363   -1    364   378   0     0     param            NTS  fnPtrParam
+364   -1    365   371   0     0     -                NTS  ptrArrayParam
+365   366   366   492   0     0     -                NTS  registerKw
+366   367   367   234   0     0     -                NTS  constKw
+367   368   368   235   0     0     -                NTS  volatileKw
+368   369   -2    971   0     0     -                NTS  type
+369   370   -3    1001  0     0     -                NTS  pointerDecl
+370   -1    -1    387   0     0     -                NTS  paramDecl
+371   372   -2    971   0     0     ptrArrayParam    NTS  type
+372   373   -3    -1    0     0     -                TS   "("
+373   374   -3    -1    0     0     -                TS   "*"
+374   375   -3    386   0     0     -                NTS  fnPtrParamName
+375   376   -3    -1    0     0     -                TS   ")"
+376   377   -3    246   0     0     -                NTS  arraySizeN
+377   377   -1    246   0     0     -                NTS  arraySizeN
+378   379   -2    971   0     0     fnPtrParam       NTS  type
+379   380   -3    1001  0     0     -                NTS  pointerDecl
+380   381   -3    177   0     0     -                NTS  fnPtrOpen
+381   382   -3    -1    0     0     -                TS   "*"
+382   382   383   1003  0     0     -                NTS  pointerStar
+383   384   -3    386   0     0     -                NTS  fnPtrParamName
+384   385   -3    -1    0     0     -                TS   ")"
+385   -1    -3    175   0     0     -                NTS  fnPtrParams
+386   -1    -2    1012  0     0     fnPtrParamName   NTS  ident
+387   388   -2    967   0     0     paramDecl        NTS  paramName
+388   -1    -1    389   0     0     -                NTS  paramArray
+389   390   -2    -1    0     0     paramArray       TS   "["
+390   391   391   249   0     0     -                NTS  constSize
+391   392   -3    -1    0     0     -                TS   "]"
+392   392   -1    393   0     0     -                NTS  paramArrayN
+393   394   -2    -1    0     0     paramArrayN      TS   "["
+394   395   395   249   0     0     -                NTS  constSize
+395   -1    -3    -1    0     0     -                TS   "]"
+396   397   -2    399   0     0     block            NTS  blockOpen
+397   397   398   400   0     0     -                NTS  statement
+398   -1    -3    -1    0     0     -                TS   "}"
+399   -1    -2    -1    0     0     blockOpen        TS   "{"
+400   -1    401   668   0     0     statement        NTS  labelStmt
+401   -1    -2    402   0     0     -                NTS  unlabeledStmt
+402   -1    403   597   0     0     unlabeledStmt    NTS  ifStmt
+403   -1    404   609   0     0     -                NTS  whileStmt
+404   -1    405   617   0     0     -                NTS  forStmt
+405   -1    406   649   0     0     -                NTS  doStmt
+406   -1    407   449   0     0     -                NTS  switchStmt
+407   -1    408   661   0     0     -                NTS  breakStmt
+408   -1    409   663   0     0     -                NTS  continueStmt
+409   -1    410   665   0     0     -                NTS  gotoStmt
+410   -1    411   593   0     0     -                NTS  returnStmt
+411   -1    412   396   0     0     -                NTS  block
+412   -1    413   586   0     0     -                NTS  emptyStmt
+413   -1    414   587   0     0     -                NTS  voidCastStmt
+414   -1    415   563   0     0     -                NTS  vaStmt
+415   -1    416   559   0     0     -                NTS  callStmt
+416   -1    417   915   0     0     -                NTS  incDecStmt
+417   -1    418   537   0     0     -                NTS  assignStmt
+418   -1    419   421   0     0     -                NTS  fnPtrVarDecl
+419   -1    420   431   0     0     -                NTS  staticVarDecl
+420   -1    -2    484   0     0     -                NTS  varDecl
+421   422   -2    971   0     0     fnPtrVarDecl     NTS  type
+422   423   -3    1001  0     0     -                NTS  pointerDecl
+423   424   -3    177   0     0     -                NTS  fnPtrOpen
+424   425   -3    -1    0     0     -                TS   "*"
+425   425   426   1003  0     0     -                NTS  pointerStar
+426   427   -3    430   0     0     -                NTS  fnPtrVarName
+427   428   -3    -1    0     0     -                TS   ")"
+428   429   -3    175   0     0     -                NTS  fnPtrParams
+429   -1    -3    -1    0     0     -                TS   ";"
+430   -1    -2    1012  0     0     fnPtrVarName     NTS  ident
+431   432   -2    236   0     0     staticVarDecl    NTS  staticKw
+432   433   433   234   0     0     -                NTS  constKw
+433   434   434   235   0     0     -                NTS  volatileKw
+434   435   -3    971   0     0     -                NTS  type
+435   436   -3    1001  0     0     -                NTS  pointerDecl
+436   437   -3    441   0     0     -                NTS  staticLocalName
+437   438   438   442   0     0     -                NTS  staticArrayDim
+438   439   440   -1    0     0     -                TS   "="
+439   440   -3    445   0     0     -                NTS  staticInit
+440   -1    -3    -1    0     0     -                TS   ";"
+441   -1    -2    1012  0     0     staticLocalName  NTS  ident
+442   443   -2    -1    0     0     staticArrayDim   TS   "["
+443   444   444   534   0     0     -                NTS  initNumber
+444   -1    -3    -1    0     0     -                TS   "]"
+445   -1    446   295   0     0     staticInit       NTS  globalValue
+446   -1    447   512   0     0     -                NTS  initList
+447   -1    -2    448   0     0     -                NTS  staticRuntimeInit
+448   -1    -2    670   0     0     staticRuntimeInit NTS  expr
+449   450   -2    457   0     0     switchStmt       NTS  switchKw
+450   451   -3    -1    0     0     -                TS   "("
+451   452   -3    458   0     0     -                NTS  switchCond
+452   453   -3    -1    0     0     -                TS   ")"
+453   454   -3    -1    0     0     -                TS   "{"
+454   454   455   460   0     0     -                NTS  caseGroup
+455   456   456   480   0     0     -                NTS  defaultGroup
+456   -1    -3    459   0     0     -                NTS  switchClose
+457   -1    -2    -1    0     0     switchKw         TS   "switch"
+458   -1    -2    670   0     0     switchCond       NTS  expr
+459   -1    -2    -1    0     0     switchClose      TS   "}"
+460   461   -2    462   0     0     caseGroup        NTS  caseLabelRun
+461   -1    -3    479   0     0     -                NTS  caseBody
+462   463   -2    464   0     0     caseLabelRun     NTS  caseLabel
+463   463   -1    464   0     0     -                NTS  caseLabel
+464   465   -2    -1    0     0     caseLabel        TS   "case"
+465   466   -3    467   0     0     -                NTS  caseValue
+466   -1    -3    -1    0     0     -                TS   ":"
+467   -1    468   1012  0     0     caseValue        NTS  ident
+468   -1    469   474   0     0     -                NTS  caseNeg
+469   -1    470   476   0     0     -                NTS  caseNumber
+470   -1    -2    471   0     0     -                NTS  caseChar
+471   472   -2    -1    0     0     caseChar         TS   "'"
+472   473   -3    777   0     0     -                NTS  charLitBody
+473   -1    -3    -1    0     0     -                TS   "'"
+474   475   -2    -1    0     0     caseNeg          TS   "-"
+475   -1    -3    476   0     0     -                NTS  caseNumber
+476   478   477   1030  0     0     caseNumber       NTS  hexNumber
+477   478   -2    1039  0     0     -                NTS  decNumber
+478   -1    -1    1018  0     0     -                NTS  integerSuffix
+479   479   -1    402   0     0     caseBody         NTS  unlabeledStmt
+480   481   -2    482   0     0     defaultGroup     NTS  defaultLabel
+481   -1    -3    479   0     0     -                NTS  caseBody
+482   483   -2    -1    0     0     defaultLabel     TS   "default"
+483   -1    -3    -1    0     0     -                TS   ":"
+484   485   485   492   0     0     varDecl          NTS  registerKw
+485   486   486   234   0     0     -                NTS  constKw
+486   487   487   235   0     0     -                NTS  volatileKw
+487   488   -2    971   0     0     -                NTS  type
+488   489   -3    493   0     0     -                NTS  varDeclarator
+489   490   491   -1    0     0     -                TS   ","
+490   489   -3    493   0     0     -                NTS  varDeclarator
+491   -1    -3    -1    0     0     -                TS   ";"
+492   -1    -2    -1    0     0     registerKw       TS   "register"
+493   -1    494   499   0     0     varDeclarator    NTS  ptrArrayDecl
+494   -1    -2    495   0     0     -                NTS  plainVarDeclarator
+495   496   -2    1001  0     0     plainVarDeclarator NTS  pointerDecl
+496   497   -3    505   0     0     -                NTS  localDecl
+497   498   -1    -1    0     0     -                TS   "="
+498   -1    -3    508   0     0     -                NTS  varInit
+499   500   -2    -1    0     0     ptrArrayDecl     TS   "("
+500   501   -3    -1    0     0     -                TS   "*"
+501   502   -3    968   0     0     -                NTS  localName
+502   503   -3    -1    0     0     -                TS   ")"
+503   504   -3    246   0     0     -                NTS  arraySizeN
+504   504   -1    246   0     0     -                NTS  arraySizeN
+505   506   -2    968   0     0     localDecl        NTS  localName
+506   507   -1    243   0     0     -                NTS  arraySize
+507   507   -1    246   0     0     -                NTS  arraySizeN
+508   -1    509   511   0     0     varInit          NTS  arrayStringInit
+509   -1    510   670   0     0     -                NTS  expr
+510   -1    -2    512   0     0     -                NTS  initList
+511   -1    -2    763   0     0     arrayStringInit  NTS  stringLit
+512   513   -2    -1    0     0     initList         TS   "{"
+513   514   516   517   0     0     -                NTS  initValue
+514   515   516   -1    0     0     -                TS   ","
+515   514   -3    517   0     0     -                NTS  initValue
+516   -1    -3    -1    0     0     -                TS   "}"
+517   -1    518   531   0     0     initValue        NTS  initFloat
+518   -1    519   534   0     0     -                NTS  initNumber
+519   -1    520   528   0     0     -                NTS  initNeg
+520   -1    521   526   0     0     -                NTS  initBool
+521   -1    522   523   0     0     -                NTS  initString
+522   -1    -2    512   0     0     -                NTS  initList
+523   524   -2    -1    0     0     initString       TS   """
+524   524   525   808   0     0     -                NTS  character
+525   -1    -3    -1    0     0     -                TS   """
+526   -1    527   -1    0     0     initBool         TS   "true"
+527   -1    -2    -1    0     0     -                TS   "false"
+528   529   -2    -1    0     0     initNeg          TS   "-"
+529   -1    530   531   0     0     -                NTS  initFloat
+530   -1    -3    534   0     0     -                NTS  initNumber
+531   532   -2    1059  0     0     initFloat        NTS  digit
+532   532   533   1059  0     0     -                NTS  digit
+533   -1    -3    1044  0     0     -                NTS  floatTail
+534   536   535   1030  0     0     initNumber       NTS  hexNumber
+535   536   -2    1039  0     0     -                NTS  decNumber
+536   -1    -1    1018  0     0     -                NTS  integerSuffix
+537   -1    538   542   0     0     assignStmt       NTS  chainAssign
+538   539   -2    936   0     0     -                NTS  target
+539   540   -3    548   0     0     -                NTS  assignop
+540   541   -3    670   0     0     -                NTS  expr
+541   -1    -3    -1    0     0     -                TS   ";"
+542   543   -2    936   0     0     chainAssign      NTS  target
+543   544   -3    548   0     0     -                NTS  assignop
+544   545   -3    936   0     0     -                NTS  target
+545   546   -3    548   0     0     -                NTS  assignop
+546   547   -3    670   0     0     -                NTS  expr
+547   -1    -3    -1    0     0     -                TS   ";"
+548   -1    549   -1    0     0     assignop         TS   "="
+549   -1    550   -1    0     0     -                TS   "+="
+550   -1    551   -1    0     0     -                TS   "-="
+551   -1    552   -1    0     0     -                TS   "*="
+552   -1    553   -1    0     0     -                TS   "/="
+553   -1    554   -1    0     0     -                TS   "%="
+554   -1    555   -1    0     0     -                TS   "<<="
+555   -1    556   -1    0     0     -                TS   ">>="
+556   -1    557   -1    0     0     -                TS   "&="
+557   -1    558   -1    0     0     -                TS   "^="
+558   -1    -2    -1    0     0     -                TS   "|="
+559   560   561   921   0     0     callStmt         NTS  call
+560   -1    -3    -1    0     0     -                TS   ";"
+561   562   -2    927   0     0     -                NTS  indirectCall
+562   -1    -3    -1    0     0     -                TS   ";"
+563   564   565   567   0     0     vaStmt           NTS  vaStartCall
+564   -1    -3    -1    0     0     -                TS   ";"
+565   566   -2    573   0     0     -                NTS  vaEndCall
+566   -1    -3    -1    0     0     -                TS   ";"
+567   568   -2    -1    0     0     vaStartCall      TS   "va_start"
+568   569   -3    -1    0     0     -                TS   "("
+569   570   -3    577   0     0     -                NTS  vaApRef
+570   571   -3    -1    0     0     -                TS   ","
+571   572   -3    578   0     0     -                NTS  vaLastName
+572   -1    -3    -1    0     0     -                TS   ")"
+573   574   -2    -1    0     0     vaEndCall        TS   "va_end"
+574   575   -3    -1    0     0     -                TS   "("
+575   576   -3    577   0     0     -                NTS  vaApRef
+576   -1    -3    -1    0     0     -                TS   ")"
+577   -1    -2    1012  0     0     vaApRef          NTS  ident
+578   -1    -2    1012  0     0     vaLastName       NTS  ident
+579   580   -2    -1    0     0     vaArgExpr        TS   "va_arg"
+580   581   -3    -1    0     0     -                TS   "("
+581   582   -3    577   0     0     -                NTS  vaApRef
+582   583   -3    -1    0     0     -                TS   ","
+583   584   -3    971   0     0     -                NTS  type
+584   585   -3    1001  0     0     -                NTS  pointerDecl
+585   -1    -3    -1    0     0     -                TS   ")"
+586   -1    -2    -1    0     0     emptyStmt        TS   ";"
+587   588   -2    590   0     0     voidCastStmt     NTS  voidCastOpen
+588   589   -3    670   0     0     -                NTS  expr
+589   -1    -3    -1    0     0     -                TS   ";"
+590   591   -2    -1    0     0     voidCastOpen     TS   "("
+591   592   -3    -1    0     0     -                TS   "void"
+592   -1    -3    -1    0     0     -                TS   ")"
+593   594   -2    -1    0     0     returnStmt       TS   "return"
+594   595   595   596   0     0     -                NTS  retVal
+595   -1    -3    -1    0     0     -                TS   ";"
+596   -1    -2    670   0     0     retVal           NTS  expr
+597   598   -2    604   0     0     ifStmt           NTS  ifKw
+598   599   -3    -1    0     0     -                TS   "("
+599   600   -3    606   0     0     -                NTS  ifCond
+600   601   -3    -1    0     0     -                TS   ")"
+601   602   -3    607   0     0     -                NTS  thenPart
+602   603   -1    605   0     0     -                NTS  elseKw
+603   -1    -3    608   0     0     -                NTS  elsePart
+604   -1    -2    -1    0     0     ifKw             TS   "if"
+605   -1    -2    -1    0     0     elseKw           TS   "else"
+606   -1    -2    670   0     0     ifCond           NTS  expr
+607   -1    -2    400   0     0     thenPart         NTS  statement
+608   -1    -2    400   0     0     elsePart         NTS  statement
+609   610   -2    614   0     0     whileStmt        NTS  whileKw
+610   611   -3    -1    0     0     -                TS   "("
+611   612   -3    615   0     0     -                NTS  whileCond
+612   613   -3    -1    0     0     -                TS   ")"
+613   -1    -3    616   0     0     -                NTS  whileBody
+614   -1    -2    -1    0     0     whileKw          TS   "while"
+615   -1    -2    670   0     0     whileCond        NTS  expr
+616   -1    -2    400   0     0     whileBody        NTS  statement
+617   618   -2    626   0     0     forStmt          NTS  forKw
+618   619   -3    -1    0     0     -                TS   "("
+619   620   620   630   0     0     -                NTS  forInit
+620   621   -3    627   0     0     -                NTS  forSep1
+621   622   622   639   0     0     -                NTS  forCond
+622   623   -3    628   0     0     -                NTS  forSep2
+623   624   624   640   0     0     -                NTS  forStep
+624   625   -3    629   0     0     -                NTS  forClose
+625   -1    -3    648   0     0     -                NTS  forBody
+626   -1    -2    -1    0     0     forKw            TS   "for"
+627   -1    -2    -1    0     0     forSep1          TS   ";"
+628   -1    -2    -1    0     0     forSep2          TS   ";"
+629   -1    -2    -1    0     0     forClose         TS   ")"
+630   631   -2    633   0     0     forInit          NTS  forInitItem
+631   632   -1    638   0     0     -                NTS  forComma
+632   631   -3    633   0     0     -                NTS  forInitItem
+633   634   636   936   0     0     forInitItem      NTS  target
+634   635   -3    548   0     0     -                NTS  assignop
+635   -1    -3    670   0     0     -                NTS  expr
+636   -1    637   896   0     0     -                NTS  postIncDec
+637   -1    -2    888   0     0     -                NTS  preIncDec
+638   -1    -2    -1    0     0     forComma         TS   ","
+639   -1    -2    670   0     0     forCond          NTS  expr
+640   641   -2    643   0     0     forStep          NTS  forStepItem
+641   642   -1    638   0     0     -                NTS  forComma
+642   641   -3    643   0     0     -                NTS  forStepItem
+643   644   646   936   0     0     forStepItem      NTS  target
+644   645   -3    548   0     0     -                NTS  assignop
+645   -1    -3    670   0     0     -                NTS  expr
+646   -1    647   896   0     0     -                NTS  postIncDec
+647   -1    -2    888   0     0     -                NTS  preIncDec
+648   -1    -2    400   0     0     forBody          NTS  statement
+649   650   -2    656   0     0     doStmt           NTS  doKw
+650   651   -3    660   0     0     -                NTS  doBody
+651   652   -3    657   0     0     -                NTS  doWhileTok
+652   653   -3    -1    0     0     -                TS   "("
+653   654   -3    658   0     0     -                NTS  doCond
+654   655   -3    -1    0     0     -                TS   ")"
+655   -1    -3    659   0     0     -                NTS  doClose
+656   -1    -2    -1    0     0     doKw             TS   "do"
+657   -1    -2    -1    0     0     doWhileTok       TS   "while"
+658   -1    -2    670   0     0     doCond           NTS  expr
+659   -1    -2    -1    0     0     doClose          TS   ";"
+660   -1    -2    400   0     0     doBody           NTS  statement
+661   662   -2    -1    0     0     breakStmt        TS   "break"
+662   -1    -3    -1    0     0     -                TS   ";"
+663   664   -2    -1    0     0     continueStmt     TS   "continue"
+664   -1    -3    -1    0     0     -                TS   ";"
+665   666   -2    -1    0     0     gotoStmt         TS   "goto"
+666   667   -3    1012  0     0     -                NTS  ident
+667   -1    -3    -1    0     0     -                TS   ";"
+668   669   -2    1012  0     0     labelStmt        NTS  ident
+669   -1    -3    -1    0     0     -                TS   ":"
+670   -1    -2    671   0     0     expr             NTS  conditionalExpr
+671   672   -2    692   0     0     conditionalExpr  NTS  orExpr
+672   673   -1    688   0     0     -                NTS  qmark
+673   674   -3    689   0     0     -                NTS  conditionalTrue
+674   675   -3    690   0     0     -                NTS  colon
+675   -1    -3    691   0     0     -                NTS  conditionalFalse
+676   -1    -2    -1    0     0     parenOpen        TS   "("
+677   -1    -2    -1    0     0     parenClose       TS   ")"
+678   679   -2    682   0     0     commaExpr        NTS  commaItem
+679   680   -1    681   0     0     -                NTS  commaTok
+680   679   -3    682   0     0     -                NTS  commaItem
+681   -1    -2    -1    0     0     commaTok         TS   ","
+682   -1    683   684   0     0     commaItem        NTS  commaAssign
+683   -1    -2    687   0     0     -                NTS  commaValue
+684   685   -2    936   0     0     commaAssign      NTS  target
+685   686   -3    548   0     0     -                NTS  assignop
+686   -1    -3    670   0     0     -                NTS  expr
+687   -1    -2    670   0     0     commaValue       NTS  expr
+688   -1    -2    -1    0     0     qmark            TS   "?"
+689   -1    -2    670   0     0     conditionalTrue  NTS  expr
+690   -1    -2    -1    0     0     colon            TS   ":"
+691   -1    -2    671   0     0     conditionalFalse NTS  conditionalExpr
+692   693   -2    696   0     0     orExpr           NTS  andExpr
+693   694   -1    695   0     0     -                NTS  orop
+694   -1    -3    692   0     0     -                NTS  orExpr
+695   -1    -2    -1    0     0     orop             TS   "||"
+696   697   -2    700   0     0     andExpr          NTS  bitOrExpr
+697   698   -1    699   0     0     -                NTS  andop
+698   -1    -3    696   0     0     -                NTS  andExpr
+699   -1    -2    -1    0     0     andop            TS   "&&"
+700   701   -2    704   0     0     bitOrExpr        NTS  bitXorExpr
+701   702   -1    703   0     0     -                NTS  bitorop
+702   -1    -3    700   0     0     -                NTS  bitOrExpr
+703   -1    -2    -1    0     0     bitorop          TS   "|"
+704   705   -2    708   0     0     bitXorExpr       NTS  bitAndExpr
+705   706   -1    707   0     0     -                NTS  bitxorop
+706   -1    -3    704   0     0     -                NTS  bitXorExpr
+707   -1    -2    -1    0     0     bitxorop         TS   "^"
+708   709   -2    712   0     0     bitAndExpr       NTS  comparison
+709   710   -1    711   0     0     -                NTS  bitandop
+710   -1    -3    708   0     0     -                NTS  bitAndExpr
+711   -1    -2    -1    0     0     bitandop         TS   "&"
+712   713   -2    715   0     0     comparison       NTS  shiftExpr
+713   714   -1    721   0     0     -                NTS  relop
+714   -1    -3    715   0     0     -                NTS  shiftExpr
+715   716   -2    727   0     0     shiftExpr        NTS  addExpr
+716   717   -1    719   0     0     -                NTS  shiftop
+717   716   -3    718   0     0     -                NTS  shiftRhs
+718   -1    -2    727   0     0     shiftRhs         NTS  addExpr
+719   -1    720   -1    0     0     shiftop          TS   "<<"
+720   -1    -2    -1    0     0     -                TS   ">>"
+721   -1    722   -1    0     0     relop            TS   "<="
+722   -1    723   -1    0     0     -                TS   ">="
+723   -1    724   -1    0     0     -                TS   "=="
+724   -1    725   -1    0     0     -                TS   "!="
+725   -1    726   -1    0     0     -                TS   "<"
+726   -1    -2    -1    0     0     -                TS   ">"
+727   728   -2    732   0     0     addExpr          NTS  term
+728   729   -1    730   0     0     -                NTS  addop
+729   728   -3    732   0     0     -                NTS  term
+730   -1    731   -1    0     0     addop            TS   "+"
+731   -1    -2    -1    0     0     -                TS   "-"
+732   733   -2    738   0     0     term             NTS  factor
+733   734   -1    735   0     0     -                NTS  mulop
+734   733   -3    738   0     0     -                NTS  factor
+735   -1    736   -1    0     0     mulop            TS   "*"
+736   -1    737   -1    0     0     -                TS   "/"
+737   -1    -2    -1    0     0     -                TS   "%"
+738   -1    739   825   0     0     factor           NTS  sizeofExpr
+739   -1    740   579   0     0     -                NTS  vaArgExpr
+740   -1    741   857   0     0     -                NTS  castExpr
+741   -1    742   888   0     0     -                NTS  preIncDec
+742   -1    743   896   0     0     -                NTS  postIncDec
+743   744   747   676   0     0     -                NTS  parenOpen
+744   745   -3    678   0     0     -                NTS  commaExpr
+745   746   -3    677   0     0     -                NTS  parenClose
+746   -1    747   762   0     0     -                NTS  postfixIndex
+747   748   750   921   0     0     -                NTS  call
+748   749   749   762   0     0     -                NTS  postfixIndex
+749   -1    750   925   0     0     -                NTS  callMember
+750   -1    751   927   0     0     -                NTS  indirectCall
+751   -1    752   1010  0     0     -                NTS  boolLit
+752   -1    753   820   0     0     -                NTS  addressRef
+753   -1    754   919   0     0     -                NTS  derefRef
+754   -1    755   949   0     0     -                NTS  varRef
+755   -1    756   774   0     0     -                NTS  charLit
+756   -1    757   1041  0     0     -                NTS  floatLit
+757   -1    758   1015  0     0     -                NTS  number
+758   759   760   763   0     0     -                NTS  stringLit
+759   -1    760   762   0     0     -                NTS  postfixIndex
+760   -1    761   818   0     0     -                NTS  posFactor
+761   -1    -2    814   0     0     -                NTS  negFactor
+762   -1    -2    958   0     0     postfixIndex     NTS  index
+763   764   -2    766   0     0     stringLit        NTS  stringPiece
+764   765   -1    769   0     0     -                NTS  stringSep
+765   764   -3    766   0     0     -                NTS  stringPiece
+766   767   -2    -1    0     0     stringPiece      TS   """
+767   767   768   808   0     0     -                NTS  character
+768   -1    -3    -1    0     0     -                TS   """
+769   769   -1    770   0     0     stringSep        NTS  stringSpace
+770   -1    771   -1    0     0     stringSpace      TS   " "
+771   -1    772   -1    0     0     -                TS   "\011"
+772   -1    773   -1    0     0     -                TS   "\015"
+773   -1    -2    -1    0     0     -                TS   "\012"
+774   775   -2    -1    0     0     charLit          TS   "'"
+775   776   -3    777   0     0     -                NTS  charLitBody
+776   -1    -3    -1    0     0     -                TS   "'"
+777   -1    778   779   0     0     charLitBody      NTS  charLitEscape
+778   -1    -2    805   0     0     -                NTS  charLitPlain
+779   780   -2    -1    0     0     charLitEscape    TS   "\134"
+780   -1    -3    781   0     0     -                NTS  charLitEscChar
+781   -1    782   794   0     0     charLitEscChar   NTS  octEscape
+782   -1    783   797   0     0     -                NTS  hexEscape
+783   -1    784   -1    0     0     -                TS   "n"
+784   -1    785   -1    0     0     -                TS   "t"
+785   -1    786   -1    0     0     -                TS   "r"
+786   -1    787   -1    0     0     -                TS   "a"
+787   -1    788   -1    0     0     -                TS   "b"
+788   -1    789   -1    0     0     -                TS   "f"
+789   -1    790   -1    0     0     -                TS   "v"
+790   -1    791   -1    0     0     -                TS   "'"
+791   -1    792   -1    0     0     -                TS   """
+792   -1    793   -1    0     0     -                TS   "?"
+793   -1    -2    -1    0     0     -                TS   "\134"
+794   795   -2    -1    48    55    octEscape        RNG  "0"~"7"
+795   796   -1    -1    48    55    -                RNG  "0"~"7"
+796   -1    -1    -1    48    55    -                RNG  "0"~"7"
+797   799   798   -1    0     0     hexEscape        TS   "x"
+798   799   -2    -1    0     0     -                TS   "X"
+799   802   800   -1    48    57    -                RNG  "0"~"9"
+800   802   801   -1    97    102   -                RNG  "a"~"f"
+801   802   -3    -1    65    70    -                RNG  "A"~"F"
+802   -1    803   -1    48    57    -                RNG  "0"~"9"
+803   -1    804   -1    97    102   -                RNG  "a"~"f"
+804   -1    -1    -1    65    70    -                RNG  "A"~"F"
+805   -1    806   -1    32    38    charLitPlain     RNG  " "~"&"
+806   -1    807   -1    40    91    -                RNG  "("~"["
+807   -1    -2    -1    93    126   -                RNG  "]"~"~"
+808   -1    809   811   0     0     character        NTS  strEscape
+809   -1    810   -1    32    33    -                RNG  " "~"!"
+810   -1    -2    -1    35    126   -                RNG  "#"~"~"
+811   812   -2    -1    0     0     strEscape        TS   "\134"
+812   -1    -3    813   0     0     -                NTS  strEscChar
+813   -1    -2    -1    32    126   strEscChar       RNG  " "~"~"
+814   817   815   -1    0     0     negFactor        TS   "-"
+815   817   816   -1    0     0     -                TS   "!"
+816   817   -2    -1    0     0     -                TS   "~"
+817   -1    -3    738   0     0     -                NTS  factor
+818   819   -2    -1    0     0     posFactor        TS   "+"
+819   -1    -3    738   0     0     -                NTS  factor
+820   821   -2    -1    0     0     addressRef       TS   "&"
+821   822   -3    1012  0     0     -                NTS  ident
+822   823   823   958   0     0     -                NTS  index
+823   824   -1    962   0     0     -                NTS  member
+824   824   -1    962   0     0     -                NTS  member
+825   826   -2    -1    0     0     sizeofExpr       TS   "sizeof"
+826   827   829   -1    0     0     -                TS   "("
+827   828   -3    830   0     0     -                NTS  sizeofArg
+828   -1    -3    -1    0     0     -                TS   ")"
+829   -1    -3    852   0     0     -                NTS  sizeofVarName
+830   -1    831   833   0     0     sizeofArg        NTS  sizeofType
+831   -1    832   852   0     0     -                NTS  sizeofVarName
+832   -1    -2    854   0     0     -                NTS  sizeofStringLit
+833   834   -2    835   0     0     sizeofType       NTS  sizeofBaseType
+834   -1    -3    1001  0     0     -                NTS  pointerDecl
+835   836   837   -1    0     0     sizeofBaseType   TS   "unsigned"
+836   -1    -3    1006  0     0     -                NTS  unsignedInt
+837   -1    838   -1    0     0     -                TS   "int"
+838   -1    839   995   0     0     -                NTS  longLongType
+839   -1    840   -1    0     0     -                TS   "long"
+840   -1    841   -1    0     0     -                TS   "char"
+841   -1    842   -1    0     0     -                TS   "short"
+842   -1    843   -1    0     0     -                TS   "bool"
+843   -1    844   -1    0     0     -                TS   "double"
+844   -1    845   -1    0     0     -                TS   "float"
+845   846   847   -1    0     0     -                TS   "struct"
+846   -1    -3    998   0     0     -                NTS  structTypeRef
+847   848   849   -1    0     0     -                TS   "union"
+848   -1    -3    997   0     0     -                NTS  unionTypeRef
+849   850   851   -1    0     0     -                TS   "enum"
+850   -1    -3    999   0     0     -                NTS  enumTypeRef
+851   -1    -2    -1    0     0     -                TS   "void"
+852   852   853   -1    0     0     sizeofVarName    TS   "*"
+853   -1    -2    1012  0     0     -                NTS  ident
+854   855   -2    766   0     0     sizeofStringLit  NTS  stringPiece
+855   856   -1    769   0     0     -                NTS  stringSep
+856   855   -3    766   0     0     -                NTS  stringPiece
+857   858   -2    -1    0     0     castExpr         TS   "("
+858   859   -3    861   0     0     -                NTS  castType
+859   860   -3    -1    0     0     -                TS   ")"
+860   -1    -3    866   0     0     -                NTS  castOperand
+861   861   862   864   0     0     castType         NTS  castQualKw
+862   863   -2    971   0     0     -                NTS  type
+863   -1    -3    1001  0     0     -                NTS  pointerDecl
+864   -1    865   -1    0     0     castQualKw       TS   "const"
+865   -1    -2    -1    0     0     -                TS   "volatile"
+866   -1    867   825   0     0     castOperand      NTS  sizeofExpr
+867   -1    868   579   0     0     -                NTS  vaArgExpr
+868   -1    869   857   0     0     -                NTS  castExpr
+869   -1    870   888   0     0     -                NTS  preIncDec
+870   -1    871   896   0     0     -                NTS  postIncDec
+871   872   874   676   0     0     -                NTS  parenOpen
+872   873   -3    678   0     0     -                NTS  commaExpr
+873   -1    -3    677   0     0     -                NTS  parenClose
+874   875   877   921   0     0     -                NTS  call
+875   876   876   762   0     0     -                NTS  postfixIndex
+876   -1    877   925   0     0     -                NTS  callMember
+877   -1    878   927   0     0     -                NTS  indirectCall
+878   -1    879   1010  0     0     -                NTS  boolLit
+879   -1    880   820   0     0     -                NTS  addressRef
+880   -1    881   919   0     0     -                NTS  derefRef
+881   -1    882   949   0     0     -                NTS  varRef
+882   -1    883   774   0     0     -                NTS  charLit
+883   -1    884   1041  0     0     -                NTS  floatLit
+884   -1    885   1015  0     0     -                NTS  number
+885   886   887   763   0     0     -                NTS  stringLit
+886   -1    887   762   0     0     -                NTS  postfixIndex
+887   -1    -2    814   0     0     -                NTS  negFactor
+888   889   890   913   0     0     preIncDec        NTS  incdecOp
+889   -1    -3    909   0     0     -                NTS  derefIncTarget
+890   891   892   913   0     0     -                NTS  incdecOp
+891   -1    -3    904   0     0     -                NTS  memberIncTarget
+892   893   894   913   0     0     -                NTS  incdecOp
+893   -1    -3    907   0     0     -                NTS  indexIncTarget
+894   895   -2    913   0     0     -                NTS  incdecOp
+895   -1    -3    1012  0     0     -                NTS  ident
+896   897   898   909   0     0     postIncDec       NTS  derefIncTarget
+897   -1    -3    913   0     0     -                NTS  incdecOp
+898   899   900   904   0     0     -                NTS  memberIncTarget
+899   -1    -3    913   0     0     -                NTS  incdecOp
+900   901   902   907   0     0     -                NTS  indexIncTarget
+901   -1    -3    913   0     0     -                NTS  incdecOp
+902   903   -2    1012  0     0     -                NTS  ident
+903   -1    -3    913   0     0     -                NTS  incdecOp
+904   905   -2    1012  0     0     memberIncTarget  NTS  ident
+905   906   -3    962   0     0     -                NTS  member
+906   -1    -1    958   0     0     -                NTS  index
+907   908   -2    1012  0     0     indexIncTarget   NTS  ident
+908   -1    -3    958   0     0     -                NTS  index
+909   910   -2    -1    0     0     derefIncTarget   TS   "("
+910   911   -3    -1    0     0     -                TS   "*"
+911   912   -3    1012  0     0     -                NTS  ident
+912   -1    -3    -1    0     0     -                TS   ")"
+913   -1    914   -1    0     0     incdecOp         TS   "++"
+914   -1    -2    -1    0     0     -                TS   "--"
+915   916   917   888   0     0     incDecStmt       NTS  preIncDec
+916   -1    -3    -1    0     0     -                TS   ";"
+917   918   -2    896   0     0     -                NTS  postIncDec
+918   -1    -3    -1    0     0     -                TS   ";"
+919   920   -2    -1    0     0     derefRef         TS   "*"
+920   -1    -3    738   0     0     -                NTS  factor
+921   922   -2    970   0     0     call             NTS  funcName
+922   923   -3    -1    0     0     -                TS   "("
+923   924   -3    932   0     0     -                NTS  argList
+924   -1    -3    -1    0     0     -                TS   ")"
+925   926   -2    962   0     0     callMember       NTS  member
+926   -1    -1    958   0     0     -                NTS  index
+927   928   -2    949   0     0     indirectCall     NTS  varRef
+928   929   -3    931   0     0     -                NTS  indCallOpen
+929   930   -3    932   0     0     -                NTS  argList
+930   -1    -3    -1    0     0     -                TS   ")"
+931   -1    -2    -1    0     0     indCallOpen      TS   "("
+932   933   -1    935   0     0     argList          NTS  arg
+933   934   -1    -1    0     0     -                TS   ","
+934   933   -3    935   0     0     -                NTS  arg
+935   -1    -2    670   0     0     arg              NTS  expr
+936   -1    937   938   0     0     target           NTS  directTarget
+937   -1    -2    947   0     0     -                NTS  indirectTarget
+938   939   -2    1012  0     0     directTarget     NTS  ident
+939   940   941   958   0     0     -                NTS  index
+940   940   941   958   0     0     -                NTS  index
+941   942   -1    962   0     0     -                NTS  member
+942   943   944   958   0     0     -                NTS  index
+943   943   944   958   0     0     -                NTS  index
+944   945   -1    962   0     0     -                NTS  member
+945   946   -1    958   0     0     -                NTS  index
+946   946   -1    958   0     0     -                NTS  index
+947   948   -2    -1    0     0     indirectTarget   TS   "*"
+948   -1    -3    738   0     0     -                NTS  factor
+949   950   -2    1012  0     0     varRef           NTS  ident
+950   951   952   958   0     0     -                NTS  index
+951   951   952   958   0     0     -                NTS  index
+952   953   -1    962   0     0     -                NTS  member
+953   954   955   958   0     0     -                NTS  index
+954   954   955   958   0     0     -                NTS  index
+955   956   -1    962   0     0     -                NTS  member
+956   957   -1    958   0     0     -                NTS  index
+957   957   -1    958   0     0     -                NTS  index
+958   959   -2    961   0     0     index            NTS  indexOpen
+959   960   -3    670   0     0     -                NTS  expr
+960   -1    -3    -1    0     0     -                TS   "]"
+961   -1    -2    -1    0     0     indexOpen        TS   "["
+962   963   964   -1    0     0     member           TS   "."
+963   -1    -3    152   0     0     -                NTS  fieldName
+964   965   -2    -1    0     0     -                TS   "->"
+965   -1    -3    152   0     0     -                NTS  fieldName
+966   -1    -2    1012  0     0     defName          NTS  ident
+967   -1    -2    1012  0     0     paramName        NTS  ident
+968   -1    -2    1012  0     0     localName        NTS  ident
+969   -1    -2    1012  0     0     globalName       NTS  ident
+970   -1    -2    1012  0     0     funcName         NTS  ident
+971   972   973   -1    0     0     type             TS   "unsigned"
+972   -1    -3    1006  0     0     -                NTS  unsignedInt
+973   974   975   -1    0     0     -                TS   "signed"
+974   -1    -3    1006  0     0     -                NTS  unsignedInt
+975   -1    976   -1    0     0     -                TS   "int"
+976   -1    977   995   0     0     -                NTS  longLongType
+977   -1    978   993   0     0     -                NTS  longDoubleType
+978   -1    979   -1    0     0     -                TS   "long"
+979   -1    980   -1    0     0     -                TS   "short"
+980   -1    981   -1    0     0     -                TS   "char"
+981   -1    982   -1    0     0     -                TS   "bool"
+982   -1    983   -1    0     0     -                TS   "double"
+983   -1    984   -1    0     0     -                TS   "float"
+984   -1    985   -1    0     0     -                TS   "va_list"
+985   986   987   -1    0     0     -                TS   "struct"
+986   -1    -3    998   0     0     -                NTS  structTypeRef
+987   988   989   -1    0     0     -                TS   "union"
+988   -1    -3    997   0     0     -                NTS  unionTypeRef
+989   990   991   -1    0     0     -                TS   "enum"
+990   -1    -3    999   0     0     -                NTS  enumTypeRef
+991   -1    992   -1    0     0     -                TS   "void"
+992   -1    -2    1000  0     0     -                NTS  typedefRef
+993   994   -2    -1    0     0     longDoubleType   TS   "long"
+994   -1    -3    -1    0     0     -                TS   "double"
+995   996   -2    -1    0     0     longLongType     TS   "long"
+996   -1    -3    -1    0     0     -                TS   "long"
+997   -1    -2    1012  0     0     unionTypeRef     NTS  ident
+998   -1    -2    1012  0     0     structTypeRef    NTS  ident
+999   -1    -2    1012  0     0     enumTypeRef      NTS  ident
+1000  -1    -2    1012  0     0     typedefRef       NTS  ident
+1001  1002  -1    1003  0     0     pointerDecl      NTS  pointerStar
+1002  1002  -1    1004  0     0     -                NTS  ptrQualKw
+1003  -1    -2    -1    0     0     pointerStar      TS   "*"
+1004  -1    1005  -1    0     0     ptrQualKw        TS   "const"
+1005  -1    -2    -1    0     0     -                TS   "volatile"
+1006  -1    1007  -1    0     0     unsignedInt      TS   "int"
+1007  -1    1008  -1    0     0     -                TS   "char"
+1008  -1    1009  -1    0     0     -                TS   "long"
+1009  -1    -2    -1    0     0     -                TS   "short"
+1010  -1    1011  -1    0     0     boolLit          TS   "true"
+1011  -1    -2    -1    0     0     -                TS   "false"
+1012  1013  -2    1056  0     0     ident            NTS  letter
+1013  1013  1014  1056  0     0     -                NTS  letter
+1014  1013  -1    1059  0     0     -                NTS  digit
+1015  1017  1016  1030  0     0     number           NTS  hexNumber
+1016  1017  -2    1039  0     0     -                NTS  decNumber
+1017  -1    -1    1018  0     0     -                NTS  integerSuffix
+1018  1019  1020  -1    0     0     integerSuffix    TS   "u"
+1019  -1    -3    -1    0     0     -                TS   "l"
+1020  1021  1022  -1    0     0     -                TS   "U"
+1021  -1    -3    -1    0     0     -                TS   "L"
+1022  1023  1024  -1    0     0     -                TS   "l"
+1023  -1    -3    -1    0     0     -                TS   "u"
+1024  1025  1026  -1    0     0     -                TS   "L"
+1025  -1    -3    -1    0     0     -                TS   "U"
+1026  -1    1027  -1    0     0     -                TS   "u"
+1027  -1    1028  -1    0     0     -                TS   "U"
+1028  -1    1029  -1    0     0     -                TS   "l"
+1029  -1    -2    -1    0     0     -                TS   "L"
+1030  1031  -2    -1    0     0     hexNumber        TS   "0"
+1031  1032  -3    1034  0     0     -                NTS  hexMark
+1032  1033  -3    1036  0     0     -                NTS  hexDigit
+1033  1033  -1    1036  0     0     -                NTS  hexDigit
+1034  -1    1035  -1    0     0     hexMark          TS   "x"
+1035  -1    -2    -1    0     0     -                TS   "X"
+1036  -1    1037  1059  0     0     hexDigit         NTS  digit
+1037  -1    1038  -1    97    102   -                RNG  "a"~"f"
+1038  -1    -2    -1    65    70    -                RNG  "A"~"F"
+1039  1040  -2    1059  0     0     decNumber        NTS  digit
+1040  1040  -1    1059  0     0     -                NTS  digit
+1041  1042  -2    1059  0     0     floatLit         NTS  digit
+1042  1042  1043  1059  0     0     -                NTS  digit
+1043  -1    -3    1044  0     0     -                NTS  floatTail
+1044  -1    1045  1046  0     0     floatTail        NTS  floatDotTail
+1045  -1    -2    1049  0     0     -                NTS  floatExp
+1046  1047  -2    -1    0     0     floatDotTail     TS   "."
+1047  1047  1048  1059  0     0     -                NTS  digit
+1048  -1    -1    1049  0     0     -                NTS  floatExp
+1049  1051  1050  -1    0     0     floatExp         TS   "e"
+1050  1051  -2    -1    0     0     -                TS   "E"
+1051  1052  1052  1054  0     0     -                NTS  floatExpSign
+1052  1053  -3    1059  0     0     -                NTS  digit
+1053  1053  -1    1059  0     0     -                NTS  digit
+1054  -1    1055  -1    0     0     floatExpSign     TS   "+"
+1055  -1    -2    -1    0     0     -                TS   "-"
+1056  -1    1057  -1    97    122   letter           RNG  "a"~"z"
+1057  -1    1058  -1    65    90    -                RNG  "A"~"Z"
+1058  -1    -2    -1    0     0     -                TS   "_"
+1059  -1    -2    -1    48    57    digit            RNG  "0"~"9"
 [END]
 
 [TESTS]
@@ -3677,6 +3764,7 @@ ACTION AFTER structField CALL tc_fieldconstend
 ACTION AFTER structDecl CALL tc_structend
 ACTION AFTER unionDecl CALL tc_unionend
 ACTION AFTER typedefTargetName CALL tc_typedeftarget
+ACTION AFTER typedefArrayDims CALL tc_typedefarray
 ACTION AFTER enumDecl CALL tc_enumdecl
 ACTION AFTER sizeofType CALL tc_sizeof
 ACTION AFTER sizeofVarName CALL tc_sizeofvar
@@ -3801,6 +3889,8 @@ static int tcRegisterStruct(const char* nameStart, const char* nameEnd);
 static void tcParseEnumBody(const char* start, const char* end);
 /* ditto: tc_fnptrvar creates the variable via the normal local
    creation. */
+/* ditto: tcCESizeofType reads the type text of a sizeof in an array size. */
+void tc_type(const char* start, const char* end);
 void tc_local(const char* start, const char* end);
 void tc_param(const char* start, const char* end);
 void tc_kropen(const char* start, const char* end);
@@ -3844,6 +3934,7 @@ static int  tcStructHasBody = 0;
 static char tcTypedefNames[MAX_TYPEDEFS][32];
 static TCType tcTypedefTypes[MAX_TYPEDEFS];
 static int  tcTypedefCount = 0;
+static int  tcTypedefJustAdded = 0;  /* 1 = the last typedef target was registered, see tc_typedefarray */
 /* ---- Function pointers -------------------------------------------------
    A function pointer type is base='F', pointers=1 (it IS a pointer, so
    tcIsPointer correctly returns 1 -- important, because backend/IR
@@ -6139,39 +6230,6 @@ static void tcCompoundAssign(void) {
 	else if (tcAssignOp[0] == '>') printf("%s", left.base == 'u' ? "USHR\n" : "SHR\n");
 	tcTypePush(tcTargetType);
 }
-/* Evaluates an array size from the raw text: numbers joined with + - *
-   (left-associative, without precedence -- entirely sufficient for size
-   specifications such as "64 + 40" or "8 * 4"). Returns the value and sets
-   *pp behind the expression. */
-/*-------------------------------------------------------------------------------------------------
- * Function:    tcConstArrayLen
- * Description: Evaluate an array size from the raw text: numbers joined with + - *
- *              (left-associative).
- * Parameter:   const char** pp                       pp
- *              const char* end                       end of the matched text
- * Return:      int                                   result
- *-------------------------------------------------------------------------------------------------*/
-static int tcConstArrayLen(const char** pp, const char* end) {
-	const char* p = *pp;
-	int v = 0, digits = 0;
-	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
-	while (p < end && *p >= '0' && *p <= '9') { v = v * 10 + (*p++ - '0'); digits = 1; }
-	if (!digits) { *pp = p; return 0; }
-	for (;;) {
-		const char* q = p;
-		int rhs = 0, rdig = 0; char op;
-		while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
-		if (q >= end || (*q != '+' && *q != '-' && *q != '*')) break;
-		op = *q++;
-		while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
-		while (q < end && *q >= '0' && *q <= '9') { rhs = rhs * 10 + (*q++ - '0'); rdig = 1; }
-		if (!rdig) break;
-		if (op == '+') v += rhs; else if (op == '-') v -= rhs; else v *= rhs;
-		p = q;
-	}
-	*pp = p;
-	return v;
-}
 /* NORMALIZE PER TARGET (2026-09-16). "int" is 32 bits wide on both
    targets, but "long" in the compiler itself is not: 64 on the Mac, 32 on
    the 68030. Without the clamp below the same source produced two
@@ -6267,6 +6325,291 @@ static const char* tcNameEnd(const char* s, const char* e) {
 static const char* tcSkipWs(const char* p, const char* e) {
 	while (p < e && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	return p;
+}
+/* CONSTANT EXPRESSIONS IN ARRAY SIZES (2026-12-01). The former evaluator
+   knew only decimal numbers joined with + - * and computed them from left
+   to right WITHOUT precedence: "char a[2 + 3 * 4];" got 20 elements instead
+   of 14, silently. A size in parentheses ("char a[(2 + 3)];", what every
+   macro yields) and the compile-time checks of the form
+   "typedef char Check[(sizeof(T) <= 0x200) ? 1 : -1];" failed. Now a full
+   integer constant expression of C is read from the raw text: numbers
+   (decimal and hex, with suffixes, as tcNum), enum constants, parentheses,
+   sizeof(type), the unary operators - + ~ !, all binary operators with the
+   precedence of C, and ?:. The values are computed in long; the unsigned
+   rules of C are not applied (see KNOWN_BUGS #4) -- for sizes and the
+   comparisons of compile-time checks this makes no difference.
+   sizeof of a type with a pointer part depends on the target (P = 4 on
+   the 68k, 8 on ARM64), but the size of an array must be ONE number in the
+   IR. The expression is therefore evaluated with both pointer sizes, as the
+   struct layout does (tcPtrN), and a size that differs is reported instead
+   of being fixed for one target. */
+static int tcCEPtr = TC_PTR_SMALL;  /* pointer size for sizeof during the evaluation */
+static int tcCEPtrUsed = 0;         /* 1 = a sizeof with a pointer part was evaluated */
+static int tcCEBad = 0;             /* 1 = not an integer constant expression (reported) */
+static long tcCECond(const char** pp, const char* end);
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcCEFail
+ * Description: Report that an array size is not an integer constant expression (once per
+ *              evaluation).
+ * Parameter:   const char* what                      description of the problem
+ *              const char* s                         start of the offending text
+ *              const char* e                         end of the offending text
+ * Return:      long                                  always 0
+ *-------------------------------------------------------------------------------------------------*/
+static long tcCEFail(const char* what, const char* s, const char* e) {
+	if (!tcCEBad) {
+		tcErrAt(parserActionAt);
+		fprintf(stderr, "array size: %s '%.*s'\n", what, (int)(e - s > 24 ? 24 : e - s), s);
+		actionErrors++;
+	}
+	tcCEBad = 1;
+	return 0;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcCEIdChar
+ * Description: Check whether c can be part of an identifier.
+ * Parameter:   char c                                character
+ * Return:      int                                   1 if true, 0 otherwise
+ *-------------------------------------------------------------------------------------------------*/
+static int tcCEIdChar(char c) {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcCESizeofType
+ * Description: Size of the type named in s..e (type words, then optional stars) for the current
+ *              pointer size tcCEPtr. Reuses tc_type and restores the declaration state it changes.
+ * Parameter:   const char* s                         start of the type text
+ *              const char* e                         end of the type text
+ * Return:      long                                  size in bytes
+ *-------------------------------------------------------------------------------------------------*/
+static long tcCESizeofType(const char* s, const char* e) {
+	TCType saved = tcCurrentType;
+	int savedBase = tcBasePointers;
+	TCType t;
+	const char* te = e;
+	const char* we;
+	int ptrs = 0;
+	long size;
+	s = tcSkipWs(s, e);
+	/* qualifiers do not change the size */
+	for (;;) {
+		we = s;
+		while (we < e && tcCEIdChar(*we)) we++;
+		if (tcEqSpan(s, we, "const") || tcEqSpan(s, we, "volatile")) s = tcSkipWs(we, e);
+		else break;
+	}
+	while (te > s && (te[-1] == '*' || te[-1] == ' ' || te[-1] == '\t' || te[-1] == '\n' || te[-1] == '\r')) {
+		if (te[-1] == '*') ptrs++;
+		te--;
+	}
+	we = s;
+	while (we < te && tcCEIdChar(*we)) we++;
+	if (we == s) return tcCEFail("sizeof needs a type name, got", s, e);
+	/* sizeof(variable) is not read here; only type names are accepted. */
+	if (!tcEqSpan(s, we, "unsigned") && !tcEqSpan(s, we, "signed") && !tcEqSpan(s, we, "int") &&
+	    !tcEqSpan(s, we, "long") && !tcEqSpan(s, we, "short") && !tcEqSpan(s, we, "char") &&
+	    !tcEqSpan(s, we, "bool") && !tcEqSpan(s, we, "double") && !tcEqSpan(s, we, "float") &&
+	    !tcEqSpan(s, we, "void") && !tcEqSpan(s, we, "struct") && !tcEqSpan(s, we, "union") &&
+	    !tcEqSpan(s, we, "enum") && tcLookupTypedef(s, we) < 0)
+		return tcCEFail("sizeof needs a type name, got", s, e);
+	tc_type(s, te);
+	t = tcCurrentType;
+	tcCurrentType = saved;
+	tcBasePointers = savedBase;
+	if (t.base == '?') { tcCEBad = 1; return 0; }
+	if (ptrs > 0 || t.pointers) { tcCEPtrUsed = 1; return tcCEPtr; }
+	if (t.base == 's') {
+		if (tcStructByteSizeN[t.structId - 1]) tcCEPtrUsed = 1;
+		return tcStructByteSizeK[t.structId - 1] + (long)tcStructByteSizeN[t.structId - 1] * tcCEPtr;
+	}
+	if (t.base == 'v') return tcCEFail("sizeof of", s, e);
+	size = (t.base == 'c' || t.base == 'b') ? 1 : t.base == 'h' ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4;
+	return size;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcCEPrimary
+ * Description: Read a unary expression of a constant expression: unary operator, parentheses,
+ *              sizeof(type), number or enum constant.
+ * Parameter:   const char** pp                       position, set behind the expression
+ *              const char* end                       end of the text
+ * Return:      long                                  value
+ *-------------------------------------------------------------------------------------------------*/
+static long tcCEPrimary(const char** pp, const char* end) {
+	const char* p = tcSkipWs(*pp, end);
+	const char* q;
+	long v;
+	int ec;
+	if (p >= end) return tcCEFail("expression expected at", p, end);
+	if (*p == '-' || *p == '+' || *p == '~' || *p == '!') {
+		char op = *p;
+		*pp = p + 1;
+		v = tcCEPrimary(pp, end);
+		if (op == '-') return -v;
+		if (op == '~') return ~v;
+		if (op == '!') return !v;
+		return v;
+	}
+	if (*p == '(') {
+		*pp = p + 1;
+		v = tcCECond(pp, end);
+		p = tcSkipWs(*pp, end);
+		if (p >= end || *p != ')') return tcCEFail("')' expected at", p, end);
+		*pp = p + 1;
+		return v;
+	}
+	if (*p >= '0' && *p <= '9') {
+		q = p;
+		while (q < end && tcCEIdChar(*q)) q++;
+		*pp = q;
+		return tcNum(p, q);
+	}
+	q = p;
+	while (q < end && tcCEIdChar(*q)) q++;
+	if (q == p) return tcCEFail("unexpected text", p, end);
+	if (tcEqSpan(p, q, "sizeof")) {
+		const char* ts;
+		int depth = 0;
+		q = tcSkipWs(q, end);
+		if (q >= end || *q != '(') return tcCEFail("sizeof needs a type name in parentheses at", q, end);
+		ts = q + 1;
+		while (q < end) {
+			if (*q == '(') depth++;
+			else if (*q == ')') { depth--; if (depth == 0) break; }
+			q++;
+		}
+		if (q >= end) return tcCEFail("')' expected at", ts, end);
+		*pp = q + 1;
+		return tcCESizeofType(ts, q);
+	}
+	ec = tcLookupEnumConst(p, q);
+	if (ec < 0) return tcCEFail("not a constant", p, q);
+	*pp = q;
+	return tcEnumConstValues[ec];
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcCEBinOp
+ * Description: Recognize a binary operator at p and return its C precedence (10 = * / %, down to
+ *              1 = ||) and length, or 0 if there is none.
+ * Parameter:   const char* p                         current position
+ *              const char* end                       end of the text
+ *              int* len                              receives the operator length
+ * Return:      int                                   precedence, 0 if no binary operator
+ *-------------------------------------------------------------------------------------------------*/
+static int tcCEBinOp(const char* p, const char* end, int* len) {
+	char c = p < end ? *p : 0;
+	char d = p + 1 < end ? p[1] : 0;
+	*len = 2;
+	if (c == '|' && d == '|') return 1;
+	if (c == '&' && d == '&') return 2;
+	if ((c == '=' || c == '!') && d == '=') return 6;
+	if ((c == '<' || c == '>') && d == '=') return 7;
+	if ((c == '<' && d == '<') || (c == '>' && d == '>')) return 8;
+	*len = 1;
+	if (c == '|') return 3;
+	if (c == '^') return 4;
+	if (c == '&') return 5;
+	if (c == '<' || c == '>') return 7;
+	if (c == '+' || c == '-') return 9;
+	if (c == '*' || c == '/' || c == '%') return 10;
+	return 0;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcCEBinary
+ * Description: Read a chain of binary operators with at least precedence minPrec (precedence
+ *              climbing, left-associative).
+ * Parameter:   const char** pp                       position, set behind the expression
+ *              const char* end                       end of the text
+ *              int minPrec                           lowest precedence to accept
+ * Return:      long                                  value
+ *-------------------------------------------------------------------------------------------------*/
+static long tcCEBinary(const char** pp, const char* end, int minPrec) {
+	long lhs = tcCEPrimary(pp, end);
+	for (;;) {
+		const char* p = tcSkipWs(*pp, end);
+		const char* opAt = p;
+		int len;
+		int prec = tcCEBinOp(p, end, &len);
+		long rhs;
+		if (prec == 0 || prec < minPrec || tcCEBad) break;
+		*pp = p + len;
+		rhs = tcCEBinary(pp, end, prec + 1);
+		if (opAt[0] == '|' && len == 2) lhs = lhs || rhs;
+		else if (opAt[0] == '&' && len == 2) lhs = lhs && rhs;
+		else if (opAt[0] == '=') lhs = lhs == rhs;
+		else if (opAt[0] == '!') lhs = lhs != rhs;
+		else if (opAt[0] == '<' && len == 2 && opAt[1] == '=') lhs = lhs <= rhs;
+		else if (opAt[0] == '>' && len == 2 && opAt[1] == '=') lhs = lhs >= rhs;
+		else if (opAt[0] == '<' && len == 2) lhs = lhs << rhs;
+		else if (opAt[0] == '>' && len == 2) lhs = lhs >> rhs;
+		else if (opAt[0] == '<') lhs = lhs < rhs;
+		else if (opAt[0] == '>') lhs = lhs > rhs;
+		else if (opAt[0] == '|') lhs = lhs | rhs;
+		else if (opAt[0] == '^') lhs = lhs ^ rhs;
+		else if (opAt[0] == '&') lhs = lhs & rhs;
+		else if (opAt[0] == '+') lhs = lhs + rhs;
+		else if (opAt[0] == '-') lhs = lhs - rhs;
+		else if (opAt[0] == '*') lhs = lhs * rhs;
+		else if (rhs == 0) return tcCEFail("division by zero in", opAt, *pp);
+		else if (opAt[0] == '/') lhs = lhs / rhs;
+		else lhs = lhs % rhs;
+	}
+	return lhs;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcCECond
+ * Description: Read a conditional expression "a ? b : c" (or just a binary expression).
+ * Parameter:   const char** pp                       position, set behind the expression
+ *              const char* end                       end of the text
+ * Return:      long                                  value
+ *-------------------------------------------------------------------------------------------------*/
+static long tcCECond(const char** pp, const char* end) {
+	long c = tcCEBinary(pp, end, 1);
+	long a;
+	long b;
+	const char* p = tcSkipWs(*pp, end);
+	if (p >= end || *p != '?' || tcCEBad) return c;
+	*pp = p + 1;
+	a = tcCECond(pp, end);
+	p = tcSkipWs(*pp, end);
+	if (p >= end || *p != ':') return tcCEFail("':' expected at", p, end);
+	*pp = p + 1;
+	b = tcCECond(pp, end);
+	return c ? a : b;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcConstArrayLen
+ * Description: Evaluate an array size (an integer constant expression) from the raw text. "[]"
+ *              gives 0 and leaves *pp unchanged. On an error the error is reported, *pp stays at
+ *              the start and the result is -1.
+ * Parameter:   const char** pp                       position, set behind the expression
+ *              const char* end                       end of the matched text
+ * Return:      int                                   value
+ *-------------------------------------------------------------------------------------------------*/
+static int tcConstArrayLen(const char** pp, const char* end) {
+	const char* start = tcSkipWs(*pp, end);
+	const char* p = start;
+	long v;
+	tcCEBad = 0;
+	if (p >= end || *p == ']') { *pp = p; return 0; }
+	tcCEPtrUsed = 0;
+	tcCEPtr = TC_PTR_SMALL;
+	v = tcCECond(&p, end);
+	if (!tcCEBad && tcCEPtrUsed) {
+		const char* p8 = start;
+		long v8;
+		tcCEPtr = TC_PTR_LARGE;
+		v8 = tcCECond(&p8, end);
+		tcCEPtr = TC_PTR_SMALL;
+		if (!tcCEBad && v8 != v) {
+			tcErrAt(parserActionAt);
+			fprintf(stderr, "array size depends on the pointer size of the target (%ld or %ld)\n", v, v8);
+			actionErrors++;
+			tcCEBad = 1;
+		}
+	}
+	if (tcCEBad) { *pp = start; return -1; }
+	*pp = tcSkipWs(p, end);
+	return (int)v;
 }
 /* CHAINED MEMBER ACCESS (2026-09-16): "p->n->v", "a.n->v".
    Emits the whole chain itself instead of hooking into the branching of
@@ -9116,10 +9459,20 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	int arrayLen = 0;
 	int arrayNDims = 1;
 	int arrayDims[TC_MAXDIMS - 1];
+	int isConst = 0;
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	if (end - p >= 6 && p[0] == 'e' && p[1] == 'x' && p[2] == 't' && p[3] == 'e' && p[4] == 'r' && p[5] == 'n') {
 		p += 6;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+	}
+	/* "extern const T x;" / "extern volatile T x;" (2026-12-01). const has the
+	   same meaning as for a defined global (see tcGlobalOne); volatile needs
+	   nothing, see volatileKw in qcc.ebnf. */
+	for (;;) {
+		ne = tcWordEnd(p, end);
+		if (tcEqSpan(p, ne, "const")) isConst = 1;
+		else if (!tcEqSpan(p, ne, "volatile")) break;
+		p = tcSkipWs(ne, end);
 	}
 	if (end - p >= 8 && strncmp(p, "unsigned", 8) == 0) {
 		const char* q; const char* qe;
@@ -9215,8 +9568,9 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	if (tcLookupGlobal(name, name + n) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate global '%s'\n", name); actionErrors++; return; }
 	if (tcGlobalCount >= MAX_GLOBALS) { tcErrAt(start); fprintf(stderr, "too many globals\n"); actionErrors++; return; }
 	tcCopy(tcGlobalNames[tcGlobalCount], name, name + n);
+	if (isConst && type.pointers) type.pointeeConst = 1;
 	tcGlobalTypes[tcGlobalCount] = type;
-	tcGlobalConst[tcGlobalCount] = 0;
+	tcGlobalConst[tcGlobalCount] = isConst && !type.pointers;
 	tcGlobalArrayNDims[tcGlobalCount] = arrayNDims;
 	for (n = 0; n < arrayNDims - 1; n++) tcGlobalArrayDims[tcGlobalCount][n] = arrayDims[n];
 	tcGlobalIsStatic[tcGlobalCount] = 0;
@@ -13347,27 +13701,42 @@ void tc_structfield(const char* start, const char* end) {
 		while (p > start && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p--;
 	}
 	fieldEnd = p + 1;
-	/* "*" as a stop character too (2026-07-25, pointer fields): covers both
-	   "T* name" and "T *name", analogous to tc_typedefend. */
-	while (p > start && *(p - 1) != ' ' && *(p - 1) != '\t' && *(p - 1) != '*') p--;
+	/* The field name is read FORWARD from the start of the declarator (span
+	   "*name[dims]"): skip the stars and their qualifiers, then the name
+	   (2026-12-01). The former backward search took the last word before the
+	   end and read the array size as plain decimal digits: "char a[0x10];"
+	   became a scalar field and "char a[8 + 8];" a field named "8]", both
+	   without a message. The size now goes through tcConstArrayLen like every
+	   other array size. */
+	p = tcSkipWs(start, fieldEnd);
+	for (;;) {
+		const char* we;
+		if (p < fieldEnd && *p == '*') { p = tcSkipWs(p + 1, fieldEnd); continue; }
+		we = tcWordEnd(p, fieldEnd);
+		if (tcEqSpan(p, we, "const") || tcEqSpan(p, we, "volatile")) { p = tcSkipWs(we, fieldEnd); continue; }
+		break;
+	}
 	fieldStart = p;
-	bracket = fieldStart;
-	while (bracket < fieldEnd && *bracket != '[') bracket++;
-	if (bracket < fieldEnd) {
+	while (p < fieldEnd && tcCEIdChar(*p)) p++;
+	bracket = tcSkipWs(p, fieldEnd);
+	if (bitWidth == 0 && bracket < fieldEnd && *bracket == '[') {
 		const char* q = bracket + 1;
-		while (q < fieldEnd && *q >= '0' && *q <= '9') arrayLen = arrayLen * 10 + (*q++ - '0');
+		arrayLen = tcConstArrayLen(&q, fieldEnd);
+		if (!tcCEBad && arrayLen <= 0) { tcErrAt(start); fprintf(stderr, "array size must be positive\n"); actionErrors++; }
+		if (tcCEBad || arrayLen <= 0) arrayLen = 1;
 		/* optional SECOND dimension ("char args[6][64];"): arrayLen becomes the
 		   TOTAL element count (6*64), rowLen remembers the row length (64), so
 		   that "x.field[i]" later jumps by whole ROWS instead of elements. */
-		while (q < fieldEnd && (*q == ']' || *q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+		if (q < fieldEnd && *q == ']') q = tcSkipWs(q + 1, fieldEnd);
 		if (q < fieldEnd && *q == '[') {
-			int dim2 = 0;
+			int dim2;
 			q++;
-			while (q < fieldEnd && *q >= '0' && *q <= '9') dim2 = dim2 * 10 + (*q++ - '0');
+			dim2 = tcConstArrayLen(&q, fieldEnd);
+			if (!tcCEBad && dim2 <= 0) { tcErrAt(start); fprintf(stderr, "array size must be positive\n"); actionErrors++; }
 			if (dim2 > 0) { rowLen = dim2; arrayLen = arrayLen * dim2; }
 		}
-		fieldEnd = bracket;
 	}
+	fieldEnd = p;
 	if (tcStructBuildFieldCount < MAX_STRUCT_FIELDS) {
 		tcStructBuildFieldTypes[tcStructBuildFieldCount] = tcCurrentType;
 		/* As for variables (tc_local): for a POINTER const makes the pointee
@@ -13733,6 +14102,7 @@ ROUTINE C tc_typedeftarget
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 void tc_typedeftarget(const char* start, const char* end) {
+	tcTypedefJustAdded = 0;
 	if (tcTypedefCount >= MAX_TYPEDEFS) { tcErrAt(start); fprintf(stderr, "too many typedefs\n"); actionErrors++; return; }
 	if (tcLookupTypedef(start, end) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate typedef '%.*s'\n", (int)(end - start), start); actionErrors++; return; }
 	if (tcAnonStructPending) {
@@ -13756,6 +14126,43 @@ void tc_typedeftarget(const char* start, const char* end) {
 	tcTypedefTypes[tcTypedefCount] = tcCurrentType;
 	tcCopy(tcTypedefNames[tcTypedefCount], start, end);
 	tcTypedefCount++;
+	tcTypedefJustAdded = 1;
+}
+END
+ROUTINE C tc_typedefarray
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_typedefarray
+ * Description: ACTION routine, called after the grammar rule typedefArrayDims has been
+ *              recognized. Array typedef (2026-12-01): every dimension is evaluated and must be
+ *              positive -- this is what makes "typedef char Check[cond ? 1 : -1];" a compile-time
+ *              check. QCC has no array types, so the typedef name just registered by
+ *              tc_typedeftarget is removed again; a later use reports an unknown type name
+ *              instead of silently treating the name as its element type.
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tc_typedefarray(const char* start, const char* end) {
+	const char* p = start;
+	int len;
+	if (tcTypedefJustAdded) { tcTypedefCount--; tcTypedefJustAdded = 0; }
+	p = tcSkipWs(p, end);
+	while (p < end && *p == '[') {
+		const char* dim = tcSkipWs(p + 1, end);
+		p = dim;
+		len = tcConstArrayLen(&p, end);
+		/* tcCEBad, not len < 0: a failed check yields exactly -1 as well */
+		if (tcCEBad) return;
+		if (p >= end || *p != ']') { tcErrAt(start); fprintf(stderr, "bad array declaration\n"); actionErrors++; return; }
+		if (len <= 0) {
+			tcErrAt(start);
+			if (*dim == ']') fprintf(stderr, "array typedef without a size\n");
+			else fprintf(stderr, "array size must be positive (%d; a failed compile-time check?)\n", len);
+			actionErrors++;
+			return;
+		}
+		p = tcSkipWs(p + 1, end);
+	}
 }
 END
 ROUTINE C tc_enumdecl

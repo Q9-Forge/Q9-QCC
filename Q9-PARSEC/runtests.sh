@@ -2208,6 +2208,30 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'int g[3] =
 { 1,
   2, 3 }; int main(){ putint(g[2]); }' '3'
+		# Q3/Q5: an array size is a full integer constant expression. The former
+		# evaluator computed "2 + 3 * 4" from left to right (20), read struct field
+		# sizes as decimal digits only ("[0x10]" became a scalar field) and failed on
+		# parentheses, sizeof and ?:.
+		tc_check 'int main(){ char a[2 + 3 * 4]; putint(sizeof(a)); }' '14'
+		tc_check 'struct S { char a[(2 + 3)]; char b[0x10]; char c[8 + 8]; }; int main(){ putint(sizeof(struct S)); }' '37'
+		tc_check 'enum E { N = 3 }; int g[(N << 2) | 1]; int main(){ putint(sizeof(g) / sizeof(int)); }' '13'
+		tc_check 'struct S { int a; char b[10]; }; typedef char Fits[(sizeof(struct S) <= 16) ? 1 : -1]; int main(){ putint(sizeof(struct S)); }' '14'
+		tc_check 'int g[sizeof(long) + sizeof(short) + sizeof(char)]; int main(){ putint(sizeof(g)); }' '28'
+		tc_check 'struct S { char a[(1 ? 4 : 0)]; int b; }; int main(){ struct S s; s.b = 9; s.a[3] = 2; putint(s.b + s.a[3]); }' '11'
+		# a failed compile-time check, a target-dependent size and a variable are
+		# REPORTED; an array typedef name is no type (QCC has no array types)
+		for src in 'typedef char Fits[(4 <= 3) ? 1 : -1]; int main(){ return 0; }' \
+		           'struct P { char* p; }; typedef char Fits[sizeof(struct P) == 4 ? 1 : -1]; int main(){ return 0; }' \
+		           'int n; int g[n]; int main(){ return 0; }' \
+		           'typedef char Chk[4]; Chk x; int main(){ return 0; }'; do
+			if build/qcc_p "$src" 2>/dev/null | tail -1 | grep -q '^SEMERR$'; then :
+			else echo "FAIL  qcc: array size not reported: [$src]"; tcfail=1; fail=1; fi
+		done
+		# extern with const/volatile failed silently; const on an extern variable
+		# protects it like a defined const global
+		tc_check 'const int k = 5; extern const int k2; volatile int v; extern volatile int v2; extern const char *msg(void); int main(){ putint(k); }' '5'
+		if build/qcc_p 'extern const int x; void f(void){ x = 1; } int main(){ return 0; }' 2>&1 | grep -q 'cannot assign to const'; then :
+		else echo "FAIL  qcc: assignment to an extern const variable not reported"; tcfail=1; fail=1; fi
 		[ $tcfail -eq 0 ] && echo "ok    qcc: $tccount programs incl. pointers, for/do-while/break/continue, structs (mixed field types, anonymous in typedef, array fields incl. direct p.field[i] indexing, pointer fields incl. direct indexing THROUGH them, arrays of structs incl. arr[i].field and ptr[i].field, global struct variables/arrays/pointers)/typedef/enum, sizeof/++/--/switch/casts/const/static (incl. non-constant runtime initializer)/pointee constness/void/void*/multi-dimensional arrays (up to TC_MAXDIMS)/extern/string literals (incl. array initializers and direct indexing) -> qccvm correct"
 	else
 		echo "FAIL  qcc: build/qcc/qcc_p.c does not compile"; fail=1
