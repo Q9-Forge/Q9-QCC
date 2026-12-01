@@ -612,7 +612,13 @@ fnPtrVarName = ident .
 staticVarDecl   = staticKw [ constKw ] [ volatileKw ] type pointerDecl staticLocalName [ staticArrayDim ] [ "=" staticInit ] ";" .
 staticLocalName = ident .
 staticArrayDim  = "[" [ initNumber ] "]" .
-staticInit      = globalValue | initList | staticRuntimeInit .
+/* STRING INITIALIZER ON A STATIC LOCAL (2026-12-01): "static const char
+   m[] = "abc";" went through staticRuntimeInit and was rejected. The
+   actionless globalStringInit (one literal, as for a global) comes before
+   the expression; tc_staticlocal hands the declaration to tcGlobalOne, so the
+   array gets GINIT data and a pointer a GINITADDR, without a run-once
+   guard. */
+staticInit      = globalValue | initList | globalStringInit | staticRuntimeInit .
 staticRuntimeInit = expr .
 
 switchStmt   = switchKw "(" switchCond ")" "{" { caseGroup } [ defaultGroup ] switchClose .

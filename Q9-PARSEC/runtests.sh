@@ -2235,6 +2235,14 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'int main(){ int x = 12; int a = 3; int b = 2; putint(x / (a) * b); }' '8'
 		tc_check 'typedef int T; typedef struct { int v; } S, *PS; int main(){ int x = 3; int *p = &x; S s; PS q = &s; s.v = 4; putint((T) *p + (T) -1); putint((PS) q == q); }' '2\n1'
 		tc_check68 'int f(int s){ return (s) * 4 - (s) - 1; } int main(){ putint(f(5)); }' '14'
+		# Q7: a string literal on a static local array (and pointer) becomes data of the
+		# hidden global, as for a global; the value persists across calls.
+		tc_check 'int f(int i){ static const unsigned char m[] = "abc"; return m[i]; } int main(){ putint(f(1)); putint(sizeof("abc")); }' '98\n4'
+		tc_check 'int f(int i){ static char m[8] = "hi"; m[i] = m[i] + 1; return m[i]; } int main(){ putint(f(0)); putint(f(0)); putint(f(5)); }' '105\n106\n1'
+		# (the 68k simulator knows no "#symbol" operand, so the pointer form is checked
+		# through qccvm only, as for a global char* with a string)
+		tc_check68 'int f(int i){ static const unsigned char m[] = "abc"; return m[i]; } int main(){ putint(f(2)); }' '99'
+		tc_check 'int f(int i){ static const char *p = "xyz"; return p[i]; } int main(){ putint(f(2)); }' '122'
 		# extern with const/volatile failed silently; const on an extern variable
 		# protects it like a defined const global
 		tc_check 'const int k = 5; extern const int k2; volatile int v; extern volatile int v2; extern const char *msg(void); int main(){ putint(k); }' '5'
