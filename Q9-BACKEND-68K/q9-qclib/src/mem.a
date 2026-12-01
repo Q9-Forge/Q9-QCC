@@ -3,7 +3,7 @@
 *
 * Description: ABI adapters for realloc, free, malloc and calloc; the C bodies are in mem.c.
 * Owner:       afoe / cla
-* Version:     0.20
+* Version:     0.21
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -14,6 +14,8 @@
 * 26-09-07| 0.10| Initial version                                                          | afoe
 * 26-09-11| 0.11| English source header                                                    | cla
 * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+* 26-12-02| 0.21| free, malloc: the argument replaces the return address slot; each call  | cla
+*         |     | left 4 bytes on the stack                                                |
 *---------+-----+--------------------------------------------------------------------------+------
 
 * Adapter scheme: on entry d0 holds argument 1, d1 argument 2 and further arguments follow the
@@ -51,7 +53,7 @@ realloc:
 *-------------------------------------------------------------------------------------------------
 free:
          move.l  (a7),a1
-         move.l  d0,-(a7)
+         move.l  d0,(a7)                 * the argument replaces the return address slot
          move.l  a1,-(a7)
          pea     4(a7)
          bsr     tc_qm_free
@@ -69,7 +71,7 @@ free:
 *-------------------------------------------------------------------------------------------------
 malloc:
          move.l  (a7),a1
-         move.l  d0,-(a7)
+         move.l  d0,(a7)                 * the argument replaces the return address slot
          move.l  a1,-(a7)
          pea     4(a7)
          bsr     tc_qm_malloc
