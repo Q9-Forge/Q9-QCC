@@ -2660,6 +2660,20 @@ static int tcCEIdChar(char c) {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
 /*-------------------------------------------------------------------------------------------------
+ * Function:    tcIsTypeKeyword
+ * Description: Check whether s..e is a keyword that starts a type name.
+ * Parameter:   const char* s                         start of the word
+ *              const char* e                         end of the word
+ * Return:      int                                   1 if true, 0 otherwise
+ *-------------------------------------------------------------------------------------------------*/
+static int tcIsTypeKeyword(const char* s, const char* e) {
+	return tcEqSpan(s, e, "unsigned") || tcEqSpan(s, e, "signed") || tcEqSpan(s, e, "int") ||
+	       tcEqSpan(s, e, "long") || tcEqSpan(s, e, "short") || tcEqSpan(s, e, "char") ||
+	       tcEqSpan(s, e, "bool") || tcEqSpan(s, e, "double") || tcEqSpan(s, e, "float") ||
+	       tcEqSpan(s, e, "void") || tcEqSpan(s, e, "struct") || tcEqSpan(s, e, "union") ||
+	       tcEqSpan(s, e, "enum") || tcEqSpan(s, e, "va_list");
+}
+/*-------------------------------------------------------------------------------------------------
  * Function:    tcCESizeofType
  * Description: Size of the type named in s..e (type words, then optional stars) for the current
  *              pointer size tcCEPtr. Reuses tc_type and restores the declaration state it changes.
@@ -2691,11 +2705,7 @@ static long tcCESizeofType(const char* s, const char* e) {
 	while (we < te && tcCEIdChar(*we)) we++;
 	if (we == s) return tcCEFail("sizeof needs a type name, got", s, e);
 	/* sizeof(variable) is not read here; only type names are accepted. */
-	if (!tcEqSpan(s, we, "unsigned") && !tcEqSpan(s, we, "signed") && !tcEqSpan(s, we, "int") &&
-	    !tcEqSpan(s, we, "long") && !tcEqSpan(s, we, "short") && !tcEqSpan(s, we, "char") &&
-	    !tcEqSpan(s, we, "bool") && !tcEqSpan(s, we, "double") && !tcEqSpan(s, we, "float") &&
-	    !tcEqSpan(s, we, "void") && !tcEqSpan(s, we, "struct") && !tcEqSpan(s, we, "union") &&
-	    !tcEqSpan(s, we, "enum") && tcLookupTypedef(s, we) < 0)
+	if (!tcIsTypeKeyword(s, we) && tcLookupTypedef(s, we) < 0)
 		return tcCEFail("sizeof needs a type name, got", s, e);
 	tc_type(s, te);
 	t = tcCurrentType;
@@ -10316,6 +10326,121 @@ void tc_typedefarray(const char* start, const char* end) {
 	}
 }
 
+/* CAST OR PARENTHESIZED EXPRESSION (2026-12-01). "(s) * 32UL", "(i) - 1" and
+   "(x) & m" are casts if s/i/x name a type and products, differences and
+   masks if they name a variable -- C itself decides this only through the
+   meaning of the name. The grammar takes "(" type ")" as a cast whenever it
+   fits, because typedefRef matches every identifier; the variable in
+   "(base + (i) * size)" was then reported as "unknown type name 'i'".
+   tc_castcheck runs at PARSE time (CHECK AFTER castType, see Q9-PARSEC
+   codegen.cpp) and rejects the cast only in the ambiguous case: a bare name
+   without a star, followed by ")" and one of * - + &, that is neither a type
+   keyword nor a typedef name. The ordered choice then reads the parentheses
+   as an expression. In every other case the cast stays, so "(Unknown) x"
+   still reports the unknown type name.
+   The typedef names come from a scan of the whole source text
+   (tcPreTdScan): the typedef table itself is filled by the actions, which
+   run only after the parse. */
+static char tcPreTdNames[MAX_TYPEDEFS][32];
+static int  tcPreTdCount = 0;
+static int  tcPreTdScanned = 0;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcPreTdScan
+ * Description: Collect the names declared by "typedef" in the whole source text: per
+ *              declarator the first name followed by "," ";" or "[" outside parentheses, or the
+ *              name in "(*name)" of a function pointer typedef. Braces of struct, union and enum
+ *              bodies are skipped, string and character literals and "#" lines ignored.
+ * Parameter:   void                                  no parameters
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcPreTdScan(void) {
+	const char* p = parserInputStart;
+	int inTd = 0;
+	int brace = 0;
+	int tdBrace = 0;
+	int paren = 0;
+	int found = 0;
+	char prev = 0;    /* last non-blank character before the current token */
+	tcPreTdScanned = 1;
+	if (p == 0) return;
+	while (*p) {
+		char c = *p;
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { p++; continue; }
+		if (c == '#' && (p == parserInputStart || p[-1] == '\n')) {
+			while (*p && *p != '\n') p++;
+			continue;
+		}
+		if (c == '"' || c == '\'') {
+			p++;
+			while (*p && *p != c) { if (*p == '\\' && p[1]) p++; p++; }
+			if (*p) p++;
+			prev = c;
+			continue;
+		}
+		if (tcCEIdChar(c)) {
+			const char* s = p;
+			const char* q;
+			while (*p && tcCEIdChar(*p)) p++;
+			if (c >= '0' && c <= '9') { prev = '0'; continue; }
+			if (!inTd) {
+				if (p - s == 7 && strncmp(s, "typedef", 7) == 0) { inTd = 1; tdBrace = brace; paren = 0; found = 0; }
+			} else if (!found && brace == tdBrace) {
+				q = p;
+				while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+				if ((paren == 0 && (*q == ',' || *q == ';' || *q == '[')) || (paren == 1 && prev == '*' && *q == ')')) {
+					if (tcPreTdCount < MAX_TYPEDEFS && p - s < 32) { tcCopy(tcPreTdNames[tcPreTdCount], s, p); tcPreTdCount++; }
+					found = 1;
+				}
+			}
+			prev = 'a';
+			continue;
+		}
+		if (c == '{') brace++;
+		else if (c == '}') brace--;
+		else if (inTd && brace == tdBrace) {
+			if (c == '(') paren++;
+			else if (c == ')') paren--;
+			else if (c == ',' && paren == 0) found = 0;
+			else if (c == ';' && paren == 0) inTd = 0;
+		}
+		prev = c;
+		p++;
+	}
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_castcheck
+ * Description: CHECK routine for the grammar rule castType, called at parse time: decide
+ *              whether "(" castType ")" is really a cast (see the comment above).
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      int                                   1 = a cast, 0 = parentheses around an
+ *                                                    expression
+ *-------------------------------------------------------------------------------------------------*/
+int tc_castcheck(const char* start, const char* end) {
+	const char* p;
+	const char* we;
+	const char* q;
+	int i;
+	for (q = start; q < end; q++) if (*q == '*') return 1;
+	q = end;
+	while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+	if (*q != ')') return 1;
+	q++;
+	while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+	if (*q != '*' && *q != '-' && *q != '+' && *q != '&') return 1;
+	p = tcSkipWs(start, end);
+	for (;;) {
+		we = p;
+		while (we < end && tcCEIdChar(*we)) we++;
+		if (tcEqSpan(p, we, "const") || tcEqSpan(p, we, "volatile")) p = tcSkipWs(we, end);
+		else break;
+	}
+	if (tcIsTypeKeyword(p, we)) return 1;
+	if (!tcPreTdScanned) tcPreTdScan();
+	for (i = 0; i < tcPreTdCount; i++) if (tcEqSpan(p, we, tcPreTdNames[i])) return 1;
+	return 0;
+}
+
 /* Body of an enumeration from the "{" on -- shared by the normal
    declaration (tc_enumdecl) and the form in a typedef (tc_anonenum). The
    constants are read as RAW TEXT; the grammar only has to accept the
@@ -17738,6 +17863,7 @@ L849:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 L850:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (!p_type()) goto L848;
 	if (!p_pointerDecl()) goto L848;
+	if (!tc_castcheck(entry, p)) goto L848;	/* CHECK AFTER castType */
 	actionLogPush(265, entry, p);	/* ACTION AFTER castType */
 	return 1;
 L848:	p = entry; actionLogLen = entryLog;

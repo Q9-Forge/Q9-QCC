@@ -2227,6 +2227,14 @@ if command -v python3 >/dev/null 2>&1; then
 			if build/qcc_p "$src" 2>/dev/null | tail -1 | grep -q '^SEMERR$'; then :
 			else echo "FAIL  qcc: array size not reported: [$src]"; tcfail=1; fail=1; fi
 		done
+		# Q1: "(x) * y", "(x) - y", "(x) & y" are a product, difference and mask when x
+		# is a variable and a cast when x is a type (CHECK AFTER castType, tc_castcheck).
+		# The precedence must stay that of C: "x / (a) * b" is (x / a) * b.
+		tc_check 'int f(int s){ return (s) * 4 - (s) - 1; } int main(){ putint(f(5)); }' '14'
+		tc_check 'int main(){ int x = 6; int m = 3; int b = 10; putint((x) & m); putint((b + (x) * m)); }' '2\n28'
+		tc_check 'int main(){ int x = 12; int a = 3; int b = 2; putint(x / (a) * b); }' '8'
+		tc_check 'typedef int T; typedef struct { int v; } S, *PS; int main(){ int x = 3; int *p = &x; S s; PS q = &s; s.v = 4; putint((T) *p + (T) -1); putint((PS) q == q); }' '2\n1'
+		tc_check68 'int f(int s){ return (s) * 4 - (s) - 1; } int main(){ putint(f(5)); }' '14'
 		# extern with const/volatile failed silently; const on an extern variable
 		# protects it like a defined const global
 		tc_check 'const int k = 5; extern const int k2; volatile int v; extern volatile int v2; extern const char *msg(void); int main(){ putint(k); }' '5'
