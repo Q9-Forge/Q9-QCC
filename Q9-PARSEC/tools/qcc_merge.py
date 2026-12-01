@@ -10,7 +10,7 @@
 #              Usage: python3 tools/qcc_merge.py file1.ir file2.ir [...] > merged.ir
 #                     python3 tools/qccvm.py merged.ir
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.30
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -20,6 +20,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-07-25| 0.10| Initial version: duplicate symbols, main, static visibility, signatures  | afoe
 # 26-11-29| 0.20| Header layout as in all files, comments and messages in English          | cla
+# 26-12-01| 0.30| An extern variable declaration also matches an array definition          | ada
 #---------+-----+--------------------------------------------------------------------------+------
 import sys
 
@@ -115,6 +116,12 @@ def check(defs, decls, mains):
             ok = False
             continue
         dkind, dstatic, dpath, dextra = defs[name]
+        # GLOBALDECL does not say whether the variable is an array
+        # ("extern int t[];" and "extern int x;" give the same line), so a
+        # variable declaration matches both GLOBAL and GARRAY -- as with a
+        # real linker, which only knows the symbol.
+        if kind == "GLOBAL" and dkind == "GARRAY":
+            dkind = "GLOBAL"
         if dkind != kind:
             sys.stderr.write(
                 "qcc_merge: '%s' is declared in %s as %s but defined in %s as %s\n"

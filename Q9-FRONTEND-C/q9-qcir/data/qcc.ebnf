@@ -304,9 +304,11 @@ typedefTargetName = ident .
    file") -- no conflict with the existing extern for FUNCTIONS (that stays
    specific to the target C library ABI, see externDecl above): global
    variables had NO extern meaning at all so far. No backtracking needed,
-   since "extern" is an unambiguous first token. */
+   since "extern" is an unambiguous first token.
+   An array dimension is allowed (2026-12-01): "extern unsigned long T[];"
+   names the array of another file, see tc_externglobaldecl. */
 globalDecl       = externGlobalDecl | plainGlobalDecl .
-externGlobalDecl = "extern" type pointerDecl globalName ";" .
+externGlobalDecl = "extern" type pointerDecl globalName [ arraySize { arraySizeN } ] ";" .
 /* Several declarators per line ("static TCType a[512], b[512][64];").
    tc_globalend splits them itself from the raw text -- see there. */
 /* ADDENDUM 2026-09-09 -- the same pointer bug fix as for

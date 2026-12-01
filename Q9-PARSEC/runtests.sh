@@ -2231,6 +2231,19 @@ if command -v python3 >/dev/null 2>&1; then
 	else
 		echo "FAIL  qcc multi-file M1: function call/global across the file boundary wrong"; fail=1
 	fi
+	# extern ARRAY (2026-12-01, kernel request Q4): "extern int tab[];" and
+	# "extern int tab[3];" index the array of the other file (address, not a loaded
+	# pointer); sizeof on the open form is reported, its length is unknown here.
+	build/qcc_p 'int tab[3] = {4, 5, 6}; int sum(void); int main(){ putint(sum()); }' > build/qcc_mf_a.ir
+	build/qcc_p 'extern int tab[]; int sum(void){ int i; int s = 0; for (i = 0; i < 3; i++) s += tab[i]; return s * 10 + tab[1]; }' > build/qcc_mf_b.ir
+	build/qcc_p 'extern int tab[3]; int sum(void){ return tab[2]; }' > build/qcc_mf_c.ir
+	if [ "$(python3 tools/qcc_merge.py build/qcc_mf_a.ir build/qcc_mf_b.ir 2>/dev/null | python3 tools/qccvm.py 2>/dev/null)" = "155" ] &&
+	   [ "$(python3 tools/qcc_merge.py build/qcc_mf_a.ir build/qcc_mf_c.ir 2>/dev/null | python3 tools/qccvm.py 2>/dev/null)" = "6" ] &&
+	   build/qcc_p 'extern int tab[]; int f(void){ return sizeof(tab); }' 2>&1 | grep -q 'sizeof of an array of unknown size'; then
+		echo "ok    qcc multi-file: extern array with open and fixed length"
+	else
+		echo "FAIL  qcc multi-file: extern array wrong"; fail=1
+	fi
 	build/qcc_p 'int secret(int x); int main(){ putint(secret(1)); }' > build/qcc_mf_c.ir
 	build/qcc_p 'static int secret(int x){ return x*2; }' > build/qcc_mf_d.ir
 	if python3 tools/qcc_merge.py build/qcc_mf_c.ir build/qcc_mf_d.ir > /dev/null 2>build/qcc_mf.err; then
