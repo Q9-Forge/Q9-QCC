@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.40
+# Version:     0.41
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -21,6 +21,8 @@
 #         |     | work-file section names; checks with the external vendor assembler and   |
 #         |     | linker removed                                                           |
 # 26-12-01| 0.40| Kernel constructs (Q1-Q7), unsigned constants, extern arrays             | ada
+# 26-12-02| 0.41| Review cases: 0U null pointer, static pointer init, one-row 2D sizeof,   | cla
+#         |     | unsigned and lazy array-size evaluation                                  |
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -2254,6 +2256,13 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'int main(){ putint(-1 < 0U); putint(-1 < 1U); putint(-1 < 0xFFFFFFFF); putint(-1 > 0x7FFFFFFF); putint(-1 < 5); }' '0\n0\n0\n0\n1'
 		tc_check 'int main(){ int m = -8; putint((m / 2U) > 1000U); putint(m / 2); }' '1\n-4'
 		tc_check68 'int main(){ int m = -1; putint(m < 0U); putint(m < 0); }' '0\n1'
+		# Review of PR #1 (Codex): 0U is still a null pointer constant; a static pointer
+		# keeps the expression path; sizeof of a one-row 2D field; the array-size
+		# evaluator follows the unsigned rules and does not evaluate unselected operands.
+		tc_check 'int main(){ int *p = 0U; int x = -1; putint(p == 0U); putint(x < 0U); }' '1\n0'
+		tc_check 'int main(){ static char *p = "abc" + 1; static const char m[] = "xyz"; putint(p[0]); putint(m[2]); }' '98\n122'
+		tc_check 'struct S { char a[1][64]; char c[4][1]; }; int main(){ struct S s; putint(sizeof(s.a[0])); putint(sizeof(s.c[0])); putint(sizeof(s.c)); }' '64\n1\n4'
+		tc_check 'int a[(-1 < 0U) ? 1 : 2]; int b[1 ? 4 : 1 / 0]; int c[0 && 1 / 0 ? 1 : 5]; int d[(sizeof(int) > -1) ? 1 : 9]; int main(){ putint(sizeof(a) / 4); putint(sizeof(b) / 4); putint(sizeof(c) / 4); putint(sizeof(d) / 4); }' '2\n4\n5\n9'
 		# extern with const/volatile failed silently; const on an extern variable
 		# protects it like a defined const global
 		tc_check 'const int k = 5; extern const int k2; volatile int v; extern volatile int v2; extern const char *msg(void); int main(){ putint(k); }' '5'

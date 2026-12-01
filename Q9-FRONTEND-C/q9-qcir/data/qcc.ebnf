@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.40
+ * Version:     0.41
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,8 @@
  * 26-12-01| 0.40| Kernel constructs: constant expressions in array sizes, array typedefs,  | ada
  *         |     | extern arrays and qualifiers, casts vs. "(x) * y", sizeof of members,    |
  *         |     | string initializers on static locals                                     |
+ * 26-12-02| 0.41| String initializer for static local arrays only (pointers keep the       | cla
+ *         |     | expression path)                                                         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -612,16 +614,21 @@ fnPtrVarName = ident .
    staticRuntimeInit; the two cannot collide anyway ("{" starts no expr).
    The dimension may now be left open ("static int a[] = {1,2,3};"), the
    length then comes from the list (tcGlobalOne). */
-staticVarDecl   = staticKw [ constKw ] [ volatileKw ] type pointerDecl staticLocalName [ staticArrayDim ] [ "=" staticInit ] ";" .
+staticVarDecl   = staticKw [ constKw ] [ volatileKw ] type pointerDecl staticLocalName ( staticArrayDim [ "=" staticArrayInit ] | [ "=" staticInit ] ) ";" .
 staticLocalName = ident .
 staticArrayDim  = "[" [ initNumber ] "]" .
 /* STRING INITIALIZER ON A STATIC LOCAL (2026-12-01): "static const char
    m[] = "abc";" went through staticRuntimeInit and was rejected. The
-   actionless globalStringInit (one literal, as for a global) comes before
-   the expression; tc_staticlocal hands the declaration to tcGlobalOne, so the
-   array gets GINIT data and a pointer a GINITADDR, without a run-once
-   guard. */
-staticInit      = globalValue | initList | globalStringInit | staticRuntimeInit .
+   actionless globalStringInit (one literal, as for a global) is an
+   alternative for arrays only (staticArrayInit; any other initializer of an
+   array is still read so that tc_staticlocal reports it); tc_staticlocal hands the
+   declaration to tcGlobalOne, so the array gets GINIT data without a run-once
+   guard. A pointer keeps the expression path: as an alternative of staticInit
+   the literal alone matched "static char *p = "abc" + 1;" and the
+   declaration failed, because the alternation does not backtrack once input
+   is consumed. */
+staticArrayInit = initList | globalStringInit | globalValue | staticRuntimeInit .
+staticInit      = globalValue | initList | staticRuntimeInit .
 staticRuntimeInit = expr .
 
 switchStmt   = switchKw "(" switchCond ")" "{" { caseGroup } [ defaultGroup ] switchClose .

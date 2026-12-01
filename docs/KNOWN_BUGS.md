@@ -17,6 +17,8 @@ these are the most urgent.
 | 9 | typedef of a struct defined later | `typedef struct V V; struct V { int a; };` | message "unknown struct or union 'V'" | reported |
 | 10 | Member access on a parenthesized cast | `((struct S *) p)->a` | `FAIL` | **silent** |
 | 11 | `sizeof` with a non-constant index | `sizeof(p[i++])` | message "unknown function 'sizeof'" | reported |
+| 12 | Static local with a constant at the start of a longer initializer | `static int x = 5 + 3;` in a function | `FAIL` (the number alone matches the constant alternative, which does not backtrack) | **silent** |
+| 13 | Enumeration without a tag | `enum { E = 3 };` | `FAIL` | **silent** |
 
 ## Notes
 
