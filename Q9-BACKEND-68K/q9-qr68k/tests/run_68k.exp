@@ -1,0 +1,71 @@
+#!/usr/bin/expect -f
+#-------------------------------------------------------------------------------------------------
+# File:        run_68k.exp
+#
+# Description: Run the qr68k module built with QCC on the 68030 of the Q9-Flux emulator: boot,
+#              log in, assemble /dd/insn.a to /dd/insn.r and wait for the write message of -v.
+#              Called by tools/test_68k.sh with Q9_FLUX, QR68_IMAGE, ROMIMG, Q9_TARGET_USER and
+#              Q9_TARGET_PASSWORD in the environment.
+# Owner:       afoe / cla
+# Version:     0.20
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-09-02| 0.10| Initial version                                                          | afoe
+# 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+#---------+-----+--------------------------------------------------------------------------+------
+
+# Generous timeout: the module is over 1 MB and is not loaded from the CF image within a second.
+set timeout 900
+set send_slow {1 .003}
+
+# Anchor on the real prompt with any number of trailing blanks.
+set prompt {ROOT# *$}
+
+set flux  $env(Q9_FLUX)
+set image $env(QR68_IMAGE)
+set rom   $env(ROMIMG)
+set user  $env(Q9_TARGET_USER)
+set pass  $env(Q9_TARGET_PASSWORD)
+
+cd $flux
+spawn ./build/macos/q9.exe --rom $rom --cf $image
+expect {
+    "devices online" {}
+    timeout { send_user "\n<<< BOOT TIMEOUT >>>\n"; exit 1 }
+}
+send "\r"
+
+set logged_in 0
+for {set i 0} {$i < 10 && !$logged_in} {incr i} {
+    expect {
+        "User name?:" { send "$user\r"; exp_continue }
+        -re {Password[^\r\n]*:} { send "$pass\r"; exp_continue }
+        -re $prompt { set logged_in 1 }
+        timeout { send "\r" }
+    }
+}
+if {!$logged_in} { send_user "\n<<< LOGIN FAILED >>>\n"; exit 1 }
+
+# Do not wait for the prompt (still buffered after the login). Wait for the write message of -v,
+# which appears only after fclose().
+send -s "/dd/CMDS/q9_qr68 -v /dd/insn.a /dd/insn.r\r"
+expect {
+    -re {written: ([0-9]+) bytes code} {
+        send_user "\n<<< QR68K RAN ON THE 68K, $expect_out(1,string) BYTES OF CODE >>>\n"
+    }
+    # Anchor on the diagnostic form (qr68k: <file>:<line>: <text>), not just "qr68: ".
+    -re {qr68k?: [^ \r\n]+:[0-9]+:} {
+        send_user "\n<<< QR68K REPORTS AN ERROR >>>\n"
+        exit 1
+    }
+    -re {Error #([0-9]+)} { send_user "\n<<< SYSTEM ERROR $expect_out(1,string) >>>\n"; exit 1 }
+    timeout { send_user "\n<<< TIMEOUT while loading/running >>>\n"; exit 1 }
+}
+send "\x1d"
+expect eof
+exit 0

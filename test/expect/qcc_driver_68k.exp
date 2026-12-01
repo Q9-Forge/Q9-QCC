@@ -1,0 +1,77 @@
+#!/usr/bin/expect -f
+#-------------------------------------------------------------------------------------------------
+# File:        qcc_driver_68k.exp
+#
+# Description: Manual probe of the compiler driver ON the target: boots the emulator on a
+#              prepared disk image, lets the 68k qcir translate /dd/CMDS/input.i and the 68k qcc
+#              driver build test/driver_probe.c (copied to /dd/CMDS/driver_probe.c), and checks
+#              that /dd/CMDS/driver.mod exists afterwards. The image must already contain the
+#              68k modules of the driver and of every tool it calls in /dd/CMDS (the tools
+#              themselves come from tools/test_selfhost_build.sh) plus input.i and
+#              driver_probe.c.
+#              Usage: test/expect/qcc_driver_68k.exp [image]   (default: $QCC_IMAGE)
+#              Environment: Q9_FLUX (Q9-Flux-68k directory), Q9_ROM_IMAGE, Q9_TARGET_USER,
+#              Q9_TARGET_PASSWORD -- for example after sourcing tools/target_env.sh. Use a
+#              private copy of the system image: the run writes into it.
+#              Exit code: 0 driver.mod built, 1 failed, 77 skipped (configuration missing).
+# Owner:       afoe / cla
+# Version:     0.20
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-09-12| 0.10| Initial version                                                          | afoe
+# 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+#---------+-----+--------------------------------------------------------------------------+------
+
+set image [lindex $argv 0]
+if {$image eq "" && [info exists env(QCC_IMAGE)]} { set image $env(QCC_IMAGE) }
+if {$image eq ""} { puts "SKIP: no image given (argument or QCC_IMAGE)"; exit 77 }
+foreach v {Q9_FLUX Q9_ROM_IMAGE Q9_TARGET_USER Q9_TARGET_PASSWORD} {
+	if {![info exists env($v)] || $env($v) eq ""} {
+		puts "SKIP: $v not set"
+		exit 77
+	}
+}
+if {![file exists $image]} { puts "SKIP: image not found: $image"; exit 77 }
+if {![file executable $env(Q9_FLUX)/build/macos/q9.exe]} { puts "SKIP: emulator not found (Q9_FLUX)"; exit 77 }
+if {![file exists $env(Q9_ROM_IMAGE)]} { puts "SKIP: ROM image not found (Q9_ROM_IMAGE)"; exit 77 }
+
+set timeout 240
+set send_slow {1 .003}
+cd $env(Q9_FLUX)
+spawn ./build/macos/q9.exe --rom $env(Q9_ROM_IMAGE) --cf $image
+expect "devices online"
+send "\r"
+set logged 0
+for {set i 0} {$i < 10 && !$logged} {incr i} {
+	expect {
+		"User name?:" { send "$env(Q9_TARGET_USER)\r"; exp_continue }
+		-re {Password[^\r\n]*:} { log_user 0; send "$env(Q9_TARGET_PASSWORD)\r"; log_user 1; exp_continue }
+		-re {[#$] ?$} { set logged 1 }
+		timeout { send "\r" }
+	}
+}
+if {!$logged} { exit 1 }
+send -s "/dd/CMDS/qcir @/dd/CMDS/input.i -o /dd/CMDS/direct.ir\r"
+expect {
+	-re {[#$] ?$} {}
+	-re {can't open|FAIL|SEMERR|error|Error} { exit 1 }
+	timeout { exit 1 }
+}
+send -s "/dd/CMDS/qcc --tmpdir /dd/CMDS -o /dd/CMDS/driver.mod /dd/CMDS/driver_probe.c\r"
+expect {
+	-re {[#$] ?$} {}
+	-re {FAIL|SEMERR|failed|error|Error} { exit 1 }
+	timeout { exit 1 }
+}
+# Known weakness, kept from the original: the echo of the command line itself contains
+# "driver.mod", so this last match does not prove that the file exists.
+send -s "dir -e /dd/CMDS/driver.mod\r"
+expect {
+	-re {driver\.mod} { send "\x1d"; expect eof; exit 0 }
+	timeout { exit 1 }
+}

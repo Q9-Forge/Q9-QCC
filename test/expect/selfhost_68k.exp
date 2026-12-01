@@ -1,0 +1,106 @@
+#!/usr/bin/expect -f
+#-------------------------------------------------------------------------------------------------
+# File:        selfhost_68k.exp
+#
+# Description: Emulator run of the self-host test: a QCC module on the real 68030 translates its
+#              own parser. Driven by tools/test_selfhost_68k.sh.
+#              THIS FILE IS DELIBERATELY SEPARATE and takes everything from the environment, so
+#              that every test bench that links the module differently (other linker, other C
+#              library) runs EXACTLY THE SAME emulator session. Only then can a difference between
+#              two results be due to the library and the linker alone -- and not to two copies of
+#              the emulator session that have drifted apart.
+#              Environment (all required; a missing one reports SKIP and exit code 77):
+#                Q9_FLUX             Q9-Flux-68k directory (emulator build/macos/q9.exe)
+#                Q9_ROM_IMAGE        ROM image for the emulator
+#                Q9_TARGET_USER      login name on the target system
+#                Q9_TARGET_PASSWORD  password of that login (never written to the log)
+#                QCC_IMAGE           disk image, absolute path (a private copy)
+#                QCC_MODULE          module name in /dd/CMDS
+#                QCC_PROBE           small source for the smoke test (in the image)
+#                QCC_SRC             the large source (in the image)
+#                QCC_OUT             output file in the image
+#                QCC_LOG             log file on the host
+#              Markers in the log: "SELFHOST: SMOKE OK", "SELFHOST: RUN STARTS",
+#              "SELFHOST: RUN FINISHED", or one "SELFHOST: <problem>" line.
+# Owner:       afoe / cla
+# Version:     0.20
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-09-07| 0.10| Initial version                                                          | afoe
+# 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+#---------+-----+--------------------------------------------------------------------------+------
+
+foreach v {Q9_FLUX Q9_ROM_IMAGE Q9_TARGET_USER Q9_TARGET_PASSWORD QCC_IMAGE QCC_MODULE \
+		QCC_PROBE QCC_SRC QCC_OUT QCC_LOG} {
+	if {![info exists env($v)] || $env($v) eq ""} {
+		puts "SKIP: $v not set"
+		exit 77
+	}
+}
+
+log_file -a $env(QCC_LOG)
+set timeout 1800
+set send_slow {1 .003}
+set prompt {[#$] ?$}
+
+set module $env(QCC_MODULE)
+set probe  $env(QCC_PROBE)
+set src    $env(QCC_SRC)
+set out    $env(QCC_OUT)
+
+cd $env(Q9_FLUX)
+spawn ./build/macos/q9.exe --rom $env(Q9_ROM_IMAGE) --cf $env(QCC_IMAGE)
+expect {
+	"devices online" {}
+	timeout { send_log "\nSELFHOST: BOOT TIMEOUT\n"; exit 1 }
+}
+send "\r"
+set li 0
+for {set i 0} {$i < 10 && !$li} {incr i} {
+	expect {
+		"User name?:" { send "$env(Q9_TARGET_USER)\r"; exp_continue }
+		-re {Password[^\r\n]*:} { log_user 0; send "$env(Q9_TARGET_PASSWORD)\r"; log_user 1; exp_continue }
+		-re $prompt { set li 1 }
+		timeout { send "\r" }
+	}
+}
+if {!$li} { send_log "\nSELFHOST: LOGIN FAILED\n"; exit 1 }
+
+# A small source first. If that already fails, the module is broken and the large run says
+# nothing.
+send -s "/dd/CMDS/$module @$probe\r"
+expect {
+	-re {FUNC}           { send_log "\nSELFHOST: SMOKE OK\n" }
+	-re {PMMU}           { send_log "\nSELFHOST: SMOKE PMMU\n"; exit 1 }
+	-re {Stack Overflow} { send_log "\nSELFHOST: SMOKE STACK OVERFLOW\n"; exit 1 }
+	eof                  { send_log "\nSELFHOST: EMULATOR GONE (smoke test)\n"; exit 1 }
+	timeout              { send_log "\nSELFHOST: SMOKE TIMEOUT\n"; exit 1 }
+}
+expect -re $prompt
+
+# The actual run. IR into a file -- 1 MB through the console would be needlessly slow. Error
+# messages stay on the terminal and so end up in the log, where the calling test bench counts
+# them.
+send_log "\nSELFHOST: RUN STARTS\n"
+send -s "/dd/CMDS/$module @$src >$out\r"
+# IMPORTANT: do NOT wait for the prompt once more after this block -- the prompt is already
+# consumed here, a second "expect prompt" hangs until the timeout.
+#
+# THE eof BRANCH MATTERS: if the EMULATOR (not the program) dies, the script used to run into a
+# Tcl error ("spawn id exp6 not open" at the escape) and reported NOTHING -- the test bench saw
+# only a missing marker and could not tell "program hangs" from "emulator gone".
+expect {
+	-re $prompt          { send_log "\nSELFHOST: RUN FINISHED\n" }
+	-re {PMMU}           { send_log "\nSELFHOST: PMMU FAULT\n" }
+	-re {Stack Overflow} { send_log "\nSELFHOST: STACK OVERFLOW\n" }
+	eof                  { send_log "\nSELFHOST: EMULATOR GONE\n"; exit 1 }
+	timeout              { send_log "\nSELFHOST: TIMEOUT\n" }
+}
+# The escape must not fail if the emulator is already gone.
+catch { send "\x1d" }
+catch { expect eof }

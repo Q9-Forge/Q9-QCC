@@ -5,7 +5,7 @@
 #              $HOME/.config/q9/target_env.sh (or set Q9_ENV_FILE) and fill in the paths of this
 #              machine. Never commit the filled-in copy: it holds the login of the target system.
 # Owner:       afoe / cla
-# Version:     0.10
+# Version:     0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -14,15 +14,23 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-11-30| 0.10| Initial version                                                          | cla
+# 26-12-01| 0.11| Names of the reference tools                                             | cla
 #---------+-----+--------------------------------------------------------------------------+------
 
 # Reference tool chain (optional; only for the reference tests)
 #Q9_REF_ROOT=/path/to/reference/installation
 #Q9_REF_SETUP="$Q9_REF_ROOT/path/to/setup-script.sh"
 #Q9_REF_DRIVE=M
+#Q9_REF_SYS="$Q9_REF_ROOT/path/to/system-tree"
 #Q9_REF_WINE="/path/to/wine"
 #Q9_REF_WINEPREFIX="$HOME/.wine"
 #Q9_REF_ARCH="arch -x86_64"
+# names of the reference tools (without .exe), as installed in Q9_REF_BIN
+#Q9_REF_ASM=r68
+#Q9_REF_LINK=l68
+#Q9_REF_MAKE=
+# reference C libraries for the library comparison (Windows paths in link order)
+#Q9_REF_CLIBS=
 
 # Disk image tool (ToolShed "os9")
 #Q9_TOOLSHED=/path/to/toolshed/os9

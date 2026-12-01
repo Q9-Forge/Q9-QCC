@@ -37,3 +37,20 @@ test: build/qr68k
 
 clean:
 	rm -rf build
+
+# Reference and target tests (need the local configuration of tools/target_env.sh; a test
+# whose parts are missing reports SKIP with exit code 77, which does not fail the target).
+# An entry "script+arg" passes arg to the script.
+REFTESTS = tests/difftest.sh tests/insndiff.sh tests/usetest.sh tests/remotetest.sh \
+	tests/refsrc.sh tests/handwritten.sh tests/backend.sh tests/sdkdiff.sh
+TARGETTESTS = tools/test_68k.sh
+
+reftest: build/qr68k
+	@fail=0; for t in $(REFTESTS); do echo "== $$t"; ./$${t%%+*} $$(echo "$$t" | sed -n 's/^[^+]*+//p'); \
+		rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 77 ] || fail=1; done; exit $$fail
+
+targettest: build/qr68k
+	@fail=0; for t in $(TARGETTESTS); do echo "== $$t"; ./$${t%%+*} $$(echo "$$t" | sed -n 's/^[^+]*+//p'); \
+		rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 77 ] || fail=1; done; exit $$fail
+
+.PHONY: reftest targettest

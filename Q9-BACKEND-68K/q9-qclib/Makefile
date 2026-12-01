@@ -78,3 +78,29 @@ clean:
 	rm -rf build
 
 .PHONY: all test clean
+
+# Reference and target tests (need the local configuration of tools/target_env.sh; a test
+# whose parts are missing reports SKIP with exit code 77, which does not fail the target).
+# An entry "script+arg" passes arg to the script.
+REFTESTS = tests/vsclib.sh tests/lineend68k.sh
+TARGETTESTS = tests/hello68k.sh tests/fgets68k.sh tests/fprun68k.sh tests/longlong68k.sh tests/mem68k.sh \
+	tests/double68k.sh tests/printf_float_68k.sh tests/callext_double_68k.sh tests/dec2ieee68k.sh \
+	tests/ptrtab68k.sh tests/libc68k.sh+tests/memcmp.c tests/libc68k.sh+tests/strpbrk.c \
+	tests/qcpp_68k.sh tests/ql68_68k.sh tests/qccb_68k.sh tests/parsec_68k.sh tests/qr68_68k.sh \
+	tests/kette_68k.sh
+LONGTESTS = tests/qcc_68k.sh
+
+reftest: all
+	@fail=0; for t in $(REFTESTS); do echo "== $$t"; ./$${t%%+*} $$(echo "$$t" | sed -n 's/^[^+]*+//p'); \
+		rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 77 ] || fail=1; done; exit $$fail
+
+targettest: all
+	@fail=0; for t in $(TARGETTESTS); do echo "== $$t"; ./$${t%%+*} $$(echo "$$t" | sed -n 's/^[^+]*+//p'); \
+		rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 77 ] || fail=1; done; exit $$fail
+
+# Runs for hours on the emulated target.
+targettest-long: all
+	@fail=0; for t in $(LONGTESTS); do echo "== $$t"; ./$${t%%+*} $$(echo "$$t" | sed -n 's/^[^+]*+//p'); \
+		rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 77 ] || fail=1; done; exit $$fail
+
+.PHONY: reftest targettest targettest-long
