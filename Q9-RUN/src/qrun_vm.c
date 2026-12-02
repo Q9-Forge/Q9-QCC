@@ -3,7 +3,7 @@
  *
  * Description: Create and execute the stack IR virtual machine.
  * Owner:       Q9-Forge
- * Version:     0.12
+ * Version:     0.13
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -14,6 +14,8 @@
  * 26-11-29| 0.10| Document the source and name the native interface                       | codex
  * 26-11-29| 0.11| Check signed bounds and avoid heap-size overflow                         | codex
  * 26-12-01| 0.12| Array and pointer opcodes in qrun_exec_memory (68000 branch range)       | cla
+ * 26-12-02| 0.13| One value slot per byte for local and global arrays; GINIT, LOADIDX,     | cla
+ *         |     | STOREIDX, LOADIND and STOREIND address slots by byte offset              |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include "qrun_vm.h"
@@ -218,10 +220,12 @@ int qrun_vm_load_ir(qrun_vm_t* vm, const char* filename)
                 return -1;
             }
             
-            /* Keep one VM value per logical array element.  Pointer offsets
-               remain byte offsets, but this representation matches LOADIDX /
-               STOREIDX and the qccvm oracle for char/short/int arrays. */
-            size_t nvalues = size;
+            /* One VM value slot per BYTE: a value lives in the slot at its byte
+               offset, as for local arrays on the heap. The IR addresses arrays and
+               structs by byte offsets and mixes element sizes in one block (a
+               struct is copied byte by byte, its int fields are read at offset
+               0, 4, ...), so the slot index must be the byte offset everywhere. */
+            size_t nvalues = size * (size_t)(tsize > 0 ? tsize : 1);
 
             garrays[vm->state[QRUN_NGARRAYS]].name = (char*)name;
             garrays[vm->state[QRUN_NGARRAYS]].data = calloc(nvalues, sizeof(qrun_value_t));
@@ -416,11 +420,14 @@ static void qrun_exec_memory(qrun_vm_t* vm, qrun_instruction_t* instr, qrun_opco
         /* Allocate array on heap instead of via calloc
            This allows PUSHADDR L slot to return a valid heap pointer
            and STOREIND/LOADIND to work with local arrays */
+        /* one heap slot per byte, see the allocation of global arrays */
+        size_t nslots = size * (size_t)(tsize > 0 ? tsize : 1);
         if (vm->state[QRUN_HEAP_SIZE] < 0 || vm->state[QRUN_HEAP_CAPACITY] < 0 ||
             (size_t)vm->state[QRUN_HEAP_SIZE] > (size_t)vm->state[QRUN_HEAP_CAPACITY] ||
-            size > (size_t)vm->state[QRUN_HEAP_CAPACITY] - (size_t)vm->state[QRUN_HEAP_SIZE]) {
+            (tsize > 0 && size > (size_t)vm->state[QRUN_HEAP_CAPACITY] / (size_t)tsize) ||
+            nslots > (size_t)vm->state[QRUN_HEAP_CAPACITY] - (size_t)vm->state[QRUN_HEAP_SIZE]) {
             fprintf(stderr, "LARRAY: heap overflow (need %zu, have %zu)\n", 
-                    (size_t)(vm->state[QRUN_HEAP_SIZE] + size),
+                    (size_t)(vm->state[QRUN_HEAP_SIZE] + nslots),
                     (size_t)vm->state[QRUN_HEAP_CAPACITY]);
             vm->state[QRUN_HALTED] = 1;
             break;
@@ -429,7 +436,7 @@ static void qrun_exec_memory(qrun_vm_t* vm, qrun_instruction_t* instr, qrun_opco
         /* Allocate space on heap and zero-initialize */
         size_t heap_start = vm->state[QRUN_HEAP_SIZE];
         { size_t i;
-    for (i = 0; i < size; i++) {
+    for (i = 0; i < nslots; i++) {
             vm->heap[vm->state[QRUN_HEAP_SIZE]++] = 0;
         }
     }
@@ -471,7 +478,7 @@ qrun_array_t* local_arrays = frames[frame_idx].arrays;
                 break;
             }
             
-            qrun_push_value(vm, local_arrays[slot].data[index]);
+            qrun_push_value(vm, local_arrays[slot].data[index * local_arrays[slot].type_size]);
         } else {
             /* Global array */
             const char* name = instr->arg_s;
@@ -497,7 +504,7 @@ qrun_array_t* local_arrays = frames[frame_idx].arrays;
                 break;
             }
             
-            qrun_push_value(vm, garrays[found].data[index]);
+            qrun_push_value(vm, garrays[found].data[index * garrays[found].type_size]);
         }
         break;
     }
@@ -530,7 +537,7 @@ qrun_array_t* local_arrays = frames[frame_idx].arrays;
                 break;
             }
             
-            local_arrays[slot].data[index] = value;
+            local_arrays[slot].data[index * local_arrays[slot].type_size] = value;
         } else {
             /* Global array */
             const char* name = instr->arg_s;
@@ -557,7 +564,7 @@ qrun_array_t* local_arrays = frames[frame_idx].arrays;
                 break;
             }
             
-            garrays[found].data[index] = value;
+            garrays[found].data[index * garrays[found].type_size] = value;
         }
         break;
     }
@@ -730,9 +737,15 @@ qrun_array_t* local_arrays = frames[frame_idx].arrays;
                 vm->state[QRUN_HALTED] = 1;
                 break;
             }
-            int elem_size = qrun_type_size(instr->arg_type);
-            qrun_value_t value = base_ptr[offset / elem_size];
-            qrun_push_value(vm, value);
+            {
+                int g = vm->garray_handle_indices[handle_idx];
+                if (offset < 0 || (size_t)offset >= garrays[g].size * (size_t)garrays[g].type_size) {
+                    fprintf(stderr, "LOADIND: global array offset %d out of bounds\n", offset);
+                    vm->state[QRUN_HALTED] = 1;
+                    break;
+                }
+            }
+            qrun_push_value(vm, base_ptr[offset]);
         } else if (block_id == 2) {
             /* Pointer to local (from ADDRL) - offset is heap index */
             int heap_idx = offset;
@@ -789,8 +802,15 @@ qrun_array_t* local_arrays = frames[frame_idx].arrays;
                 vm->state[QRUN_HALTED] = 1;
                 break;
             }
-            int elem_size = qrun_type_size(instr->arg_type);
-            base_ptr[offset / elem_size] = value;
+            {
+                int g = vm->garray_handle_indices[handle_idx];
+                if (offset < 0 || (size_t)offset >= garrays[g].size * (size_t)garrays[g].type_size) {
+                    fprintf(stderr, "STOREIND: global array offset %d out of bounds\n", offset);
+                    vm->state[QRUN_HALTED] = 1;
+                    break;
+                }
+            }
+            base_ptr[offset] = value;
         } else if (block_id == 2) {
             /* Pointer to local (from ADDRL) - offset is heap index */
             int heap_idx = offset;
@@ -1549,12 +1569,11 @@ int qrun_vm_run(qrun_vm_t* vm)
                 break;
             }
             
-            /* Store value in array at byte offset
-               index is element number, convert to byte offset
-               Cast to char* for byte-level access */
-            int tsize = garrays[garray_idx].type_size;
-            char* byte_ptr = (char*)garrays[garray_idx].data;
-            byte_ptr[index * tsize] = (unsigned char)value;
+            /* The value goes into the slot at its byte offset (one slot per byte,
+               see the allocation in qrun_vm_load_ir). Writing a single byte into
+               the byte view of the slots broke char strings and every int
+               initializer above 255. */
+            garrays[garray_idx].data[index * garrays[garray_idx].type_size] = value;
             break;
         }
         
