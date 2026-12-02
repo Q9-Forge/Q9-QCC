@@ -1,0 +1,28 @@
+*****************************************************************************
+* File:        extra_chmod.a
+* Description: chmod(name, perm) -- Microware-ABI adapter for qf_chmod.
+* Owner:       afoe, cla
+* Version:     1.0
+* Date:        2026-11-15
+*
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-11-15  cla   Created, same frame as extra_chown.a.
+*****************************************************************************
+         psect qextra_chmod,0,0,0,0,0
+* Function: chmod
+* Builds the argument frame (d0 name, d1 perm) and calls qf_chmod.
+* Returns: d0 = 0 or -1.
+chmod:
+         move.l (a7),a1
+         move.l d1,(a7)
+         move.l d0,-(a7)
+         move.l a1,-(a7)
+         pea 4(a7)
+         bsr tc_qf_chmod
+         addq.l #4,a7
+         move.l (a7)+,a1
+         addq.l #8,a7
+         move.l a1,-(a7)
+         rts
+         ends

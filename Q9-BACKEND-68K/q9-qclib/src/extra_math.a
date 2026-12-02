@@ -1,0 +1,331 @@
+*****************************************************************************
+* File:        extra_math.a
+* Description: Microware-ABI entry points of the math functions (first
+*              double in d0:d1, further arguments on the stack after the
+*              return address, double result in d0:d1); each passes
+*              pointers to its arguments and to a result slot on the stack
+*              to the C part (extra_math.c), so nothing goes through
+*              shared module globals.
+* Owner:       afoe, cla
+* Version:     1.0
+* Date:        2026-11-18
+*
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-11-18  cla   Created (plan K4); replaces the zero stubs in
+*                         extra_unavailable.a.
+*****************************************************************************
+         psect qextra_math,0,0,0,0,0
+* Function: exp
+* One double (d0:d1): calls qm_exp(&x, &r).
+exp:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_exp
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: log
+* One double (d0:d1): calls qm_log(&x, &r).
+log:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_log
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: log10
+* One double (d0:d1): calls qm_log10(&x, &r).
+log10:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_log10
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: sin
+* One double (d0:d1): calls qm_sin(&x, &r).
+sin:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_sin
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: cos
+* One double (d0:d1): calls qm_cos(&x, &r).
+cos:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_cos
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: tan
+* One double (d0:d1): calls qm_tan(&x, &r).
+tan:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_tan
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: asin
+* One double (d0:d1): calls qm_asin(&x, &r).
+asin:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_asin
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: acos
+* One double (d0:d1): calls qm_acos(&x, &r).
+acos:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_acos
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: atan
+* One double (d0:d1): calls qm_atan(&x, &r).
+atan:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_atan
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: sinh
+* One double (d0:d1): calls qm_sinh(&x, &r).
+sinh:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_sinh
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: cosh
+* One double (d0:d1): calls qm_cosh(&x, &r).
+cosh:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_cosh
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: tanh
+* One double (d0:d1): calls qm_tanh(&x, &r).
+tanh:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8)
+         move.l  a7,-(a7)               * &X
+         pea     12(a7)                 * &R
+         bsr     tc_qm_tanh
+         lea     16(a7),a7              * drop &R, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: pow
+* Two doubles (d0:d1, 4(a7)): calls qm_pow(&x, &y, &r).
+pow:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8) ret(16) Y(20)
+         move.l  a7,-(a7)               * &X
+         pea     24(a7)                 * &Y
+         pea     16(a7)                 * &R
+         bsr     tc_qm_pow
+         lea     20(a7),a7              * drop &R, &Y, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: atan2
+* Two doubles (d0:d1, 4(a7)): calls qm_atan2(&x, &y, &r).
+atan2:
+         subq.l  #8,a7                  * result slot R
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8) ret(16) Y(20)
+         move.l  a7,-(a7)               * &X
+         pea     24(a7)                 * &Y
+         pea     16(a7)                 * &R
+         bsr     tc_qm_atan2
+         lea     20(a7),a7              * drop &R, &Y, &X, X
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: fmod
+* Two doubles (d0:d1, 4(a7)): calls qm_fmod(&x, &y, &r).
+fmod:
+         subq.l  #8,a7
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)
+         move.l  a7,-(a7)
+         pea     24(a7)
+         pea     16(a7)
+         bsr     tc_qm_fmod
+         lea     20(a7),a7
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: ldexp
+* double (d0:d1), int n (4(a7)): calls qm_ldexp(&x, n, &r).
+ldexp:
+         subq.l  #8,a7
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8) ret(16) N(20)
+         move.l  a7,-(a7)               * &X
+         move.l  24(a7),-(a7)           * n
+         pea     16(a7)                 * &R
+         bsr     tc_qm_ldexp
+         lea     20(a7),a7
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: frexp
+* double (d0:d1), int *e (4(a7)): calls qm_frexp(&x, e, &r).
+frexp:
+         subq.l  #8,a7
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)               * X(0) R(8) ret(16) E(20)
+         move.l  a7,-(a7)               * &X
+         move.l  24(a7),-(a7)           * e (int = long here)
+         pea     16(a7)                 * &R
+         bsr     tc_qm_frexp
+         lea     20(a7),a7
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: modf
+* double (d0:d1), double *ip (4(a7)): calls qm_modf(&x, ip, &r).
+modf:
+         subq.l  #8,a7
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)
+         move.l  a7,-(a7)
+         move.l  24(a7),-(a7)
+         pea     16(a7)
+         bsr     tc_qm_modf
+         lea     20(a7),a7
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: strtod
+* char *s (d0), char **end (d1): calls qm_strtod(s, end, &r).
+strtod:
+         subq.l  #8,a7                  * R(0)
+         move.l  d0,-(a7)               * s
+         move.l  d1,-(a7)               * end
+         pea     8(a7)                  * &R
+         bsr     tc_qm_strtod
+         lea     12(a7),a7
+         move.l  (a7)+,d0
+         move.l  (a7)+,d1
+         rts
+* Function: atof
+* char *s (d0): strtod(s, 0).
+atof:
+         moveq   #0,d1
+         bra     strtod
+* Function: _qm_dec
+* For extra_math.c (strtod): *r = (dig[0] * 10^dig[2] + dig[1]) * 10^ex,
+* computed in extended precision with a single rounding to double at the
+* end (no intermediate overflow, subnormal results rounded by the FPU).
+* Parameters: d0 dig (3 longs: up to 9 digits, up to 9 digits, count of the
+*             second part), d1 ex (|ex| <= 800), 4(a7) r.
+_qm_dec:
+         movem.l d2-d3,-(a7)            * r now at 12(a7)
+         movea.l d0,a0
+         move.l  (a0),d2
+         fmove.l d2,fp0                 * first digits
+         lea     qm_ten(pc),a1
+         fmove.d (a1),fp1               * 10
+         move.l  8(a0),d3
+qd_lo:   subq.l  #1,d3
+         bmi.s   qd_add
+         fmul.x  fp1,fp0
+         bra.s   qd_lo
+qd_add:  move.l  4(a0),d2
+         fmove.l d2,fp2
+         fadd.x  fp2,fp0                * exact: < 10^18 < 2^63
+         lea     qm_one(pc),a1
+         fmove.d (a1),fp2               * power of ten
+         move.l  d1,d3
+         bpl.s   qd_pos
+         neg.l   d3
+qd_pos:  tst.l   d3
+         beq.s   qd_app
+         btst    #0,d3
+         beq.s   qd_sq
+         fmul.x  fp1,fp2
+qd_sq:   fmul.x  fp1,fp1
+         lsr.l   #1,d3
+         bra.s   qd_pos
+qd_app:  tst.l   d1
+         bmi.s   qd_div
+         fmul.x  fp2,fp0
+         bra.s   qd_st
+qd_div:  fdiv.x  fp2,fp0
+qd_st:   movea.l 12(a7),a0
+         fmove.d fp0,(a0)               * the only rounding to double
+         movem.l (a7)+,d2-d3
+         rts
+qm_ten:  dc.l    $40240000,0
+qm_one:  dc.l    $3ff00000,0
+* Function: _qm_sqrt
+* For extra_math.c: *r = sqrt(*x).
+* Parameters: d0 &x, d1 &r.
+_qm_sqrt:
+         movea.l d0,a0
+         fmove.d (a0),fp0
+         fsqrt.x fp0,fp0
+         movea.l d1,a0
+         fmove.d fp0,(a0)
+         rts
+         ends

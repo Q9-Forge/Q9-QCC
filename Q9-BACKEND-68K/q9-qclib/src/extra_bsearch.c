@@ -1,39 +1,26 @@
-/*-------------------------------------------------------------------------------------------------
- * File:        extra_bsearch.c
- *
- * Description: Search a sorted array using a comparison callback.
- * Owner:       Q9-Forge
- * Version:     0.10
- *
- * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
- *
- * Edition History
- *---------+-----+--------------------------------------------------------------------------+------
- * Date    | Ver.| Description                                                              | By
- *---------+-----+--------------------------------------------------------------------------+------
- * 26-11-28| 0.10| Document file and function                                               | codex
- *---------+-----+--------------------------------------------------------------------------+------
- */
+/* bsearch. 2026-11-18 cla: takes the argument frame of extra_bsearch.a
+ * (key, base, count, size, cmp) like all qclib functions; the former
+ * separate parameters did not match the adapter (as in qsort). */
 typedef int (*QSearchCmp)(char*, char*);
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    qf_bsearch
- * Description: Search a sorted array using a comparison callback.
- * Parameter:   char *key                             search key
- *              char *base                            first array element
- *              int count                             number of elements
- *              int size                              bytes per element
- *              QSearchCmp cmp                        comparison callback
- * Return:      char *                                matching element, or zero
- *-------------------------------------------------------------------------------------------------*/
-char *qf_bsearch(char *key, char *base, int count, int size, QSearchCmp cmp)
+char *qf_bsearch(int *a)
 {
+    char *key;
+    char *base;
+    int count;
+    int size;
+    QSearchCmp cmp;
     int lo;
     int hi;
     int mid;
     int c;
     char *p;
 
+    key = (char *) a[0];
+    base = (char *) a[1];
+    count = a[2];
+    size = a[3];
+    cmp = (QSearchCmp) a[4];
     lo = 0;
     hi = count;
     while (lo < hi) {

@@ -1,0 +1,163 @@
+*****************************************************************************
+* File:        extra_signal.a
+* Description: Signals and non-local jumps: signal, raise (on F$Icpt,
+*              F$Send, F$RTE) and setjmp, longjmp.
+* Owner:       afoe, cla
+* Version:     1.0
+* Date:        2026-11-18
+*
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-11-18  cla   Created (plan K3); replaces the failing stubs of
+*                         signal, raise and longjmp in extra_unavailable.a.
+*
+* Notes:
+*   - Handlers live in a per-process table (vsect, signals 0..255). The
+*     first signal() call installs one intercept routine (F$Icpt) for the
+*     process; it looks up the handler, resets it to SIG_DFL (C89), calls
+*     it with the signal number as stack argument (QCC calling convention)
+*     and returns with F$RTE.
+*   - SIG_DFL (0): the process ends with the signal number as status, as
+*     without an intercept. SIG_IGN (1): the signal is dropped.
+*   - Signals 0 (kill) and 1 (wakeup) cannot be caught: SIG_ERR (-1).
+*   - raise: F$Send to the own process, then F$Sleep for one tick. The Q9
+*     kernel queues a signal for the running process and delivers it at
+*     the next sleep/wait (OS-9: a sleep with a queued signal returns at
+*     once to the intercept routine), so the handler runs before raise
+*     returns, as C requires.
+*   - setjmp saves the return address and d2-d7/a2-a7 in a jmp_buf of at
+*     least 13 longs; longjmp restores them and continues behind the
+*     setjmp call with the given value (0 becomes 1). q9_setjmp and
+*     q9_longjmp are the same routines under the names setjmp.h uses (its
+*     jmp_buf is a struct, see there). Leaving a handler
+*     with longjmp keeps the intercept masked (no F$SigMask/F$SigReset).
+*****************************************************************************
+QS_Send  equ     $08                    * F$Send
+QS_Icpt  equ     $09                    * F$Icpt
+QS_ID    equ     $0c                    * F$ID
+QS_RTE   equ     $1e                    * F$RTE
+QS_Exit  equ     $06                    * F$Exit
+QS_Sleep equ     $0a                    * F$Sleep
+QS_MAX   equ     256                    * size of the handler table
+
+         psect qextra_signal,0,0,0,0,0
+* per-process storage
+         vsect
+qs_tab:  ds.l    QS_MAX                 * handler per signal (0 = SIG_DFL)
+qs_on:   ds.l    1                      * intercept installed
+         ends
+
+* Function: signal
+* Parameters: d0 signal number, d1 handler (0 SIG_DFL, 1 SIG_IGN, function).
+* Returns: d0 previous handler, or -1 (SIG_ERR).
+signal:
+         cmpi.l  #QS_MAX,d0
+         bcc.s   sg_err                 * also negative numbers (unsigned)
+         cmpi.l  #2,d0
+         bcs.s   sg_err                 * kill and wakeup are not catchable
+         tst.l   qs_on(a6)
+         bne.s   sg_set
+         movem.l d0-d1,-(a7)
+         lea     qs_icpt(pc),a0         * a6 = our data area, passed along
+         trap    #0
+         dc.w    QS_Icpt
+         movem.l (a7)+,d0-d1            * movem does not touch the carry
+         bcs.s   sg_err
+         move.l  #1,qs_on(a6)
+sg_set:
+         lsl.l   #2,d0
+         lea     qs_tab(a6),a0
+         move.l  0(a0,d0.l),a1          * previous handler
+         move.l  d1,0(a0,d0.l)
+         move.l  a1,d0
+         rts
+sg_err:
+         moveq   #-1,d0
+         rts
+
+* Function: qs_icpt
+* Intercept routine: d1.w signal, a6 data area (as given to F$Icpt).
+qs_icpt:
+         andi.l  #$ffff,d1
+         cmpi.l  #QS_MAX,d1
+         bcc.s   qi_dfl
+         move.l  d1,d0
+         lsl.l   #2,d0
+         lea     qs_tab(a6),a0
+         movea.l 0(a0,d0.l),a1
+         cmpa.l  #1,a1
+         beq.s   qi_ret                 * SIG_IGN
+         cmpa.l  #0,a1
+         beq.s   qi_dfl                 * SIG_DFL
+         clr.l   0(a0,d0.l)             * C89: back to SIG_DFL
+         move.l  d1,-(a7)               * handler(sig)
+         jsr     (a1)
+         addq.l  #4,a7
+qi_ret:
+         trap    #0
+         dc.w    QS_RTE
+qi_dfl:
+         trap    #0                     * end with the signal as status
+         dc.w    QS_Exit
+
+* Function: raise
+* Sends a signal to the own process (installs the intercept first if
+* signal() was never called, so SIG_DFL ends the process as C requires;
+* the Q9 kernel does not end a process for its own uncaught signal).
+* Parameters: d0 signal number.
+* Returns: d0 0, or -1 if the signal could not be sent.
+raise:
+         move.l  d0,-(a7)               * the signal (F$ID changes d1/d2)
+         tst.l   qs_on(a6)
+         bne.s   rs_send
+         lea     qs_icpt(pc),a0
+         trap    #0
+         dc.w    QS_Icpt
+         bcs.s   rs_err
+         move.l  #1,qs_on(a6)
+rs_send:
+         trap    #0
+         dc.w    QS_ID                  * d0.w = own process id
+         bcs.s   rs_err
+         andi.l  #$ffff,d0
+         move.l  (a7),d1
+         trap    #0
+         dc.w    QS_Send
+         bcs.s   rs_err
+         moveq   #1,d0                  * a queued signal makes F$Sleep
+         trap    #0                     * return at once, through the
+         dc.w    QS_Sleep               * intercept routine
+         addq.l  #4,a7
+         moveq   #0,d0
+         rts
+rs_err:
+         addq.l  #4,a7
+         moveq   #-1,d0
+         rts
+
+* Function: setjmp
+* Parameters: d0 jmp_buf (13 longs).
+* Returns: d0 0 (directly), or the value given to longjmp.
+setjmp:
+q9_setjmp:
+         movea.l d0,a0
+         move.l  (a7),(a0)+             * return address
+         movem.l d2-d7/a2-a7,(a0)       * a7 still points at it
+         moveq   #0,d0
+         rts
+
+* Function: longjmp
+* Parameters: d0 jmp_buf, d1 value (0 becomes 1).
+* Returns: Does not return; continues behind the setjmp call.
+longjmp:
+q9_longjmp:
+         movea.l d0,a0
+         move.l  d1,d0
+         bne.s   lj_val
+         moveq   #1,d0
+lj_val:
+         movea.l (a0)+,a1               * return address of setjmp
+         movem.l (a0),d2-d7/a2-a7
+         addq.l  #4,a7                  * drop setjmp's return address slot
+         jmp     (a1)
+         ends

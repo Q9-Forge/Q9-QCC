@@ -33,11 +33,19 @@ QCCB  ?= $(QCC)/Q9-BACKEND-68K/q9-qir68k/build/qir68k
 # This list is the linker scan order. Keep leaf modules last: q9call.r
 # has no dependencies, and mem_c.r must precede its _os_srqmem provider.
 ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a))) \
+       build/extra_file_c.r \
        build/extra_bsearch_c.r \
        build/extra_qsort_c.r \
        build/extra_chown_c.r \
+       build/extra_chmod_c.r \
+       build/extra_stat_c.r \
+       build/extra_ctime_c.r \
+       build/extra_rename_c.r \
+       build/extra_env_c.r \
+       build/extra_math_c.r \
+       build/extra_errno_c.r \
+       build/extra_scanf_c.r \
        build/printf.r build/printf_c.r build/file.r build/file_c.r \
-       build/extra_file_c.r \
        build/str.r build/str_c.r build/ctype.r build/ctype_c.r \
        build/mem.r build/mem_c.r \
        build/iob.r build/q9call.r
@@ -51,10 +59,10 @@ build/qclib.l: $(ROFS)
 # Build each library C module through qcpp, qcc, the backend in -part mode
 # and qr68. Each source becomes a separate psect and ROF member.
 build/%_c.r: src/%.c | build
-	$(QCPP) -I$(QCC)/Q9-DEFS/include -I$(QCC)/Q9-DEFS/include $< build/$*.i
+	$(QCPP) -I$(QCC)/Q9-DEFS/include $< build/$*.i
 	$(QCCP) "@build/$*.i" > build/$*.ir 2> build/$*.err
 	@test "$$(tail -1 build/$*.ir)" = OK || { head -5 build/$*.err; exit 1; }
-	$(QCCB) build/$*.ir build/$*.s68 -native -part
+	$(QCCB) build/$*.ir build/$*.s68 -native -remotedata -part
 	$(QR68) build/$*.s68 -o=$@
 
 build/%.r: src/%.a | build

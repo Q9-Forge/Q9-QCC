@@ -1,0 +1,31 @@
+*****************************************************************************
+* File:        extra_makdir.a
+* Description: makdir(name, mode, perm[, size]) -- create a directory with
+*              I$MakDir (Ultra C library reference: makdir, modes.h).
+* Owner:       afoe, cla
+* Version:     1.0
+* Date:        2026-11-15
+*
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-11-15  cla   Created (Q9-Tools makdir). The optional size
+*                         (FAM_SIZE) is not passed on.
+*****************************************************************************
+Q9I_MakDir     equ     $85                      * I$MakDir, Verzeichnis anlegen
+         psect qextra_makdir,0,0,0,0,0
+* Function: makdir
+* Parameters: d0 name, d1 access mode, 4(a7) attribute bits.
+* Returns: d0 = 0, or -1 on error.
+makdir:
+         movea.l d0,a0                           * Name
+         move.l  d1,d0                           * Zugriffsmodus
+         move.l  4(a7),d1                        * Attribute
+         trap    #0
+         dc.w    Q9I_MakDir
+         bcs.s   omk_err
+         moveq   #0,d0
+         rts
+omk_err
+         moveq   #-1,d0
+         rts
+         ends

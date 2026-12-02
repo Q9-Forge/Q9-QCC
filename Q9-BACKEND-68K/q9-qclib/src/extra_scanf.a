@@ -1,0 +1,54 @@
+*****************************************************************************
+* File:        extra_scanf.a
+* Description: Microware-ABI entry points of sscanf, fscanf and scanf: the
+*              arguments (d0, d1, stack) become one contiguous frame, as in
+*              printf.a; the C part is extra_scanf.c.
+* Owner:       afoe, cla
+* Version:     1.0
+* Date:        2026-11-18
+*
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-11-18  cla   Created; replaces the stubs in extra_unavailable.a.
+*****************************************************************************
+         psect qscanf,0,0,0,0,0
+* Function: scanf
+scanf:
+         move.l  (a7),a1                * return address
+         move.l  d1,(a7)                * first pointer in its place
+         move.l  d0,-(a7)               * format above: contiguous now
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_scanf
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #4,a7
+         move.l  a1,(a7)
+         rts
+* Function: sscanf
+sscanf:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_sscanf
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+* Function: fscanf
+fscanf:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qs_fscanf
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+         ends

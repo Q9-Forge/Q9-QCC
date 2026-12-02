@@ -1,27 +1,21 @@
-*-------------------------------------------------------------------------------------------------
+*****************************************************************************
 * File:        extra_remove.a
+* Description: remove(name) -- deletes a file in the data directory.
+* Owner:       afoe, cla
+* Version:     2.0
+* Date:        2026-11-16
 *
-* Description: Remove a named file through the runtime adapter.
-* Owner:       Q9-Forge
-* Version:     0.20
-*
-* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
-*
-* Edition History
-*---------+-----+--------------------------------------------------------------------------+------
-* Date    | Ver.| Description                                                              | By
-*---------+-----+--------------------------------------------------------------------------+------
-* 26-11-28| 0.10| Document file and entry point                                            | codex
-* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
-*---------+-----+--------------------------------------------------------------------------+------
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   ----------  ---   bsr _os_delete without an access mode.
+*   2   2026-11-16  cla   Passes FAM_WRITE (data directory) to _os_delete.
+*****************************************************************************
          psect qremove,0,0,0,0,0
-*-------------------------------------------------------------------------------------------------
-* Function:    remove
-* Description: Remove a named file through the runtime adapter.
-* Parameter:   d0: path name
-* Return:      d0: runtime status
-*-------------------------------------------------------------------------------------------------
+* Function: remove
+* Parameters: d0 pathname.
+* Returns: d0 = OS-9 error code (0 on success).
 remove:
-         bsr _os_delete
+         moveq   #2,d1                           * FAM_WRITE: data directory
+         bsr     _os_delete
          rts
          ends

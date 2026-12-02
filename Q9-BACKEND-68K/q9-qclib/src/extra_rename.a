@@ -1,27 +1,30 @@
-*-------------------------------------------------------------------------------------------------
+*****************************************************************************
 * File:        extra_rename.a
+* Description: rename(old, new) -- Microware-ABI adapter for qf_rename
+*              (extra_rename.c).
+* Owner:       afoe, cla
+* Version:     2.0
+* Date:        2026-11-16
 *
-* Description: Rename a file through the runtime adapter.
-* Owner:       Q9-Forge
-* Version:     0.20
-*
-* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
-*
-* Edition History
-*---------+-----+--------------------------------------------------------------------------+------
-* Date    | Ver.| Description                                                              | By
-*---------+-----+--------------------------------------------------------------------------+------
-* 26-11-28| 0.10| Document file and entry point                                            | codex
-* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
-*---------+-----+--------------------------------------------------------------------------+------
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   ----------  ---   Called _os_rename (which trapped I$ChgDir).
+*   2   2026-11-16  cla   Frame as in extra_chown.a, calls qf_rename.
+*****************************************************************************
          psect qrename,0,0,0,0,0
-*-------------------------------------------------------------------------------------------------
-* Function:    rename
-* Description: Rename a file through the runtime adapter.
-* Parameter:   d0, d1: source and destination names
-* Return:      d0: runtime status
-*-------------------------------------------------------------------------------------------------
+* Function: rename
+* Parameters: d0 old path, d1 new name.
+* Returns: d0 = 0 or -1.
 rename:
-         bsr _os_rename
+         move.l (a7),a1
+         move.l d1,(a7)
+         move.l d0,-(a7)
+         move.l a1,-(a7)
+         pea 4(a7)
+         bsr tc_qf_rename
+         addq.l #4,a7
+         move.l (a7)+,a1
+         addq.l #8,a7
+         move.l a1,-(a7)
          rts
          ends

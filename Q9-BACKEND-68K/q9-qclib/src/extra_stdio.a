@@ -1,60 +1,84 @@
-*-------------------------------------------------------------------------------------------------
+*****************************************************************************
 * File:        extra_stdio.a
+* Description: Microware-ABI entry points of the stream position and
+*              temporary-file functions (C parts in file.c) and the buffer
+*              selection calls (no-ops: qclib output is unbuffered).
+* Owner:       afoe, cla
+* Version:     1.0
+* Date:        2026-11-18
 *
-* Description: Provide unbuffered stream control placeholders.
-* Owner:       Q9-Forge
-* Version:     0.10
-*
-* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
-*
-* Edition History
-*---------+-----+--------------------------------------------------------------------------+------
-* Date    | Ver.| Description                                                              | By
-*---------+-----+--------------------------------------------------------------------------+------
-* 26-11-28| 0.10| Document file and entry points                                           | codex
-*---------+-----+--------------------------------------------------------------------------+------
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-11-18  cla   fseek, ftell, rewind, fgetpos, fsetpos, tmpnam,
+*                         tmpfile instead of failing stubs; _q9_pid.
+*****************************************************************************
          psect qextra_stdio,0,0,0,0,0
-*-------------------------------------------------------------------------------------------------
-* Function:    setbuf
-* Description: Accept a buffering request without changing buffering.
-* Parameter:   d0, d1: stream and buffer
-* Return:      void: no return value
-*-------------------------------------------------------------------------------------------------
 setbuf:
          rts
-*-------------------------------------------------------------------------------------------------
-* Function:    setvbuf
-* Description: Accept a buffering request without changing buffering.
-* Parameter:   d0, d1, stack: stream and buffering parameters
-* Return:      d0: zero
-*-------------------------------------------------------------------------------------------------
 setvbuf:
-         moveq #0,d0
+         moveq   #0,d0
          rts
-*-------------------------------------------------------------------------------------------------
-* Function:    fseek
-* Description: Report that seeking is unavailable.
-* Parameter:   d0, d1, stack: seek parameters
-* Return:      d0: -1
-*-------------------------------------------------------------------------------------------------
+* Function: fseek
+* d0 FILE, d1 offset, 4(a7) whence: frame of three longs, calls qf_seek.
 fseek:
-         moveq #-1,d0
+         move.l  4(a7),-(a7)
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qf_seek
+         lea     16(a7),a7
          rts
-*-------------------------------------------------------------------------------------------------
-* Function:    ftell
-* Description: Report that stream position is unavailable.
-* Parameter:   d0: stream
-* Return:      d0: -1
-*-------------------------------------------------------------------------------------------------
+* Function: ftell
 ftell:
-         moveq #-1,d0
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qf_tell
+         addq.l  #8,a7
          rts
-*-------------------------------------------------------------------------------------------------
-* Function:    rewind
-* Description: Accept a rewind request without changing position.
-* Parameter:   d0: stream
-* Return:      void: no return value
-*-------------------------------------------------------------------------------------------------
+* Function: rewind
 rewind:
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qf_rewind
+         addq.l  #8,a7
+         rts
+* Function: fgetpos
+* d0 FILE, d1 fpos_t pointer.
+fgetpos:
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qf_getpos
+         lea     12(a7),a7
+         rts
+* Function: fsetpos
+fsetpos:
+         move.l  d1,-(a7)
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qf_setpos
+         lea     12(a7),a7
+         rts
+* Function: tmpnam
+* d0 buffer or 0.
+tmpnam:
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qf_tmpnam
+         addq.l  #8,a7
+         rts
+* Function: tmpfile
+tmpfile:
+         bsr     tc_qf_tmpfile
+         rts
+* Function: _q9_pid
+* Own process id (F$ID; d1/d2 are changed by the call, d2 is kept).
+* Returns: d0 process id.
+_q9_pid:
+         move.l  d2,-(a7)
+         trap    #0
+         dc.w    $0c                    * F$ID
+         andi.l  #$ffff,d0
+         move.l  (a7)+,d2
          rts
          ends
