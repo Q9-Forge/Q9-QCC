@@ -22,7 +22,8 @@ Die öffentlichen Header bleiben in `Q9-DEFS/include`.
   (Klassifizierung, `tolower`, `toupper`) und `stdlib.c` (`strtol`, `strtoul`, `atoi`, `atol`,
   `abs`, `labs`; 68k behält seine Assembler-Fassungen von `atoi`, `atol`, `abs`, `labs`), `string.c` (`strlen`,
   `strcmp`, `strcpy`, `strtok`, `memcpy` und weitere) und `string_more.c` (`strncat`, `strspn`,
-  `memcmp`, `memmove`, `bzero` und weitere; nur x86, 68k hat sie in Assembler). Weitere
+  `memcmp`, `memmove`, `bzero` und weitere; nur x86, 68k hat sie in Assembler)
+  und `inet.c` (`htonl`, `htons`, `ntohl`, `ntohs`, `inet_addr`, `inet_ntoa`; neu auf 68k). Weitere
   Gruppen folgen einzeln, jede auf 68k gegen die Golden-Dateien und die Host-C-Bibliothek geprüft.
 - Auf 68k rufen Programme die Bibliothek über das Register-ABI auf (Argumente in `d0`, `d1`,
   dann auf dem Stack). Eine C-Funktion aus `common/` wird deshalb über einen kleinen

@@ -35,3 +35,9 @@ string strstr 2
 string strtok 2
 string memset 3
 string memcpy 3
+inet htonl 1
+inet ntohl 1
+inet htons 1
+inet ntohs 1
+inet inet_addr 1
+inet inet_ntoa 1
