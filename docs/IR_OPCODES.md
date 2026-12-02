@@ -124,7 +124,7 @@ All comparisons: `a, b → 0|1`.
 | `CALL <name> <nargs>` | `a1..aN → r` | arguments pushed left→right, result on the stack |
 | `CALLP <name> <nargs>` | `a1..aN → p` | like `CALL`, result is a pointer (pure marker for the backend) |
 | `PUSHFN <name>` | `→ p` | address of a QCC function as a value (function pointer); in `-largedata` mode computed via the function indirection table, otherwise PC-relative |
-| `CALLIND <nargs>` / `CALLINDP <nargs>` | `f, a1..aN → r`/`p` | indirect call; the function pointer sits AT THE BOTTOM (below the arguments), above it the arguments left→right as with `CALL` |
+| `CALLIND <nargs>` / `CALLINDP <nargs>` | `f, a1..aN → r`/`p` | indirect call; the function pointer sits AT THE BOTTOM (below the arguments), above it the arguments left→right as with `CALL`. The 68k back end also loads a1 into `d0` and a2 into `d1`, so a pointer to a library function with the register ABI works for up to three arguments |
 | `RET` / `RETP` | `r →` | return value from the stack, tear down the frame, back to the caller |
 | `CALLEXT <name> <argc> <...>` / `CALLEXTP ...` | `a1..aN → r`/`p` | call a real `extern` function via the ABI of the target C library (fixed parameters in `d0`/`d1`, only the variadic `"..."` overflow on the stack); backend-only (68k) |
 

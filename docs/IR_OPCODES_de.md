@@ -180,7 +180,7 @@ Alle Vergleiche: `a, b → 0|1`.
 | `CALL <name> <nargs>` | `a1..aN → r` | Argumente links→rechts gepusht, Ergebnis auf Stack |
 | `CALLP <name> <nargs>` | `a1..aN → p` | wie `CALL`, Ergebnis ist ein Pointer (reine Kennzeichnung fürs Backend) |
 | `PUSHFN <name>` | `→ p` | Adresse einer QCC-Funktion als Wert (Funktionszeiger); im `-largedata`-Modus über die Funktionsindirektionstabelle berechnet, sonst PC-relativ |
-| `CALLIND <nargs>` / `CALLINDP <nargs>` | `f, a1..aN → r`/`p` | indirekter Aufruf; der Funktionszeiger liegt ZUUNTERST (unter den Argumenten), darüber wie bei `CALL` die Argumente links→rechts |
+| `CALLIND <nargs>` / `CALLINDP <nargs>` | `f, a1..aN → r`/`p` | indirekter Aufruf; der Funktionszeiger liegt ZUUNTERST (unter den Argumenten), darüber wie bei `CALL` die Argumente links→rechts. Das 68k-Backend lädt zusätzlich a1 nach `d0` und a2 nach `d1`, damit ein Zeiger auf eine Bibliotheksfunktion mit Register-ABI bis zu drei Argumenten funktioniert |
 | `RET` / `RETP` | `r →` | Rückgabewert vom Stack, Rahmen abbauen, zurück zum Aufrufer |
 | `CALLEXT <name> <argc> <fixedCount> [widths]` / `CALLEXTP ...` / `CALLEXTD ...` | `a1..aN → r` | Externer 68k-Aufruf mit skalarer, Pointer- oder Double-Rückgabe. `fixedCount` ist die Zahl der fest deklarierten Argumente. `widths` enthält je Argument ein Zeichen (`4` oder `8`) und entfällt bei null Argumenten. |
 
