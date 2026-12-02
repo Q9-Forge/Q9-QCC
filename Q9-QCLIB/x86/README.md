@@ -20,7 +20,7 @@ C library for the Q9 x86 target, built with QCC (`--target Q9-x86`).
 | `../common/search.c` | `qsort`, `bsearch` (shared with 68k) |
 | `src/calendar.c` | `gmtime`, `localtime` (UTC), `mktime` on a signed 32-bit `time_t` |
 | `../common/inet.c` | byte order, `inet_addr`, `inet_ntoa` (shared with 68k) |
-| `src/xdr.c` | XDR memory streams (RFC 4506) for the RPC tools |
+| `../common/xdr.c` | XDR memory streams (RFC 4506) for the RPC tools (shared with 68k) |
 | `src/*_native.c` | system service layer: path, file descriptor, process, time, module and memory services |
 | `src/q9_x86_svc.h` | service codes, block sizes, status codes and error numbers of the service layer |
 

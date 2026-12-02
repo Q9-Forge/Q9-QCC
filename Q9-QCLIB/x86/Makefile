@@ -6,7 +6,7 @@
 #              (an indexed library format for x86 does not exist yet). Needs
 #              src/format_adapters.sx86, which is not yet written.
 # Owner:       afoe / cla
-# Version:     0.25
+# Version:     0.26
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -21,6 +21,7 @@
 # 26-12-02| 0.23| stdlib from ../common/stdlib.c                                           | cla
 # 26-12-02| 0.24| string functions from ../common/string.c and string_more.c               | cla
 # 26-12-02| 0.25| inet functions from ../common/inet.c                                     | cla
+# 26-12-02| 0.26| XDR from ../common/xdr.c                                                 | cla
 #---------+-----+--------------------------------------------------------------------------+------
 
 ROOT       := $(abspath ../..)
@@ -37,8 +38,8 @@ HEADERS    := $(wildcard $(ROOT)/Q9-DEFS/include/*.h) \
               $(wildcard $(ROOT)/Q9-DEFS/include/*/*.h) \
               $(wildcard $(ROOT)/Q9-DEFS/include/*/*/*.h) \
               $(wildcard $(ROOT)/Q9-DEFS/include/*/*/*/*.h)
-SOURCES    := strerror memory file format calendar xdr
-COMMON     := search ctype stdlib string string_more inet
+SOURCES    := strerror memory file format calendar
+COMMON     := search ctype stdlib string string_more inet xdr
 ROFS       := $(addprefix $(BUILD)/,$(addsuffix .r,$(SOURCES))) \
               $(addprefix $(BUILD)/common_,$(addsuffix .r,$(COMMON))) $(BUILD)/format_adapters.r
 

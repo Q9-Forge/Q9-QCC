@@ -23,7 +23,8 @@ The public headers stay in `Q9-DEFS/include`.
   `abs`, `labs`; 68k keeps its assembler `atoi`, `atol`, `abs`, `labs`), `string.c` (`strlen`,
   `strcmp`, `strcpy`, `strtok`, `memcpy` and others) and `string_more.c` (`strncat`, `strspn`,
   `memcmp`, `memmove`, `bzero` and others; only x86, 68k has them in assembler)
-  and `inet.c` (`htonl`, `htons`, `ntohl`, `ntohs`, `inet_addr`, `inet_ntoa`; new on 68k). Further
+  and `inet.c` (`htonl`, `htons`, `ntohl`, `ntohs`, `inet_addr`, `inet_ntoa`; new on 68k)
+  and `xdr.c` (XDR memory streams; new on 68k). Further
   groups
   follow one by one, each checked on 68k against the golden files and the host C library.
 - On 68k, programs call the library through the register ABI (arguments in `d0`, `d1`, then
