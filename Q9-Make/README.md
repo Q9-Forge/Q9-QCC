@@ -137,6 +137,25 @@ host and QCC cross-build sections.
 On Q9 the shared file is `/dd/SYS/qmake.conf`; qmake loads it without further
 options, so `qmake -P QQQ` selects the Q9 profile.
 
+## Configurations composed from blocks
+
+A toolchain file may describe a configuration by blocks instead of one section per name. The
+three letters of the name select the parts: `[letters: system]` maps a letter to a system
+(`A = macOS ARM64`), `[letters: compiler]` maps a letter to a compiler (`Q = QCC`). For the name
+`AQQ` qmake loads, from the most general to the most specific block:
+
+- `[host: OS CPU]`: the machine the build runs on (letter 1);
+- `[target: COMPILER OS CPU]`: compiler (letter 2) and target system (letter 3).
+
+A header may use `*` for any value (`[target: QCC * *]` for everything that depends on the
+compiler only, `[target: * Q9 68K]` for the platform only). Blocks with more fixed words win; the
+variable `CONFIG` holds the name. Two equally specific blocks must not set one variable
+differently, and qmake reports it unless a more specific block sets the variable again. A section
+named like the configuration (`[AQQ]`) takes precedence and disables the composition, so single
+configurations can stay explicit. `qmake -P NAME --dump-config` prints the resulting variables;
+`toolchains/qmake.blocks.conf` holds all configurations of `qmake.conf` as blocks, and
+`tests/blocks_test.sh` checks that both files give the same values.
+
 ## Initial platform scope
 
 - Native qmake binaries: macOS, Linux, Windows.

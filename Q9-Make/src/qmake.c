@@ -2,10 +2,11 @@
  * File:        qmake.c
  *
  * Description: Portable C89 build tool. Reads a q9makefile with configuration sections and a
- *              shared toolchain profile qmake.conf, expands variables, recurses into SUBDIRS and
- *              rebuilds outdated targets.
+ *              shared toolchain profile qmake.conf (explicit sections or blocks composed from
+ *              [host:], [target:] and [letters:] sections), expands variables, recurses into
+ *              SUBDIRS and rebuilds outdated targets.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.21
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +19,8 @@
  * 26-11-25| 0.12| Shared configuration Q9/SYS/qmake.conf; EXPORT passes variables to       | afoe
  *         |     | SUBDIRS                                                                  |
  * 26-11-29| 0.20| Header layout as in all files, function headers                          | cla
+ * 26-12-02| 0.21| Configurations composed from [host:], [target:] and [letters:] blocks;   | cla
+ *         |     | --dump-config                                                            |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -29,14 +32,16 @@
 #define MAX_NAME 128
 #define MAX_COMMAND 1024
 #define MAX_LINE 1024
-#define MAX_VARS 32
+#define MAX_VARS 64
+#define MAX_BLOCK_SECTIONS 8
 #define MAX_VAR_NAME 64
 #define MAX_SUBDIRS 16
 #define MAX_DEPTH 16
 #define MAX_CONFIGS 16
 
 typedef struct Variable Variable;
-struct Variable { char name[MAX_VAR_NAME]; char value[MAX_COMMAND]; int command_line; };
+struct Variable { char name[MAX_VAR_NAME]; char value[MAX_COMMAND]; int command_line;
+                  int layer; char source[MAX_NAME]; int conflict; char other[MAX_NAME]; };
 
 typedef struct Rule Rule;
 typedef struct Recipe Recipe;
@@ -69,6 +74,12 @@ static char selected_section[MAX_NAME];
 static char configuration_names[MAX_CONFIGS][MAX_NAME];
 static int configuration_count;
 static int section_matched_target;
+static int block_mode;                 /* 1: only the sections in block_sections apply */
+static char block_sections[MAX_BLOCK_SECTIONS][MAX_NAME];
+static int block_section_count;
+static int loading_layer = -1;         /* >= 0 while a composed layer is loaded */
+static char loading_source[MAX_NAME];  /* section that is being read */
+static int dump_config;
 static char reported_toolchain_profiles[MAX_CONFIGS][MAX_COMMAND];
 static int reported_toolchain_profile_count;
 static FILE *failed_command_output;
@@ -106,6 +117,7 @@ static void usage(const char *program)
     printf("  -P NAME             run only configuration NAME; otherwise matching profiles run\n");
     printf("  -DNAME=value        override a make variable\n");
     printf("  --list-configs      list configuration sections in the project file\n");
+    printf("  --dump-config       print the variables of the configuration selected with -P\n");
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -117,6 +129,12 @@ static void usage(const char *program)
  *-------------------------------------------------------------------------------------------------*/
 static int section_matches(const char *name)
 {
+    int i;
+    if (block_mode) {
+        for (i = 0; i < block_section_count; ++i)
+            if (strcmp(block_sections[i], name) == 0) return 1;
+        return 0;
+    }
     return strcmp(name, "global") == 0 || strcmp(name, active_section) == 0;
 }
 
@@ -334,9 +352,20 @@ static int set_variable(const char *name, const char *value, int command_line)
         memset(var, 0, sizeof(*var));
         strcpy(var->name, name);
     }
+    /* Two equally specific sections that set one variable differently are a conflict, unless a
+       more specific section sets it again later; see load_composed_configuration. */
+    if (loading_layer >= 0 && var->layer == loading_layer &&
+        strcmp(var->source, loading_source) != 0 && strcmp(var->value, value) != 0) {
+        var->conflict = 1;
+        strcpy(var->other, var->source);
+    } else if (loading_layer >= 0 && var->layer != loading_layer) {
+        var->conflict = 0;
+    }
     if (command_line || !var->command_line) {
         strcpy(var->value, value);
         var->command_line = command_line;
+        var->layer = loading_layer;
+        strcpy(var->source, loading_layer >= 0 ? loading_source : "");
     }
     return 1;
 }
@@ -570,7 +599,8 @@ static int load_description(const char *path)
                 continue;
             }
             p[length - 1] = '\0';
-            if (!valid_path_component(p + 1)) {
+            if (strchr(p + 1, ':') != (char *)0 ? strlen(p + 1) >= MAX_NAME :
+                !valid_path_component(p + 1)) {
                 fprintf(stderr, "qmake: invalid configuration name at %s:%d\n",
                         path, line_number);
                 ++errors;
@@ -578,6 +608,7 @@ static int load_description(const char *path)
                 continue;
             }
             strcpy(file_section, p + 1);
+            strcpy(loading_source, file_section);
             explicit_global_section = strcmp(file_section, "global") == 0;
             current = (Rule *)0;
             continue;
@@ -662,6 +693,239 @@ static int load_description(const char *path)
     }
     fclose(file);
     return errors == 0 && (rule_count > 0 || variable_count > 0);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    same_token
+ * Description: Compare one token of a block header with a value; '*' in the header matches any
+ *              value, otherwise the comparison ignores case.
+ * Parameter:   const char *pattern                   token of the section header
+ *              const char *value                     value to test
+ * Return:      int                                   1 if they match
+ *-------------------------------------------------------------------------------------------------*/
+static int same_token(const char *pattern, const char *value)
+{
+    if (strcmp(pattern, "*") == 0) return 1;
+    while (*pattern != '\0' && *value != '\0') {
+        char a = *pattern, b = *value;
+        if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+        if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+        if (a != b) return 0;
+        ++pattern;
+        ++value;
+    }
+    return *pattern == '\0' && *value == '\0';
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    file_has_section
+ * Description: Check whether a description file has a section header with exactly this name.
+ * Parameter:   const char *path                      file to scan
+ *              const char *name                      section name without brackets
+ * Return:      int                                   1 if the section exists
+ *-------------------------------------------------------------------------------------------------*/
+static int file_has_section(const char *path, const char *name)
+{
+    FILE *file = fopen(path, "r");
+    char line[MAX_LINE];
+    int found = 0;
+    if (file == (FILE *)0) return 0;
+    while (!found && fgets(line, sizeof(line), file) != (char *)0) {
+        char *p = trim(line);
+        size_t length = strlen(p);
+        if (length >= 3 && p[0] == '[' && p[length - 1] == ']') {
+            p[length - 1] = '\0';
+            if (strcmp(p + 1, name) == 0) found = 1;
+        }
+    }
+    fclose(file);
+    return found;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    read_letter
+ * Description: Look up one letter in a [letters: kind] section of a description file ("A = macOS
+ *              ARM64").
+ * Parameter:   const char *path                      file to scan
+ *              const char *kind                      "system" or "compiler"
+ *              char letter                           letter to find
+ *              char *out                             receives the value
+ *              size_t capacity                       size of out
+ * Return:      int                                   1 if found
+ *-------------------------------------------------------------------------------------------------*/
+static int read_letter(const char *path, const char *kind, char letter, char *out, size_t capacity)
+{
+    FILE *file = fopen(path, "r");
+    char line[MAX_LINE];
+    char wanted[MAX_NAME];
+    int in_section = 0, found = 0;
+    if (file == (FILE *)0) return 0;
+    sprintf(wanted, "letters: %s", kind);
+    while (!found && fgets(line, sizeof(line), file) != (char *)0) {
+        char *p = trim(line);
+        size_t length = strlen(p);
+        if (*p == '[') {
+            in_section = length >= 3 && p[length - 1] == ']' &&
+                         strncmp(p + 1, wanted, length - 2) == 0 && strlen(wanted) == length - 2;
+            continue;
+        }
+        if (in_section && p[0] == letter && p[1] != '\0') {
+            char *equal = strchr(p, '=');
+            char *key_end = p + 1;
+            while (*key_end == ' ' || *key_end == '\t') ++key_end;
+            if (equal == key_end) {
+                equal = trim(equal + 1);
+                if (strlen(equal) < capacity) {
+                    strcpy(out, equal);
+                    found = 1;
+                }
+            }
+        }
+    }
+    fclose(file);
+    return found;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    split_system
+ * Description: Split a system name such as "macOS ARM64" into its OS and CPU word.
+ * Parameter:   const char *system                    system name
+ *              char *os                              receives the first word
+ *              char *cpu                             receives the rest
+ * Return:      int                                   1 on success
+ *-------------------------------------------------------------------------------------------------*/
+static int split_system(const char *system, char *os, char *cpu)
+{
+    const char *space = strchr(system, ' ');
+    if (space == (const char *)0 || (size_t)(space - system) >= MAX_VAR_NAME ||
+        strlen(space + 1) >= MAX_VAR_NAME) return 0;
+    memcpy(os, system, (size_t)(space - system));
+    os[space - system] = '\0';
+    strcpy(cpu, space + 1);
+    return 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    collect_blocks
+ * Description: Collect the block sections of one kind ("host" or "target") whose header tokens
+ *              match the given values and have exactly the given number of non-'*' tokens.
+ * Parameter:   const char *path                      file to scan
+ *              const char *kind                      "host" or "target"
+ *              const char *values[3]                 values to match (unused ones are NULL)
+ *              int count                             number of tokens in a header of this kind
+ *              int specificity                       required number of tokens that are not '*'
+ * Return:      int                                   number of sections now in block_sections
+ *-------------------------------------------------------------------------------------------------*/
+static int collect_blocks(const char *path, const char *kind, const char *values[3], int count,
+                          int specificity)
+{
+    FILE *file = fopen(path, "r");
+    char line[MAX_LINE];
+    size_t kind_length = strlen(kind);
+    block_section_count = 0;
+    if (file == (FILE *)0) return 0;
+    while (fgets(line, sizeof(line), file) != (char *)0) {
+        char *p = trim(line);
+        size_t length = strlen(p);
+        char name[MAX_NAME];
+        char *token[3];
+        int tokens = 0, i, ok = 1, explicit_tokens = 0;
+        char *cursor;
+        if (length < 3 || p[0] != '[' || p[length - 1] != ']') continue;
+        p[length - 1] = '\0';
+        if (strncmp(p + 1, kind, kind_length) != 0 || p[1 + kind_length] != ':') continue;
+        if (strlen(p + 1) >= MAX_NAME) continue;
+        strcpy(name, p + 1);
+        cursor = name + kind_length + 1;
+        while (*cursor != '\0' && tokens < 4) {
+            while (*cursor == ' ' || *cursor == '\t') ++cursor;
+            if (*cursor == '\0') break;
+            if (tokens < 3) token[tokens] = cursor;
+            ++tokens;
+            while (*cursor != '\0' && *cursor != ' ' && *cursor != '\t') ++cursor;
+            if (*cursor != '\0') *cursor++ = '\0';
+        }
+        if (tokens != count) continue;
+        for (i = 0; i < count; ++i) {
+            if (!same_token(token[i], values[i])) ok = 0;
+            if (strcmp(token[i], "*") != 0) ++explicit_tokens;
+        }
+        if (ok && explicit_tokens == specificity && block_section_count < MAX_BLOCK_SECTIONS) {
+            strcpy(block_sections[block_section_count++], p + 1);
+        }
+    }
+    fclose(file);
+    return block_section_count;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    load_composed_configuration
+ * Description: Build a configuration from blocks when the toolchain file has no section of that
+ *              name: the three letters select the host system, the compiler and the target system
+ *              from the [letters: ...] sections; the matching [host: OS CPU] and
+ *              [target: COMPILER OS CPU] sections are loaded from the most general to the most
+ *              specific, and two sections of the same specificity must not set one variable to
+ *              different values.
+ * Parameter:   const char *toolchain_file            toolchain profile
+ * Return:      int                                   1 on success or when not applicable, 0 on error
+ *-------------------------------------------------------------------------------------------------*/
+static int load_composed_configuration(const char *toolchain_file)
+{
+    char host_system[MAX_NAME], compiler[MAX_NAME], target_system[MAX_NAME];
+    char host_os[MAX_VAR_NAME], host_cpu[MAX_VAR_NAME], target_os[MAX_VAR_NAME], target_cpu[MAX_VAR_NAME];
+    const char *host_values[3];
+    const char *target_values[3];
+    int specificity, status = 1;
+    if (strlen(active_section) != 3 || file_has_section(toolchain_file, active_section)) return 1;
+    if (!read_letter(toolchain_file, "system", active_section[0], host_system, sizeof(host_system)) ||
+        !read_letter(toolchain_file, "compiler", active_section[1], compiler, sizeof(compiler)) ||
+        !read_letter(toolchain_file, "system", active_section[2], target_system, sizeof(target_system)))
+        return 1;
+    if (!split_system(host_system, host_os, host_cpu) ||
+        !split_system(target_system, target_os, target_cpu)) {
+        fprintf(stderr, "qmake: system names in [letters: system] need an OS and a CPU word\\n");
+        return 0;
+    }
+    set_variable("CONFIG", active_section, 0);
+    set_variable("HOST_SYSTEM", host_system, 0);
+    set_variable("TARGET_COMPILER", compiler, 0);
+    set_variable("TARGET_SYSTEM", target_system, 0);
+    host_values[0] = host_os;
+    host_values[1] = host_cpu;
+    target_values[0] = compiler;
+    target_values[1] = target_os;
+    target_values[2] = target_cpu;
+    block_mode = 1;
+    for (specificity = 0; specificity <= 5 && status; ++specificity) {
+        int host_layer = specificity <= 2;
+        int found = host_layer ? collect_blocks(toolchain_file, "host", host_values, 2, specificity) : 0;
+        if (found) {
+            loading_layer = specificity;
+            if (!load_description(toolchain_file)) status = 0;
+        }
+        if (specificity <= 3) {
+            found = collect_blocks(toolchain_file, "target", target_values, 3, specificity);
+            if (found) {
+                loading_layer = 10 + specificity;
+                if (!load_description(toolchain_file)) status = 0;
+            }
+        }
+    }
+    block_mode = 0;
+    loading_layer = -1;
+    block_section_count = 0;
+    {
+        int i;
+        for (i = 0; i < variable_count; ++i) {
+            if (variables[i].conflict) {
+                fprintf(stderr, "qmake: conflicting values for %s in [%s] and [%s]; "
+                        "decide it in a more specific section\n", variables[i].name,
+                        variables[i].other, variables[i].source);
+                status = 0;
+            }
+        }
+    }
+    return status;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -764,6 +1028,7 @@ static int load_project_description(void)
         }
     }
     if (!load_description(toolchain_file)) return 0;
+    if (!load_composed_configuration(toolchain_file)) return 0;
     if (!load_description(project_file)) return 0;
     return 1;
 }
@@ -1389,6 +1654,7 @@ int main(int argc, char **argv)
             ++i;
         }
         else if (strcmp(argv[i], "--list-configs") == 0) list_configs = 1;
+        else if (strcmp(argv[i], "--dump-config") == 0) dump_config = 1;
         else if (strcmp(argv[i], "-v") == 0) verbosity = 1;
         else if (strcmp(argv[i], "-vv") == 0) verbosity = 2;
         else if (strncmp(argv[i], "-D", 2) == 0) {
@@ -1417,6 +1683,27 @@ int main(int argc, char **argv)
     if (list_configs) {
         for (i = 0; i < configuration_count; ++i)
             printf("%s\n", configuration_names[i]);
+        return 0;
+    }
+    if (dump_config) {
+        int order[MAX_VARS], j, k;
+        if (selected_section[0] == '\0') {
+            fprintf(stderr, "qmake: --dump-config needs -P configuration\n");
+            return 2;
+        }
+        strcpy(active_section, selected_section);
+        if (!load_project_description()) return 1;
+        for (j = 0; j < variable_count; ++j) {
+            for (k = j; k > 0 && strcmp(variables[order[k - 1]].name, variables[j].name) > 0; --k)
+                order[k] = order[k - 1];
+            order[k] = j;
+        }
+        for (j = 0; j < variable_count; ++j) {
+            char expanded[MAX_COMMAND];
+            if (!expand_text(variables[order[j]].value, expanded, sizeof(expanded), 0))
+                strcpy(expanded, variables[order[j]].value);
+            printf("%s = %s\n", variables[order[j]].name, expanded);
+        }
         return 0;
     }
     /* Explicit [global] targets (especially the default help target) run once,
