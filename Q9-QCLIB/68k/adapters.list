@@ -53,3 +53,9 @@ xdr xdr_array 6
 xdr xdr_pointer 4
 xdr xdr_void 0
 xdr xdr_free 2
+time gmtime 1
+time localtime 1
+time mktime 1
+time asctime 1
+time ctime 1
+time strftime 4

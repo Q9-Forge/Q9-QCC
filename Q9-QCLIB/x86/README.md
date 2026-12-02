@@ -18,7 +18,7 @@ C library for the Q9 x86 target, built with QCC (`--target Q9-x86`).
 | `src/file.c` | unbuffered streams (16 slots, standard paths 0/1/2, pushback, positioning) |
 | `src/format.c` | `printf` core for integers and strings (no floating point, no `%n`) |
 | `../common/search.c` | `qsort`, `bsearch` (shared with 68k) |
-| `src/calendar.c` | `gmtime`, `localtime` (UTC), `mktime` on a signed 32-bit `time_t` |
+| `../common/time.c` | `gmtime`, `localtime`, `mktime`, `asctime`, `ctime`, `strftime` (shared with 68k) |
 | `../common/inet.c` | byte order, `inet_addr`, `inet_ntoa` (shared with 68k) |
 | `../common/xdr.c` | XDR memory streams (RFC 4506) for the RPC tools (shared with 68k) |
 | `src/*_native.c` | system service layer: path, file descriptor, process, time, module and memory services |

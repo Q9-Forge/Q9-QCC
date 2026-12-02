@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 ###############################################################################
 # File:        ctime_host.sh
-# Description: Compares qclib's calendar functions (src/extra_ctime.c) with
+# Description: Compares qclib's calendar functions (../common/time.c, src/extra_ctime.c) with
 #              the host C library: gmtime, mktime, asctime, strftime over
 #              key dates and a 130-year sweep. Runs on the host only.
 # Owner:       afoe, cla
-# Version:     1.0
+# Version:     1.1
 # Date:        2026-11-15
 #
 # Edition History:
 #   Ed  Date        By    Comment
 #   1   2026-11-15  cla   Created (plan K2).
+#   2   2026-12-02  cla   Conversions from ../common/time.c.
 #
 # Note:    qclib casts frame cells (int) to pointers; on a 64-bit host the
 #          test compiles with -Dint=long so the casts keep all bits.
