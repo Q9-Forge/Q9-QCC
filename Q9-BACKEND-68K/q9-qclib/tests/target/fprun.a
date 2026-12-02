@@ -1,0 +1,109 @@
+*-------------------------------------------------------------------------------------------------
+* File:        fprun.a
+*
+* Description: Floating point part of the FPU run test (tests/fprun68k.sh, checked by
+*              tests/target/fprun.c). The instruction test of qr68k shows that qr68k produces the
+*              same BYTES as the reference assembler; whether these bytes also DO the right thing
+*              on the target is a different question: the 68030 has no FPU, and the target
+*              system traps the F-line instructions in its FPU emulation module and computes them
+*              there. Each function returns a number that only comes out of a correct
+*              calculation.
+*              The constants come through the stack, not from the data area: so the module
+*              does not depend on whether it is built with -remotedata.
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-16| 0.10| Initial version                                                          | afoe
+* 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+         psect   fprun,0,0,0,0,0
+
+* 1.5 * 2.0 + 1.0 = 4.0  -> 4
+fpcalc:  move.l  #$00000000,-(sp)
+         move.l  #$3ff80000,-(sp)
+         fmove.d (sp)+,fp0
+         move.l  #$00000000,-(sp)
+         move.l  #$40000000,-(sp)
+         fmove.d (sp)+,fp1
+         fmul.x  fp1,fp0
+         fmovecr.x #$32,fp1
+         fadd.x  fp1,fp0
+         fintrz.x fp0,fp0
+         fmove.l fp0,d0
+         rts
+
+* 7.0 / 2.0 = 3.5, truncated -> 3 (and not 4: fintrz does not round)
+fpdiv:   move.l  #$00000000,-(sp)
+         move.l  #$401c0000,-(sp)
+         fmove.d (sp)+,fp0
+         move.l  #$00000000,-(sp)
+         move.l  #$40000000,-(sp)
+         fmove.d (sp)+,fp1
+         fdiv.x  fp1,fp0
+         fintrz.x fp0,fp0
+         fmove.l fp0,d0
+         rts
+
+* Integer in, floating point out and back: 123 * 2.0 -> 246
+* The value is set here, so that the test does not depend on how QCC passes arguments -- the
+* FPU is what is checked.
+fpconv:  moveq.l #123,d0
+         fmove.l d0,fp0
+         move.l  #$00000000,-(sp)
+         move.l  #$40000000,-(sp)
+         fmove.d (sp)+,fp1
+         fmul.x  fp1,fp0
+         fintrz.x fp0,fp0
+         fmove.l fp0,d0
+         rts
+
+* Comparison: 1.5 < 2.0 is true -> 1, otherwise 0
+fpless:  move.l  #$00000000,-(sp)
+         move.l  #$3ff80000,-(sp)
+         fmove.d (sp)+,fp0
+         move.l  #$00000000,-(sp)
+         move.l  #$40000000,-(sp)
+         fmove.d (sp)+,fp1
+         fcmp.x  fp1,fp0
+         fbge    fpno
+         moveq.l #1,d0
+         rts
+fpno:    moveq.l #0,d0
+         rts
+
+* Fractions survive a calculation: (0.1+0.2)*10 -> 3
+* The value is not exactly 0.3 in IEEE 754; truncated it must still give 3, because 0.1+0.2 lies
+* just ABOVE 0.3.
+fpfrac:  move.l  #$9999999a,-(sp)
+         move.l  #$3fb99999,-(sp)
+         fmove.d (sp)+,fp0
+         move.l  #$9999999a,-(sp)
+         move.l  #$3fc99999,-(sp)
+         fmove.d (sp)+,fp1
+         fadd.x  fp1,fp0
+         move.l  #$00000000,-(sp)
+         move.l  #$40240000,-(sp)
+         fmove.d (sp)+,fp1
+         fmul.x  fp1,fp0
+         fintrz.x fp0,fp0
+         fmove.l fp0,d0
+         rts
+
+* Register save: fmovem must bring back fp0/fp1 unchanged -> 4
+fpsave:  move.l  #$00000000,-(sp)
+         move.l  #$40100000,-(sp)
+         fmove.d (sp)+,fp0
+         fmovem.x fp1/fp0,-(sp)
+         fmovecr.x #$32,fp0
+         fmovecr.x #$32,fp1
+         fmovem.x (sp)+,fp1/fp0
+         fintrz.x fp0,fp0
+         fmove.l fp0,d0
+         rts
+         ends

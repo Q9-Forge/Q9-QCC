@@ -1,0 +1,129 @@
+*-------------------------------------------------------------------------------------------------
+* File:        callext_double_mocks.a
+*
+* Description: Mock stubs of the CALLEXT double ABI test (tests/target/callext_double_68k.c,
+*              run by tests/callext_double_68k.sh). Each reads d0/d1/stack as raw 32-bit values
+*              -- no FPU instructions needed, only the bit placement is checked. Return value:
+*              bit mask, one bit per correct field; the C test expects the FULL value (all bits
+*              set). The placement is the one measured against the reference compiler.
+*                x = 3.5  IEEE-754 hi=$400C0000 lo=$00000000
+*                y = 1.25 IEEE-754 hi=$3FF40000 lo=$00000000
+* Owner:       afoe / cla
+* Version:     0.20
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-17| 0.10| Initial version                                                          | afoe
+* 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+ nam callext_dbl_mocks
+ psect callext_dbl_mocks,0,0,0,0,0
+
+* mock1(double d, int i): d all in d0:d1, i all on the stack (4(a7)).
+mock1:
+ moveq #0,d2
+ cmp.l #$400C0000,d0
+ bne L1a
+ or.l #1,d2
+L1a:
+ cmp.l #0,d1
+ bne L1b
+ or.l #2,d2
+L1b:
+ move.l 4(a7),d3
+ cmp.l #7,d3
+ bne L1c
+ or.l #4,d2
+L1c:
+ move.l d2,d0
+ rts
+
+* mock2(int i, double d): i in d0, d all on the stack (4(a7)=hi, 8(a7)=lo).
+mock2:
+ moveq #0,d2
+ cmp.l #7,d0
+ bne L2a
+ or.l #1,d2
+L2a:
+ move.l 4(a7),d3
+ cmp.l #$400C0000,d3
+ bne L2b
+ or.l #2,d2
+L2b:
+ move.l 8(a7),d3
+ cmp.l #0,d3
+ bne L2c
+ or.l #4,d2
+L2c:
+ move.l d2,d0
+ rts
+
+* mock3(double d): alone, all in d0:d1.
+mock3:
+ moveq #0,d2
+ cmp.l #$400C0000,d0
+ bne L3a
+ or.l #1,d2
+L3a:
+ cmp.l #0,d1
+ bne L3b
+ or.l #2,d2
+L3b:
+ move.l d2,d0
+ rts
+
+* mock4(double a, double b): a in d0:d1, b all on the stack.
+mock4:
+ moveq #0,d2
+ cmp.l #$400C0000,d0
+ bne L4a
+ or.l #1,d2
+L4a:
+ cmp.l #0,d1
+ bne L4b
+ or.l #2,d2
+L4b:
+ move.l 4(a7),d3
+ cmp.l #$3FF40000,d3
+ bne L4c
+ or.l #4,d2
+L4c:
+ move.l 8(a7),d3
+ cmp.l #0,d3
+ bne L4d
+ or.l #8,d2
+L4d:
+ move.l d2,d0
+ rts
+
+* mock5(int i, double d, int j): STICKY SPILL -- d no longer fits (4+8>8) and spills; j MUST
+* go to the stack as well (12(a7)), NOT into d1, although d1 would still be free by count
+* (the key finding of the measurement, probe 6).
+mock5:
+ moveq #0,d2
+ cmp.l #7,d0
+ bne L5a
+ or.l #1,d2
+L5a:
+ move.l 4(a7),d3
+ cmp.l #$400C0000,d3
+ bne L5b
+ or.l #2,d2
+L5b:
+ move.l 8(a7),d3
+ cmp.l #0,d3
+ bne L5c
+ or.l #4,d2
+L5c:
+ move.l 12(a7),d3
+ cmp.l #9,d3
+ bne L5d
+ or.l #8,d2
+L5d:
+ move.l d2,d0
+ rts
+ ends
