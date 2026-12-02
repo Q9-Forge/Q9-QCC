@@ -3,7 +3,7 @@
  *
  * Description: Declare character classification and conversion functions.
  * Owner:       Q9-Forge
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -13,6 +13,7 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-09-11| 0.01| Introduce the existing interface header                                   | -
  * 26-11-26| 0.10| Document the interface and update comments                                | codex
+ * 26-12-02| 0.11| isprint declared                                                         | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef Q9_CTYPE_H
@@ -30,6 +31,7 @@ extern int islower(int c);
 extern int isxdigit(int c);
 extern int iscntrl(int c);
 extern int isgraph(int c);
+extern int isprint(int c);
 extern int ispunct(int c);
 extern int toupper(int c);
 

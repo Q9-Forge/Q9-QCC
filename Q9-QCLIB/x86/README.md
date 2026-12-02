@@ -10,7 +10,7 @@ C library for the Q9 x86 target, built with QCC (`--target Q9-x86`).
 
 | File | Content |
 |---|---|
-| `src/ctype.c` | ASCII character classification |
+| `../common/ctype.c` | ASCII character classification (shared with 68k) |
 | `src/string.c` | `mem*`, `str*`, `bzero`/`bcopy`/`bcmp` |
 | `src/stdlib.c` | `strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs` |
 | `src/memory.c` | 64 KiB arena heap: `malloc`, `free`, `calloc`, `realloc` |

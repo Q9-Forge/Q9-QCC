@@ -3,7 +3,7 @@
 *
 * Description: ABI adapters for the string and memory functions; the C bodies are in str.c.
 * Owner:       afoe / cla
-* Version:     0.20
+* Version:     0.21
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -15,6 +15,7 @@
 * 26-09-07| 0.11| strcmp, strcat, strncpy, strrchr, strtok, strtol, memset, memcpy         | afoe
 * 26-09-11| 0.12| English source header                                                    | cla
 * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+* 26-12-02| 0.21| tolower/toupper moved to ../common/ctype.c                               | cla
 *---------+-----+--------------------------------------------------------------------------+------
 
 * Adapter scheme: on entry d0 holds argument 1, d1 argument 2 and further arguments follow the
@@ -260,25 +261,6 @@ memcpy:
          rts
 
 *-------------------------------------------------------------------------------------------------
-* Function:    tolower
-* Description: Convert an ASCII uppercase letter to lowercase (C body tc_qs_lower).
-* Parameter:   d0: character
-* Return:      d0: converted character
-*-------------------------------------------------------------------------------------------------
-tolower:
-         move.l  (a7),a1                 * save the return address
-         move.l  d1,(a7)                 * argument 2 into the return address slot
-         move.l  d0,-(a7)                * argument 1 above it
-         move.l  a1,-(a7)                * keep the return address
-         pea     4(a7)                   * &args
-         bsr     tc_qs_lower
-         addq.l  #4,a7                   * drop &args
-         move.l  (a7)+,a1                * restore the return address
-         addq.l  #8,a7                   * drop arguments 1 and 2
-         move.l  a1,-(a7)
-         rts
-
-*-------------------------------------------------------------------------------------------------
 * Function:    strstr
 * Description: Find a substring (C body tc_strstr).
 * Parameter:   d0: haystack; d1: needle
@@ -310,25 +292,6 @@ strcpy:
          move.l  a1,-(a7)
          pea     4(a7)
          bsr     tc_qs_scpy
-         addq.l  #4,a7
-         move.l  (a7)+,a1
-         addq.l  #8,a7
-         move.l  a1,-(a7)
-         rts
-
-*-------------------------------------------------------------------------------------------------
-* Function:    toupper
-* Description: Convert an ASCII lowercase letter to uppercase (C body tc_qs_upper).
-* Parameter:   d0: character
-* Return:      d0: converted character
-*-------------------------------------------------------------------------------------------------
-toupper:
-         move.l  (a7),a1
-         move.l  d1,(a7)
-         move.l  d0,-(a7)
-         move.l  a1,-(a7)
-         pea     4(a7)
-         bsr     tc_qs_upper
          addq.l  #4,a7
          move.l  (a7)+,a1
          addq.l  #8,a7

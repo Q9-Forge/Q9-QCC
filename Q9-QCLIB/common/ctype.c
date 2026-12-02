@@ -1,11 +1,11 @@
 /*-------------------------------------------------------------------------------------------------
  * File:        ctype.c
  *
- * Description: ASCII character classification for the x86 C library, same rules as the 68k qclib,
- *              normal i386 C calling convention. The tests return the class bit mask; any nonzero
- *              value means true.
+ * Description: Character classification and case conversion of ctype.h for ASCII, shared by all
+ *              CPUs. Only the low 8 bits of the argument are classified; characters from 128 on
+ *              belong to no class.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.10
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -13,44 +13,46 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
- * 26-11-26| 0.10| Initial version                                                          | afoe
- * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+ * 26-12-02| 0.10| Initial version, from the x86 ctype.c and the 68k ctype.c and str.c      | cla
+ *         |     | (same classes; written without ?: and character escapes)                 |
  *---------+-----+--------------------------------------------------------------------------+------
  */
-#define Q9_ISCNTRL  1
-#define Q9_ISUPPER  2
-#define Q9_ISLOWER  4
-#define Q9_ISDIGIT  8
-#define Q9_ISSPACE 16
-#define Q9_ISPUNCT 32
+#define Q9_ISCNTRL   1
+#define Q9_ISUPPER   2
+#define Q9_ISLOWER   4
+#define Q9_ISDIGIT   8
+#define Q9_ISSPACE  16
+#define Q9_ISPUNCT  32
 #define Q9_ISXDIGIT 64
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    q9_ctype_mask
- * Description: Compute the class bit mask of a character (only the low 8 bits are used).
+ * Description: Class bit mask of a character (only the low 8 bits are used).
  * Parameter:   int ch                                character
  * Return:      int                                   combination of the Q9_IS* bits
  *-------------------------------------------------------------------------------------------------*/
 static int q9_ctype_mask(int ch)
 {
-	int c = ch & 255;
-	int mask = 0;
+	int c;
+	int m;
 
+	c = ch & 255;
+	m = 0;
 	if (c < 32 || c == 127)
-		mask |= Q9_ISCNTRL;
+		m = m | Q9_ISCNTRL;
 	if (c >= 'A' && c <= 'Z')
-		mask |= Q9_ISUPPER;
+		m = m | Q9_ISUPPER;
 	if (c >= 'a' && c <= 'z')
-		mask |= Q9_ISLOWER;
+		m = m | Q9_ISLOWER;
 	if (c >= '0' && c <= '9')
-		mask |= Q9_ISDIGIT;
-	if (c == ' ' || (c >= '\t' && c <= '\r'))
-		mask |= Q9_ISSPACE;
-	if (c >= 33 && c <= 126 && !(mask & (Q9_ISUPPER | Q9_ISLOWER | Q9_ISDIGIT)))
-		mask |= Q9_ISPUNCT;
+		m = m | Q9_ISDIGIT;
+	if (c == ' ' || (c >= 9 && c <= 13))
+		m = m | Q9_ISSPACE;
+	if (c >= 33 && c <= 126 && (m & (Q9_ISUPPER | Q9_ISLOWER | Q9_ISDIGIT)) == 0)
+		m = m | Q9_ISPUNCT;
 	if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))
-		mask |= Q9_ISXDIGIT;
-	return mask;
+		m = m | Q9_ISXDIGIT;
+	return m;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -77,8 +79,7 @@ int isalnum(int ch)
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    isspace
- * Description: Test for white space (blank, tab, newline, vertical tab, form feed, carriage
- *              return).
+ * Description: Test for white space (blank, tab, line feed, vertical tab, form feed, return).
  * Parameter:   int ch                                character
  * Return:      int                                   nonzero if true
  *-------------------------------------------------------------------------------------------------*/
@@ -89,13 +90,18 @@ int isspace(int ch)
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    isprint
- * Description: Test for a printable character including blank.
+ * Description: Test for a printable character, blank included.
  * Parameter:   int ch                                character
  * Return:      int                                   nonzero if true
  *-------------------------------------------------------------------------------------------------*/
 int isprint(int ch)
 {
-	return (ch & 255) >= 32 && (ch & 255) <= 126 ? q9_ctype_mask(ch) : 0;
+	int c;
+
+	c = ch & 255;
+	if (c >= 32 && c <= 126)
+		return q9_ctype_mask(c);
+	return 0;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -144,7 +150,7 @@ int isxdigit(int ch)
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    iscntrl
- * Description: Test for a control character.
+ * Description: Test for a control character (0..31 and 127).
  * Parameter:   int ch                                character
  * Return:      int                                   nonzero if true
  *-------------------------------------------------------------------------------------------------*/
@@ -166,7 +172,7 @@ int isgraph(int ch)
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    ispunct
- * Description: Test for a punctuation character.
+ * Description: Test for a punctuation character (printable, not blank, letter or digit).
  * Parameter:   int ch                                character
  * Return:      int                                   nonzero if true
  *-------------------------------------------------------------------------------------------------*/
@@ -177,22 +183,26 @@ int ispunct(int ch)
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    tolower
- * Description: Convert an uppercase letter to lowercase.
+ * Description: Convert an uppercase letter to lowercase; other values are returned unchanged.
  * Parameter:   int ch                                character
  * Return:      int                                   converted character
  *-------------------------------------------------------------------------------------------------*/
 int tolower(int ch)
 {
-	return ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
+	if (ch >= 'A' && ch <= 'Z')
+		return ch + 32;
+	return ch;
 }
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    toupper
- * Description: Convert a lowercase letter to uppercase.
+ * Description: Convert a lowercase letter to uppercase; other values are returned unchanged.
  * Parameter:   int ch                                character
  * Return:      int                                   converted character
  *-------------------------------------------------------------------------------------------------*/
 int toupper(int ch)
 {
-	return ch >= 'a' && ch <= 'z' ? ch - ('a' - 'A') : ch;
+	if (ch >= 'a' && ch <= 'z')
+		return ch - 32;
+	return ch;
 }

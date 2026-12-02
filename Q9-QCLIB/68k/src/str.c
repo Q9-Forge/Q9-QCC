@@ -3,7 +3,7 @@
  *
  * Description: String and memory functions of the Q9 68k runtime.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.21
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -15,6 +15,7 @@
  * 26-09-11| 0.11| English source header                                                    | cla
  * 26-11-26| 0.12| Preserve the first unconverted character in strtol                       | cla
  * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+ * 26-12-02| 0.21| tolower/toupper moved to ../common/ctype.c                               | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 
@@ -447,23 +448,6 @@ char *qs_cpy(int *a)
 }
 
 /*-------------------------------------------------------------------------------------------------
- * Function:    qs_lower
- * Description: Convert an ASCII uppercase letter to lowercase (tolower); other values are returned
- *              unchanged.
- * Parameter:   int *a                                argument frame: a[0] = character
- * Return:      int                                   converted character
- *-------------------------------------------------------------------------------------------------*/
-int qs_lower(int *a)
-{
-	int c;
-
-	c = a[0];
-	if (c >= 'A' && c <= 'Z')
-		return c + 32;
-	return c;
-}
-
-/*-------------------------------------------------------------------------------------------------
  * Function:    qs_scpy
  * Description: Copy a string including the terminating NUL (strcpy). Overlapping strings are
  *              undefined, as in C89.
@@ -486,23 +470,6 @@ char *qs_scpy(int *a)
 	}
 	dst[i] = 0;
 	return dst;
-}
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    qs_upper
- * Description: Convert an ASCII lowercase letter to uppercase (toupper); other values are returned
- *              unchanged.
- * Parameter:   int *a                                argument frame: a[0] = character
- * Return:      int                                   converted character
- *-------------------------------------------------------------------------------------------------*/
-int qs_upper(int *a)
-{
-	int c;
-
-	c = a[0];
-	if (c >= 'a' && c <= 'z')
-		return c - 32;
-	return c;
 }
 
 /*-------------------------------------------------------------------------------------------------

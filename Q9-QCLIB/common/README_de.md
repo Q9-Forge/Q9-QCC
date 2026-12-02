@@ -11,7 +11,7 @@ C-Funktionen, die auf jeder Ziel-CPU gleich sind. Regeln für die Dateien hier:
 - der übliche Dateikopf mit Edition History.
 
 Auf 68k bekommt jede öffentliche Funktion einen Register-ABI-Adapter; auf x86 werden die
-Funktionen direkt aufgerufen. Dateien: `search.c` (`qsort`, `bsearch`).
+Funktionen direkt aufgerufen. Dateien: `search.c` (`qsort`, `bsearch`), `ctype.c` (Klassifizierung, `tolower`, `toupper`).
 
 ---
 
