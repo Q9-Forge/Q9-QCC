@@ -6,7 +6,7 @@
 #              section builds and stages the host tools and cross-compiles the 68k tools with
 #              QCC. Invoke from the repository root.
 # Owner:       afoe / cla
-# Version:     0.40
+# Version:     0.41
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -19,6 +19,7 @@
 # 26-11-26| 0.30| x86 tool chain in the Linux and Windows sections                         | afoe
 # 26-11-30| 0.40| Migration: English, neutral wording, headers; targets of the excluded    | cla
 #         |     | vendor scripts removed                                                   |
+# 26-12-02| 0.41| Staging also depends on qclib.l and q9_start.r                           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 [global]
 TOOLCHAIN_FILE = Q9-Make/toolchains/qmake.conf
@@ -68,7 +69,7 @@ qr68k: Q9-BACKEND-68K/q9-qr68k/src/qr68.c
 ql68k: Q9-BACKEND-68K/q9-ql68k/src/ql68.c
 	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/ql68k" Q9-BACKEND-68K/q9-ql68k/src/ql68.c
 
-sdk-support: Q9-QCC/config/qcc-macos-sdk.conf Q9-QCC/tools/stage_macos_sdk.sh
+sdk-support: Q9-QCC/config/qcc-macos-sdk.conf Q9-QCC/tools/stage_macos_sdk.sh Q9-BACKEND-68K/q9-qclib/build/mac-clang/qclib.l Q9-BACKEND-68K/q9-qclib/build/mac-clang/q9_start.r
 	Q9SDK="$(Q9SDK)" ./Q9-QCC/tools/stage_macos_sdk.sh
 
 qcc-qcpp: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
