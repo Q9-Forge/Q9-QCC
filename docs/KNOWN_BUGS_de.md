@@ -2,7 +2,7 @@
 
 *English version: [KNOWN_BUGS.md](KNOWN_BUGS.md)*
 
-Stand: 2026-12-01. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
+Stand: 2026-12-02. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
 heißt: `qcir` endet mit `FAIL` oder liefert ein falsches Ergebnis ohne Meldung; diese Fälle
 sind am dringendsten.
 
@@ -19,6 +19,7 @@ sind am dringendsten.
 | 11 | `sizeof` mit nicht konstantem Index | `sizeof(p[i++])` | Meldung „unknown function 'sizeof'“ | gemeldet |
 | 12 | Statische lokale Variable, deren Initialisierer mit einer Konstanten beginnt | `static int x = 5 + 3;` in einer Funktion | `FAIL` (die Zahl allein passt auf die Konstanten-Alternative, die nicht zurücksetzt) | **still** |
 | 13 | Aufzählung ohne Namen | `enum { E = 3 };` | `FAIL` | **still** |
+| 14 | Bibliotheksaufruf in einem Rückruf, den die Bibliothek aufruft (68k-Ziel, Programm mit `--largedata` gebaut) | `qsort(t, 3, sizeof(char *), cmp)`, wobei `cmp` `strcmp` oder `strlen` aufruft | das Programm endet beim ersten Vergleich ohne Meldung; derselbe Aufruf aus `main` geht, ein Rückruf ohne Bibliotheksaufruf geht | **still** |
 
 ## Hinweise
 
@@ -40,6 +41,13 @@ Umweg für globale Variablen und Struct-Felder: ein typedef,
 **8 Gleichnamige `static`-Locals.** Ein lokales `static` wird als globale Variable unter
 seinem eigenen Namen angelegt; ein zweites gleichnamiges in einer anderen Funktion ist
 deshalb ein Duplikat. Umweg: verschiedene Namen.
+
+**14 Bibliotheksaufruf in einem Rückruf.** Gefunden am 2026-12-02 mit dem qsort-Test der
+68k-Bibliothek; er tritt auch mit der Bibliothek vor dem Umzug nach `Q9-QCLIB` auf. Eintrag 14
+wurde im Emulator geprüft, nicht mit `qccvm.py`: dasselbe Programm ohne `--largedata` gebaut
+läuft (so werden die Q9-Werkzeuge gebaut, Qqsort sortiert richtig). Das große Datenmodell
+erreicht Funktionen über die Tabellen in a3/a4. Umweg: ohne `--largedata` bauen oder im
+Rückruf ohne Bibliotheksaufrufe vergleichen (die Zieltests der Bibliothek nutzen `-largedata`).
 
 **10 Member-Zugriff auf einen Cast.** `((T *) p)->a` endet still mit `FAIL`. Umweg: eine
 Zeigervariable, `T *q = (T *) p; q->a`.

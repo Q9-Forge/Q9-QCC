@@ -1,0 +1,10 @@
+# Register-ABI adapters of the 68k library for the functions of ../common.
+#
+# One line per public function: <group> <function> <number of arguments>. <group> is the file
+# ../common/<group>.c; tools/gen_adapters.py writes src/adp_<group>.a with one adapter per
+# function. The adapter takes the arguments as a program passes them (d0, d1, then the stack),
+# pushes them in QCC order and calls the C function tc_<function>; the result stays in d0.
+#
+# After a change: python3 tools/gen_adapters.py      (make test checks that src/adp_*.a match)
+search qsort 4
+search bsearch 5
