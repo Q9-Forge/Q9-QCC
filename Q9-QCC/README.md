@@ -40,8 +40,8 @@ target (`Q9-68K`, `Q9-x86`).
 ## Host SDK and Q9 cross build
 
 The host driver runs qcpp, qcir, qir68k, qo68k, qr68k and ql68k. Host
-binaries are installed per architecture under `$Q9SDK/macOS/ARM64/CMDS` or
-`$Q9SDK/macOS/x86_64/CMDS`; 68k modules built by QCC go to
+binaries are installed per architecture under `$Q9SDK/DEVTOOLS/MACOS_ARM64/BIN` or
+`$Q9SDK/DEVTOOLS/MACOS_X86_64/BIN`; 68k modules built by QCC go to
 `Q9/68k/CMDS_QCC`. Headers, `q9_start.r` and `qclib.l` are installed in
 `Q9/68k/DEFS` and `Q9/68k/LIBS`.
 
@@ -49,14 +49,14 @@ From the repository root qmake builds and stages the host tools and the Q9
 modules that QCC can currently build itself:
 
 ```sh
-Q9SDK/macOS/ARM64/CMDS/qmake -P ACA -DQ9SDK=<sdk-root> all
-Q9SDK/macOS/ARM64/CMDS/qmake -P ACA -DQ9SDK=<sdk-root> all-qcc
+Q9SDK/DEVTOOLS/MACOS_ARM64/BIN/qmake -P ACA -DQ9SDK=<sdk-root> all
+Q9SDK/DEVTOOLS/MACOS_ARM64/BIN/qmake -P ACA -DQ9SDK=<sdk-root> all-qcc
 ```
 
 `all` builds qmake, qcc, qcpp, qcir, qir68k, qo68k, qost, qr68k and ql68k as
 host programs. `all-qcc` stages the Q9 support files and builds the QCC target
 modules for which the complete chain currently succeeds. With `Q9SDK` set,
-qcc finds its host profile automatically; `macOS/ARM64/CMDS` must also be on
+qcc finds its host profile automatically; `DEVTOOLS/MACOS_ARM64/BIN` must also be on
 `PATH`. On Q9 the driver looks for its own stages in `/dd/CMDS_QCC`. Large
 programs may need `--largedata --stack 512K`.
 

@@ -39,26 +39,26 @@ check-sdk:
 all: macCla
 
 # Track the real SDK binary so unchanged sources are not rebuilt.
-macCla: $(Q9SDK)/macOS/ARM64/CMDS/qcpp
+macCla: $(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qcpp
 
-$(Q9SDK)/macOS/ARM64/CMDS/qcpp: check-sdk src/qcpp.c
-	mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) -std=c89 -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(Q9SDK)/macOS/ARM64/CMDS/qcpp" src/qcpp.c
+$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qcpp: check-sdk src/qcpp.c
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN" && $(HOST_CC) -std=c89 -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qcpp" src/qcpp.c
 
 test: macCla
-	QCPP="$(Q9SDK)/macOS/ARM64/CMDS/qcpp" ./tests/run_tests.sh
+	QCPP="$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qcpp" ./tests/run_tests.sh
 
 clean:
-	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qcpp"
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qcpp"
 
 [ACI]
 all: macX64
-macX64: $(Q9SDK)/macOS/x86_64/CMDS/qcpp
+macX64: $(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qcpp
 
-$(Q9SDK)/macOS/x86_64/CMDS/qcpp: check-sdk src/qcpp.c
-	mkdir -p "$(Q9SDK)/macOS/x86_64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -o "$(Q9SDK)/macOS/x86_64/CMDS/qcpp" src/qcpp.c
+$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qcpp: check-sdk src/qcpp.c
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -o "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qcpp" src/qcpp.c
 
 clean:
-	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/macOS/x86_64/CMDS/qcpp"
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qcpp"
 
 [LGL]
 all: linux

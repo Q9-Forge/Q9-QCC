@@ -25,30 +25,30 @@ TOOLCHAIN_FILE = toolchains/qmake.conf
 
 [ACA]
 all: mac
-mac: $(Q9SDK)/macOS/ARM64/CMDS/qmake
-$(Q9SDK)/macOS/ARM64/CMDS/qmake: src/qmake.c src/platform_posix.c src/platform.h
-	mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(Q9SDK)/macOS/ARM64/CMDS/qmake" src/qmake.c src/platform_posix.c
-	mkdir -p tools/path-bootstrap/cache && cp "$(Q9SDK)/macOS/ARM64/CMDS/qmake" tools/path-bootstrap/cache/qmake-Darwin-arm64
+mac: $(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qmake
+$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qmake: src/qmake.c src/platform_posix.c src/platform.h
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qmake" src/qmake.c src/platform_posix.c
+	mkdir -p tools/path-bootstrap/cache && cp "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qmake" tools/path-bootstrap/cache/qmake-Darwin-arm64
 clean:
-	if test -n "$(Q9SDK)"; then rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qmake" "$(Q9SDK)/macOS/x86_64/CMDS/qmake" "$(Q9SDK)/Linux/CMDS/qmake" "$(Q9SDK)/Windows/CMDS/qmake.exe"; fi
+	if test -n "$(Q9SDK)"; then rm -f "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qmake" "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qmake" "$(Q9SDK)/DEVTOOLS/LINUX_X86_64/BIN/qmake" "$(Q9SDK)/DEVTOOLS/WINDOWS_X86_64/BIN/qmake.exe"; fi
 
 [ACI]
 all: macX64
-macX64: $(Q9SDK)/macOS/x86_64/CMDS/qmake
-$(Q9SDK)/macOS/x86_64/CMDS/qmake: src/qmake.c src/platform_posix.c src/platform.h
-	mkdir -p "$(Q9SDK)/macOS/x86_64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(Q9SDK)/macOS/x86_64/CMDS/qmake" src/qmake.c src/platform_posix.c
-	mkdir -p tools/path-bootstrap/cache && cp "$(Q9SDK)/macOS/x86_64/CMDS/qmake" tools/path-bootstrap/cache/qmake-Darwin-x86_64
+macX64: $(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qmake
+$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qmake: src/qmake.c src/platform_posix.c src/platform.h
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qmake" src/qmake.c src/platform_posix.c
+	mkdir -p tools/path-bootstrap/cache && cp "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qmake" tools/path-bootstrap/cache/qmake-Darwin-x86_64
 clean:
-	if test -n "$(Q9SDK)"; then rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qmake" "$(Q9SDK)/macOS/x86_64/CMDS/qmake" "$(Q9SDK)/Linux/CMDS/qmake" "$(Q9SDK)/Windows/CMDS/qmake.exe"; fi
+	if test -n "$(Q9SDK)"; then rm -f "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qmake" "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qmake" "$(Q9SDK)/DEVTOOLS/LINUX_X86_64/BIN/qmake" "$(Q9SDK)/DEVTOOLS/WINDOWS_X86_64/BIN/qmake.exe"; fi
 
 [LGL]
 all: linux
-linux: $(Q9SDK)/Linux/CMDS/qmake
-$(Q9SDK)/Linux/CMDS/qmake: src/qmake.c src/platform_posix.c src/platform.h
-	mkdir -p "$(Q9SDK)/Linux/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(Q9SDK)/Linux/CMDS/qmake" src/qmake.c src/platform_posix.c
-	mkdir -p tools/path-bootstrap/cache && cp "$(Q9SDK)/Linux/CMDS/qmake" tools/path-bootstrap/cache/qmake-Linux-x86_64
+linux: $(Q9SDK)/DEVTOOLS/LINUX_X86_64/BIN/qmake
+$(Q9SDK)/DEVTOOLS/LINUX_X86_64/BIN/qmake: src/qmake.c src/platform_posix.c src/platform.h
+	mkdir -p "$(Q9SDK)/DEVTOOLS/LINUX_X86_64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(Q9SDK)/DEVTOOLS/LINUX_X86_64/BIN/qmake" src/qmake.c src/platform_posix.c
+	mkdir -p tools/path-bootstrap/cache && cp "$(Q9SDK)/DEVTOOLS/LINUX_X86_64/BIN/qmake" tools/path-bootstrap/cache/qmake-Linux-x86_64
 clean:
-	if test -n "$(Q9SDK)"; then rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qmake" "$(Q9SDK)/macOS/x86_64/CMDS/qmake" "$(Q9SDK)/Linux/CMDS/qmake" "$(Q9SDK)/Windows/CMDS/qmake.exe"; fi
+	if test -n "$(Q9SDK)"; then rm -f "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qmake" "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qmake" "$(Q9SDK)/DEVTOOLS/LINUX_X86_64/BIN/qmake" "$(Q9SDK)/DEVTOOLS/WINDOWS_X86_64/BIN/qmake.exe"; fi
 
 [HGH]
 all: raspberry32
@@ -60,8 +60,8 @@ clean:
 
 [WCW]
 all: windows
-windows: $(Q9SDK)/Windows/CMDS/qmake.exe
-$(Q9SDK)/Windows/CMDS/qmake.exe: src/qmake.c src/platform_windows.c src/platform.h
+windows: $(Q9SDK)/DEVTOOLS/WINDOWS_X86_64/BIN/qmake.exe
+$(Q9SDK)/DEVTOOLS/WINDOWS_X86_64/BIN/qmake.exe: src/qmake.c src/platform_windows.c src/platform.h
 	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
 	$(HOST_CC) $(HOST_CFLAGS) -pedantic -Isrc -o "$(HOST_OUTPUT_DIR)\qmake.exe" src\qmake.c src\platform_windows.c
 	if not exist "tools\path-bootstrap\cache" mkdir "tools\path-bootstrap\cache"

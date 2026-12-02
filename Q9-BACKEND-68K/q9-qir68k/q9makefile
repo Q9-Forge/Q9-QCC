@@ -20,11 +20,11 @@ TOOLCHAIN_FILE = ../../Q9-Make/toolchains/qmake.conf
 [ACA]
 all: macCla
 macCla: mac
-mac: $(Q9SDK)/macOS/ARM64/CMDS/qir68k
-$(Q9SDK)/macOS/ARM64/CMDS/qir68k: src/qcc_backend_c.cpp src/qcc_backend_peephole.c
-	mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) -x c -std=c11 -O2 -Wall -Wextra -o "$(Q9SDK)/macOS/ARM64/CMDS/qir68k" src/qcc_backend_c.cpp
+mac: $(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qir68k
+$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qir68k: src/qcc_backend_c.cpp src/qcc_backend_peephole.c
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN" && $(HOST_CC) -x c -std=c11 -O2 -Wall -Wextra -o "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qir68k" src/qcc_backend_c.cpp
 clean:
-	rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qir68k"
+	rm -f "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qir68k"
 
 [AQQ]
 all: macQCC
@@ -65,11 +65,11 @@ clean:
 
 [ACI]
 all: macX64
-macX64: $(Q9SDK)/macOS/x86_64/CMDS/qir68k
-$(Q9SDK)/macOS/x86_64/CMDS/qir68k: src/qcc_backend_c.cpp src/qcc_backend_peephole.c
-	mkdir -p "$(Q9SDK)/macOS/x86_64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -x c -std=c11 -o "$(Q9SDK)/macOS/x86_64/CMDS/qir68k" src/qcc_backend_c.cpp
+macX64: $(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qir68k
+$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qir68k: src/qcc_backend_c.cpp src/qcc_backend_peephole.c
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -x c -std=c11 -o "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qir68k" src/qcc_backend_c.cpp
 clean:
-	rm -f "$(Q9SDK)/macOS/x86_64/CMDS/qir68k"
+	rm -f "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qir68k"
 
 [LGL]
 all: linux

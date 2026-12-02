@@ -19,7 +19,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 #
 # Install this directory LAST in PATH, after the real per-host CMDS
-# directory (e.g. after $Q9SDK/Linux/CMDS). As long as the real qmake
+# directory (e.g. after $Q9SDK/DEVTOOLS/LINUX_X86_64/BIN). As long as the real qmake
 # binary exists there, the shell's normal left-to-right PATH search finds
 # it first and never reaches this script. `qmake -P <profile> clean`
 # removes that binary along with everything else it built (qmake is one
@@ -58,12 +58,12 @@ cache_bin="$self_dir/cache/qmake-$cache_key"
 case "$(uname -s)" in
 	Darwin)
 		case "$(uname -m)" in
-			arm64) real="$Q9SDK/macOS/ARM64/CMDS/qmake" ;;
-			*)     real="$Q9SDK/macOS/x86_64/CMDS/qmake" ;;
+			arm64) real="$Q9SDK/DEVTOOLS/MACOS_ARM64/BIN/qmake" ;;
+			*)     real="$Q9SDK/DEVTOOLS/MACOS_X86_64/BIN/qmake" ;;
 		esac
 		;;
 	Linux)
-		real="$Q9SDK/Linux/CMDS/qmake"
+		real="$Q9SDK/DEVTOOLS/LINUX_X86_64/BIN/qmake"
 		;;
 	*)
 		echo "qmake bootstrap: unsupported host $(uname -s) -- build qmake manually, see Q9-Make/README.md" >&2

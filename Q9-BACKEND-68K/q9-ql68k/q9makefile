@@ -22,11 +22,11 @@ TOOLCHAIN_FILE = ../../Q9-Make/toolchains/qmake.conf
 [ACA]
 all: macCla
 macCla: mac
-mac: $(Q9SDK)/macOS/ARM64/CMDS/ql68k
-$(Q9SDK)/macOS/ARM64/CMDS/ql68k: src/ql68.c
-	mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(Q9SDK)/macOS/ARM64/CMDS/ql68k" src/ql68.c
+mac: $(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/ql68k
+$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/ql68k: src/ql68.c
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/ql68k" src/ql68.c
 clean:
-	rm -f "$(Q9SDK)/macOS/ARM64/CMDS/ql68k"
+	rm -f "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/ql68k"
 
 [AQQ]
 all: macQCC
@@ -67,11 +67,11 @@ clean:
 
 [ACI]
 all: macX64
-macX64: $(Q9SDK)/macOS/x86_64/CMDS/ql68k
-$(Q9SDK)/macOS/x86_64/CMDS/ql68k: src/ql68.c
-	mkdir -p "$(Q9SDK)/macOS/x86_64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -o "$(Q9SDK)/macOS/x86_64/CMDS/ql68k" src/ql68.c
+macX64: $(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/ql68k
+$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/ql68k: src/ql68.c
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -o "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/ql68k" src/ql68.c
 clean:
-	rm -f "$(Q9SDK)/macOS/x86_64/CMDS/ql68k"
+	rm -f "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/ql68k"
 
 [LGL]
 all: linux

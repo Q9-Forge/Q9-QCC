@@ -23,10 +23,10 @@ repo=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 sdk=${Q9SDK:?set Q9SDK to the SDK root}
 target="$sdk/Q9/68k"
 
-mkdir -p "$sdk/macOS/ARM64/SYS" "$sdk/macOS/ARM64/CMDS" \
-	"$sdk/macOS/x86_64/SYS" "$sdk/macOS/x86_64/CMDS" \
-	"$sdk/Linux/SYS" "$sdk/Linux/CMDS" \
-	"$sdk/Windows/SYS" "$sdk/Windows/CMDS" "$target/SYS" \
+mkdir -p "$sdk/macOS/ARM64/SYS" "$sdk/DEVTOOLS/MACOS_ARM64/BIN" \
+	"$sdk/macOS/x86_64/SYS" "$sdk/DEVTOOLS/MACOS_X86_64/BIN" \
+	"$sdk/Linux/SYS" "$sdk/DEVTOOLS/LINUX_X86_64/BIN" \
+	"$sdk/Windows/SYS" "$sdk/DEVTOOLS/WINDOWS_X86_64/BIN" "$target/SYS" \
 	"$target/DEFS" "$target/LIBS" "$target/CMDS" "$target/CMDS_QCC"
 
 #--- host profiles -------------------------------------------------------------------------------

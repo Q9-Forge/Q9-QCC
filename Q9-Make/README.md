@@ -46,10 +46,10 @@ override implicit rules.
 The SDK separates development-host tools from Q9 target files:
 
 ```text
-Q9SDK/macOS/ARM64/CMDS/   # Apple Silicon host tools
-Q9SDK/macOS/x86_64/CMDS/  # Intel macOS host tools (Rosetta-compatible)
-Q9SDK/Linux/CMDS/      # tools that run on Linux
-Q9SDK/Windows/CMDS/    # tools that run on Windows
+Q9SDK/DEVTOOLS/MACOS_ARM64/BIN/   # Apple Silicon host tools
+Q9SDK/DEVTOOLS/MACOS_X86_64/BIN/  # Intel macOS host tools (Rosetta-compatible)
+Q9SDK/DEVTOOLS/LINUX_X86_64/BIN/      # tools that run on Linux
+Q9SDK/DEVTOOLS/WINDOWS_X86_64/BIN/    # tools that run on Windows
 Q9SDK/Q9/68k/CMDS_QCC/ # Q9/68k modules built by QCC on Q9
 Q9SDK/Q9/68k/CMDS_XQCC/ # Q9/68k modules cross-built by QCC on a host
 ```
@@ -128,7 +128,7 @@ settings without assuming unverified compiler-specific flags.
 [`toolchains/qmake.conf`](toolchains/qmake.conf) contains `[ACA]`,
 `[ACI]`, `[AQQ]`, `[LGL]`, `[LQQ]`, `[WCW]`, `[WQQ]`
 and `[QQQ]`. Use `qmake macX64` to build the host tools as Intel
-x86_64 Mach-O binaries into `Q9SDK/macOS/x86_64/CMDS`; this profile
+x86_64 Mach-O binaries into `Q9SDK/DEVTOOLS/MACOS_X86_64/BIN`; this profile
 sets a macOS 10.13 deployment target. The artifacts were built and launched
 under Rosetta on Apple Silicon; testing on physical Intel hardware remains
 open.

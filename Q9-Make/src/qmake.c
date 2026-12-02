@@ -503,7 +503,7 @@ static int expand_text(const char *input, char *out, size_t capacity, int depth)
 /*-------------------------------------------------------------------------------------------------
  * Function:    find_expanded_rule
  * Description: Find a rule whose target name matches after variable expansion, for targets such
- *              as $(Q9SDK)/macOS/ARM64/CMDS/qcc.
+ *              as $(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qcc.
  * Parameter:   const char *target                    expanded target name
  *              char *resolved_target                 receives the expanded name
  *              size_t capacity                       size of resolved_target
@@ -1196,8 +1196,8 @@ static int is_cross_profile_host_helper(const char *target)
     int cross_profile = strcmp(active_section, "mac-cross-68k") == 0 ||
                         strcmp(active_section, "mac-xqcc-68k") == 0;
     return cross_profile &&
-           (strstr(target, "/macOS/ARM64/CMDS/") != (const char *)0 ||
-            strstr(target, "/macOS/x86_64/CMDS/") != (const char *)0);
+           (strstr(target, "/DEVTOOLS/MACOS_ARM64/BIN/") != (const char *)0 ||
+            strstr(target, "/DEVTOOLS/MACOS_X86_64/BIN/") != (const char *)0);
 }
 
 /*-------------------------------------------------------------------------------------------------

@@ -35,26 +35,26 @@ check-sdk:
 [ACA]
 all: macCla
 
-macCla: $(Q9SDK)/macOS/ARM64/CMDS/qcir
+macCla: $(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qcir
 
-$(Q9SDK)/macOS/ARM64/CMDS/qcir: check-sdk data/qcc_p.c
-	mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) -std=c89 -O2 -Wall -Wextra -o "$(Q9SDK)/macOS/ARM64/CMDS/qcir" data/qcc_p.c
+$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qcir: check-sdk data/qcc_p.c
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN" && $(HOST_CC) -std=c89 -O2 -Wall -Wextra -o "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qcir" data/qcc_p.c
 
 test: macCla
 	make test
 
 clean:
-	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qcir"
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qcir"
 
 [ACI]
 all: macX64
-macX64: $(Q9SDK)/macOS/x86_64/CMDS/qcir
+macX64: $(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qcir
 
-$(Q9SDK)/macOS/x86_64/CMDS/qcir: check-sdk data/qcc_p.c
-	mkdir -p "$(Q9SDK)/macOS/x86_64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -o "$(Q9SDK)/macOS/x86_64/CMDS/qcir" data/qcc_p.c
+$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qcir: check-sdk data/qcc_p.c
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -o "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qcir" data/qcc_p.c
 
 clean:
-	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/macOS/x86_64/CMDS/qcir"
+	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qcir"
 
 [LGL]
 all: linux

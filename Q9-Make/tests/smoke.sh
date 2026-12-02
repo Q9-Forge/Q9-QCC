@@ -513,9 +513,9 @@ EOF
 cat > q9makefile <<'EOF'
 TOOLCHAIN_FILE = toolchains/helper.conf
 [mac-xqcc-68k]
-all: $(Q9SDK)/macOS/ARM64/CMDS/helper
-$(Q9SDK)/macOS/ARM64/CMDS/helper:
-	mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && echo helper > "$(Q9SDK)/macOS/ARM64/CMDS/helper"
+all: $(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/helper
+$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/helper:
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN" && echo helper > "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/helper"
 EOF
 Q9SDK="$test_root/sdk" ./qmake -P mac-xqcc-68k all > helper-first.out
 grep -q 'helper (host) \[mac-xqcc-68k\].*✓' helper-first.out
