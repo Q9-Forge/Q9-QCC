@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.61
+ * Version:     0.62
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -22,6 +22,8 @@
  * 26-12-01| 0.60| Argument text pool in malloc chunks instead of a fixed megabyte          | ada
  * 26-12-02| 0.61| Indirect calls also load arguments 1 and 2 into d0/d1; address of an     | cla
  *         |     | external function PC-relative                                            |
+ * 26-12-03| 0.62| -largedata: the extern wrapper keeps the return address on a small own   | ada
+ *         |     | stack instead of d7, so a library callback may call the library (bug 14) |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -283,6 +285,11 @@ static int* initAlloc(int n, int irLine)
    internal QCC functions (emitCall()), which supports arbitrary distances via
    register-indirect jsr without a PC-relative distance limit. */
 #define MAX_EXTERNS 128
+/* Return-address stack of the extern wrappers (2026-12-03, KNOWN_BUGS 14, see emitIR()): one
+   slot per nesting level of "program -> library -> callback in the program -> library". A
+   wrapper that finds it full ends the program with QErr$StkOvf. */
+#define EXTRET_SLOTS 64
+#define EXTRET_FULL_STATUS 166  /* QErr$StkOvf: exit status when the stack is full */
 static char externNames[MAX_EXTERNS][NAME_LEN];
 static int externCount = 0;
 
@@ -2293,7 +2300,8 @@ static void emitIR(FILE* out) {
 		   external function, placed DIRECTLY here (close to tc_functab/tc_gadata,
 		   i.e. always safely reachable PC-relative). "jsr (a2)" (from the call
 		   site, via the a4 table mechanism) has already pushed ONE return address
-		   onto a7 -- it is first taken out into d7 (a free scratch register), SO
+		   onto a7 -- it is first taken off a7 (into the wrapper's own return-address
+		   stack, see the 2026-12-03 note below), SO
 		   THAT "bsr rawname" sees exactly the same stack position for its OWN
 		   return address AND for any stack arguments the call site has already
 		   pushed BEFORE the jsr (without this intermediate step the external
@@ -2301,15 +2309,46 @@ static void emitIR(FILE* out) {
 		   the additional jsr return address of the wrapper). After returning from
 		   rawname (d0 carries the return value and stays untouched) a3/a4 are
 		   refreshed (see the emitCall()/emitLeaGlobal() comment), then the
-		   original return address is pushed back from d7 and rts -- it returns
+		   original return address is pushed back onto a7 and rts -- it returns
 		   exactly to the call site as if "bsr rawname" had been called directly,
 		   only with refreshed a3/a4. */
+		/* 2026-12-03 (KNOWN_BUGS 14, found with the qsort test of the 68k library): the
+		   return address no longer waits in d7 while the external function runs. When the
+		   library calls back into the program (qsort -> comparison function) and the
+		   callback calls the library again, the inner wrapper overwrote d7, and the outer
+		   wrapper later returned into the callback instead of to its own call site -- the
+		   program ended without a message. The return address now goes onto a small stack
+		   of its own (tc_extret_stk, byte index in tc_extret_sp), which nested wrappers,
+		   also those of a signal handler, use in LIFO order. The wrapper touches only
+		   a1/a2: a2 held the jump target of the call site, a1 carries no argument (both are
+		   free in the target C ABI); d0/d1 and the stack arguments reach the function
+		   unchanged, and d7 stays untouched. A full stack ends the program with
+		   QErr$StkOvf instead of overwriting memory. */
 		for (fi = 0; fi < externCount; fi++) {
 			fprintf(out, "tc_extwrap_%s__%s:\n", externNames[fi], psectName);
-			fprintf(out, "\tmove.l\t(a7)+,d7\n");
+			fprintf(out, "\tlea\ttc_extret_sp__%s(pc),a2\n", psectName);
+			fprintf(out, "\tcmpi.l\t#%d,(a2)\n\tbcc\ttc_extret_full__%s\n", EXTRET_SLOTS * 4, psectName);
+			fprintf(out, "\tlea\ttc_extret_stk__%s(pc),a1\n\tadda.l\t(a2),a1\n\taddq.l\t#4,(a2)\n\tmove.l\t(a7)+,(a1)\n", psectName);
 			fprintf(out, "\t%s\t%s\n", nativeMode ? "bsr" : "jsr", externNames[fi]);
 			fprintf(out, "\tlea\ttc_functab__%s(pc),a4\n\tlea\ttc_gadata__%s(pc),a3\n", psectName, psectName);
-			fprintf(out, "\tmove.l\td7,-(a7)\n\trts\n");
+			fprintf(out, "\tlea\ttc_extret_sp__%s(pc),a2\n\tsubq.l\t#4,(a2)\n", psectName);
+			fprintf(out, "\tlea\ttc_extret_stk__%s(pc),a1\n\tadda.l\t(a2),a1\n\tmove.l\t(a1),-(a7)\n\trts\n", psectName);
+		}
+		if (externCount > 0) {
+			int si;
+			/* Full return-address stack: end the program; in native mode through exit() of
+			   the C library (tc_exit exists only for the simulator). */
+			fprintf(out, "tc_extret_full__%s:\n\tmove.l\t#%d,d0\n", psectName, EXTRET_FULL_STATUS);
+			fputs(nativeMode ? "\tbsr\texit\n" : "\tbra\ttc_exit\n", out);
+			emitAlign(out);
+			fprintf(out, "tc_extret_sp__%s:\tdc.l\t0\n", psectName);
+			if (nativeMode) {
+				/* the native assembler has no "ds.l" (see tc_extcall_tmp) */
+				fprintf(out, "tc_extret_stk__%s:", psectName);
+				for (si = 0; si < EXTRET_SLOTS; si += 8) fputs("\tdc.l\t0,0,0,0,0,0,0,0\n", out);
+			} else {
+				fprintf(out, "tc_extret_stk__%s:\tds.l\t%d\n", psectName, EXTRET_SLOTS);
+			}
 		}
 	}
 

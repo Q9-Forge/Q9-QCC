@@ -4,7 +4,7 @@
 # Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
 #              q9_start.r.
 # Owner:       afoe / cla
-# Version:     0.28
+# Version:     0.29
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -22,6 +22,7 @@
 # 26-12-02| 0.26| inet functions from ../common/inet.c (new on 68k)                        | cla
 # 26-12-02| 0.27| XDR memory streams from ../common/xdr.c (new on 68k)                     | cla
 # 26-12-02| 0.28| time conversions from ../common/time.c                                   | cla
+# 26-12-03| 0.29| Target test tests/callback.c: library calls inside qsort/bsearch callbacks| ada
 #---------+-----+--------------------------------------------------------------------------+------
 #
 #   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
@@ -124,7 +125,7 @@ clean:
 REFTESTS = tests/vsclib.sh tests/lineend68k.sh
 TARGETTESTS = tests/hello68k.sh tests/fgets68k.sh tests/fprun68k.sh tests/longlong68k.sh tests/mem68k.sh \
 	tests/double68k.sh tests/printf_float_68k.sh tests/callext_double_68k.sh tests/dec2ieee68k.sh \
-	tests/ptrtab68k.sh tests/libc68k.sh+tests/memcmp.c tests/libc68k.sh+tests/strpbrk.c \
+	tests/ptrtab68k.sh tests/libc68k.sh+tests/memcmp.c tests/libc68k.sh+tests/strpbrk.c tests/libc68k.sh+tests/callback.c \
 	tests/qcpp_68k.sh tests/ql68_68k.sh tests/qccb_68k.sh tests/parsec_68k.sh tests/qr68_68k.sh \
 	tests/kette_68k.sh
 LONGTESTS = tests/qcc_68k.sh

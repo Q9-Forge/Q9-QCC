@@ -2,7 +2,7 @@
 
 *English version: [KNOWN_BUGS.md](KNOWN_BUGS.md)*
 
-Stand: 2026-12-02. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
+Stand: 2026-12-03. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
 heißt: `qcir` endet mit `FAIL` oder liefert ein falsches Ergebnis ohne Meldung; diese Fälle
 sind am dringendsten.
 
@@ -19,7 +19,6 @@ sind am dringendsten.
 | 11 | `sizeof` mit nicht konstantem Index | `sizeof(p[i++])` | Meldung „unknown function 'sizeof'“ | gemeldet |
 | 12 | Statische lokale Variable, deren Initialisierer mit einer Konstanten beginnt | `static int x = 5 + 3;` in einer Funktion | `FAIL` (die Zahl allein passt auf die Konstanten-Alternative, die nicht zurücksetzt) | **still** |
 | 13 | Aufzählung ohne Namen | `enum { E = 3 };` | `FAIL` | **still** |
-| 14 | Bibliotheksaufruf in einem Rückruf, den die Bibliothek aufruft (68k-Ziel, Programm mit `--largedata` gebaut) | `qsort(t, 3, sizeof(char *), cmp)`, wobei `cmp` `strcmp` oder `strlen` aufruft | das Programm endet beim ersten Vergleich ohne Meldung; derselbe Aufruf aus `main` geht, ein Rückruf ohne Bibliotheksaufruf geht | **still** |
 
 ## Hinweise
 
@@ -42,18 +41,21 @@ Umweg für globale Variablen und Struct-Felder: ein typedef,
 seinem eigenen Namen angelegt; ein zweites gleichnamiges in einer anderen Funktion ist
 deshalb ein Duplikat. Umweg: verschiedene Namen.
 
-**14 Bibliotheksaufruf in einem Rückruf.** Gefunden am 2026-12-02 mit dem qsort-Test der
-68k-Bibliothek; er tritt auch mit der Bibliothek vor dem Umzug nach `Q9-QCLIB` auf. Eintrag 14
-wurde im Emulator geprüft, nicht mit `qccvm.py`: dasselbe Programm ohne `--largedata` gebaut
-läuft (so werden die Q9-Werkzeuge gebaut, Qqsort sortiert richtig). Das große Datenmodell
-erreicht Funktionen über die Tabellen in a3/a4. Umweg: ohne `--largedata` bauen oder im
-Rückruf ohne Bibliotheksaufrufe vergleichen (die Zieltests der Bibliothek nutzen `-largedata`).
-
 **10 Member-Zugriff auf einen Cast.** `((T *) p)->a` endet still mit `FAIL`. Umweg: eine
 Zeigervariable, `T *q = (T *) p; q->a`.
 
 ## Behoben
 
+- **14 Bibliotheksaufruf in einem Rückruf** (2026-12-03): Unter `-largedata` läuft jeder
+  Bibliotheksaufruf über eine Hülle, die die Rücksprungadresse ihrer Aufrufstelle in d7
+  aufbewahrte, solange die Bibliotheksfunktion lief. Ein Rückruf, der selbst die Bibliothek
+  aufrief (`qsort` -> `cmp` -> `strcmp`), überschrieb d7, und der äußere Aufruf kehrte später in
+  den Rückruf zurück; das Programm endete ohne Meldung. Die Hülle legt die Rücksprungadresse jetzt
+  auf einen kleinen eigenen Stapel (`tc_extret_stk`, 64 Ebenen; ein voller Stapel beendet das
+  Programm mit QErr$StkOvf) und benutzt nur a1/a2. Geprüft: Der Zieltest
+  `Q9-QCLIB/68k/tests/callback.c` (qsort und bsearch, drei Verschachtelungsebenen) ist identisch
+  mit der Host-libc und scheitert mit dem alten Backend; `runtests.sh` prüft die Form der Hülle;
+  qcpp, ql68k und qccb laufen auf der 68030 byte-gleich.
 - **4 Ganzzahl-Suffix `U`** (2026-12-01): `tc_number` las das Suffix hinter statt in der
   Zahl. Konstanten mit `U` und Konstanten jenseits von `int` (`0x80000000`) sind jetzt
   `unsigned int`; `-1 < 0U` ergibt 0. Geprüft mit `qccvm.py` und dem 68k-Simulator
