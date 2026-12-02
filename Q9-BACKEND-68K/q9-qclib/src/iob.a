@@ -1,72 +1,73 @@
-* q9-qclib I/O base
+*-------------------------------------------------------------------------------------------------
+* File:        iob.a
 *
-* Purpose: provide the minimal I/O symbols and storage required by the startup module (startup/q9_start.a).
+* Description: I/O base: the _iob storage and the hooks called by the startup module, plus exit and
+*              abort.
+* Owner:       afoe / cla
+* Version:     0.30
 *
-* Edition history:
-*   2026-09-11  Introduced the English source-header format.
-*   2026-11-15  cla  _iobinit sets up the stdio streams (tc_qf_init).
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
-* _iob und die Anschluesse, die startup/q9_start.a erwartet.
-*
-* GEMESSEN am frueheren Startcode (inzwischen durch startup/q9_start.a ersetzt):
-*   _fcbs:  dc.l _iob            -- Zeiger auf die "CIO-Dateibloecke"
-*   iobinit: bsr _iobinit        -- einmalig beim Start
-*   _initarg                     -- Argumentaufbereitung
-*   _utinit                      -- Benutzer-Trapinitialisierung
-* und im FEHLERPFAD schreibt der Startcode eine Meldung als rohe BYTES
-* nach _iob (movea.l #_iob,a1 / adda.l a6,a1 / mover). _iob muss dort
-* also schlicht Platz sein -- es wird NICHT als FILE-Feld gelesen.
-*
-* Daraus folgt: das FILE-Layout ist hier FREI. Microwares 13-Feld-Struktur
-* (_ptr/_base/_end/_flag/_fd/...) muss nicht nachgebaut werden, solange
-* nur eigener Code auf _iob zugreift. Diese Fassung stellt nur den Platz
-* bereit; sobald fopen dazukommt, bekommt qclib ein eigenes, hier
-* dokumentiertes Layout.
-*
-* Die zwei Anschluesse hier sind bewusst LEER: der Startcode ruft sie, aber
-* fuer die Ausgabe ueber _os_write ist nichts einzurichten. Das ist kein
-* Platzhalter, sondern der gemessene Bedarf -- was sie bei Microware tun,
-* braucht diese Kette nicht.
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-09-05| 0.10| Initial version                                                          | afoe
+* 26-09-11| 0.11| English source header                                                    | cla
+* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+* 26-12-02| 0.30| _iobinit sets up the stdio streams; _initarg moved to extra_env.a        | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* The startup module (startup/q9_start.a) calls _iobinit, _utinit and _initarg. _iobinit resets the
+* stream table and opens the standard streams (file.c); _utinit is empty, and _initarg lives in
+* extra_env.a, where it builds the environment. _iob is reserved storage of 512 bytes; qclib does
+* not read it as an array of FILE records, so its layout is free (file.c keeps its own path table).
 
          psect   qiob,0,0,0,0,0
 
+*-------------------------------------------------------------------------------------------------
+* Function:    _iobinit
+* Description: I/O initialisation hook called by the startup module: reset the stream table and
+*              open stdin, stdout and stderr (tc_qf_init in file.c).
+* Parameter:   none
+* Return:      none; d0, d1, a0 and a1 are used
+*-------------------------------------------------------------------------------------------------
 _iobinit:
-* Function: _iobinit
-* Resets the stream table and opens stdin/stdout/stderr (file.c qf_init).
-* Returns: Nothing; d0/d1/a0/a1 are used.
          bsr     tc_qf_init
          rts
 
-* _initarg is in extra_env.a (builds environ, 2026-11-18).
-
+*-------------------------------------------------------------------------------------------------
+* Function:    _utinit
+* Description: User trap initialisation hook called by the startup module; empty in qclib.
+* Parameter:   none
+* Return:      none
+*-------------------------------------------------------------------------------------------------
 _utinit:
-* Function: _utinit
-* Provides the user-trap initialization hook.
-* Returns: Nothing.
          rts
 
-* exit(status) -- Microware-Konvention: erstes Argument in d0.
-* _os_exit kehrt nicht zurueck; der zweite Aufruf ist die Sicherung fuer
-* den Fall, dass ein Debugger den ersten abfaengt.
+*-------------------------------------------------------------------------------------------------
+* Function:    exit
+* Description: Run the atexit callbacks, then terminate the process. _os_exit is called twice: the
+*              second call is a safeguard in case a debugger intercepts the first.
+* Parameter:   d0: process status
+* Return:      none: does not return
+*-------------------------------------------------------------------------------------------------
 exit:
-* Function: exit
-* Terminates the current process through the Q9 OS-9 wrapper.
-* Parameters: d0 Process status.
-* Returns: Normally does not return.
          move.l  d0,d2
          bsr     tc_run_atexit
          move.l  d2,d0
-         bsr     _os_exit                * d0 traegt den Status schon
+         bsr     _os_exit                * d0 already holds the status
          bsr     _os_exit
          rts
 
-* abort() -- C89 verlangt nur "abnormale Beendigung", keinen bestimmten
-* Status; -1 unterscheidet sich von jedem gewoehnlichen exit(status).
-* Derselbe Doppelaufruf wie bei exit, aus demselben Grund.
+*-------------------------------------------------------------------------------------------------
+* Function:    abort
+* Description: Terminate the process abnormally with status -1. C89 requires only abnormal
+*              termination; -1 differs from any ordinary exit status. Same double call as exit.
+* Parameter:   none
+* Return:      none: does not return
+*-------------------------------------------------------------------------------------------------
 abort:
-* Function: abort
-* Terminates the current process abnormally through the Q9 OS-9 wrapper.
-* Returns: Normally does not return.
          moveq   #-1,d0
          bsr     _os_exit
          bsr     _os_exit
@@ -77,3 +78,4 @@ _iob:    ds.b    512
          ends
 
          ends
+

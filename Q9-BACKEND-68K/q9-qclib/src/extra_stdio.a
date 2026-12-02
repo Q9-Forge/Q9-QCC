@@ -1,6 +1,6 @@
 *****************************************************************************
 * File:        extra_stdio.a
-* Description: Microware-ABI entry points of the stream position and
+* Description: register-ABI entry points of the stream position and
 *              temporary-file functions (C parts in file.c) and the buffer
 *              selection calls (no-ops: qclib output is unbuffered).
 * Owner:       afoe, cla

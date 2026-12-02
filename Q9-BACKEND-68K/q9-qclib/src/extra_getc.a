@@ -1,6 +1,6 @@
 *****************************************************************************
 * File:        extra_getc.a
-* Description: getchar, getc, fgetc and ungetc adapters (Microware calling
+* Description: getchar, getc, fgetc and ungetc adapters (register calling
 *              convention -> QCC argument frame), bodies in file.c.
 * Owner:       afoe, cla
 * Version:     2.0

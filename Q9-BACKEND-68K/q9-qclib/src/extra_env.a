@@ -1,6 +1,6 @@
 *****************************************************************************
 * File:        extra_env.a
-* Description: Microware-ABI entry points of the environment (getenv) and
+* Description: register-ABI entry points of the environment (getenv) and
 *              the startup hook _initarg, which builds environ; adapters to
 *              extra_env.c.
 * Owner:       afoe, cla

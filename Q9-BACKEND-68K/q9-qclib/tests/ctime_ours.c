@@ -11,8 +11,8 @@
  *****************************************************************************/
 #include <stdio.h>
 #define main dummy_main
-int _os9_julnow(long *s, long *d) { *s = 45296; *d = 2440587 + 20407; return 0; } /* 2025-11-15 12:34:56 */
-int _os9_stime(long hms, long ymd) { printf("STIME %06lx %08lx\n", hms, ymd); return 0; }
+int _q9_julnow(long *s, long *d) { *s = 45296; *d = 2440587 + 20407; return 0; } /* 2025-11-15 12:34:56 */
+int _q9_stime(long hms, long ymd) { printf("STIME %06lx %08lx\n", hms, ymd); return 0; }
 #include "extra_ctime.c"
 #undef main
 static long T[] = {0, 59, 86399, 86400, 951782400, 951868800, 951955199, 4107542400, 4107628800, 63071999, 1700000000, 2147483647, 1234567890, 978307200, 1009843199};

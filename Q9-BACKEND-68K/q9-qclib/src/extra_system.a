@@ -1,6 +1,6 @@
 *****************************************************************************
 * File:        extra_system.a
-* Description: Microware-ABI entry point of system(); adapter to
+* Description: register-ABI entry point of system(); adapter to
 *              extra_env.c (runs the command through q9sh).
 * Owner:       afoe, cla
 * Version:     1.0

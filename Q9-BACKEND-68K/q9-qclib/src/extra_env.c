@@ -22,9 +22,9 @@
  *   - The environment strings are made NUL-terminated in place (the blank
  *     in front of each string becomes a NUL, as the bash reader does).
  *   - system() forks q9sh with the command as its parameter, passes the
- *     environment on and returns the exit status (OS-9 error code). The
+ *     environment on and returns the exit status (system error code). The
  *     shell must be in memory or in the execution directory.
- *   - Entry points with the Microware ABI are in extra_env.a and
+ *   - Entry points with the register ABI are in extra_env.a and
  *     extra_system.a; they pass a pointer to the argument frame (int *a).
  *   - No C globals here: qclib C globals live in the module and are shared
  *     by all processes of a program. The environment vector and the
@@ -38,7 +38,7 @@ extern void _q9_setenvp(char **vec);
 extern char **_q9_envvec(void);
 /* extra_system.a */
 extern char *_q9_parbuf(void);
-/* os9call.a */
+/* q9call.a */
 extern int _os_fork(int typelang, long addmem, long paramsize, int numpaths,
                     int priority, char *name, char *params);
 extern int _os_wait(int *status);

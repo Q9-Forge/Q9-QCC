@@ -1,7 +1,7 @@
 /*****************************************************************************
  * File:        extra_rename.c
  * Description: rename(3) for RBF: rewrites the name in the parent directory
- *              entry (OS-9/68K has no rename system call).
+ *              entry (the system has no rename call).
  * Owner:       afoe, cla
  * Version:     1.0
  * Date:        2026-11-16
@@ -16,7 +16,7 @@
  *     bytes 29..31. Only the name bytes are written.
  *   - The new name must be in the same directory (a path in the new name
  *     must repeat the old directory); moving between directories needs a
- *     copy, as with the OS-9 rename utility.
+ *     copy, as with the rename utility.
  *   - An existing file with the new name is deleted first (C89: "it is
  *     overwritten"). Names compare without regard to case, as on RBF.
  *   - Needs a directory opened for update (Q9 RBF edition 6).

@@ -1,7 +1,7 @@
 /*****************************************************************************
  * File:        extra_ctime.c
  * Description: C89 time functions (time, gmtime, localtime, mktime, asctime,
- *              ctime, strftime) and _os_setime on the OS-9 system clock.
+ *              ctime, strftime) and _os_setime on the Q9 system clock.
  * Owner:       afoe, cla
  * Version:     1.0
  * Date:        2026-11-15
@@ -13,9 +13,9 @@
  *
  * Notes:
  *   - time_t counts seconds since 1970-01-01 00:00:00. The clock comes
- *     from F$Time in Julian form (seconds since midnight, OS-9 Julian day;
- *     OS-9 day 2440587 is 1970-01-01).
- *   - OS-9 has no time zone: localtime() equals gmtime(), tm_isdst is 0.
+ *     from F$Time in Julian form (seconds since midnight, Julian day;
+ *     day 2440587 is 1970-01-01).
+ *   - The system has no time zone: localtime() equals gmtime(), tm_isdst is 0.
  *   - Calendar conversion: civil date <-> day number with the 400-year
  *     cycle, all intermediate values positive for dates after 0000-03-01.
  *   - The public names are reached through extra_ctime.a, which passes a
@@ -26,11 +26,11 @@
  *****************************************************************************/
 #include <time.h>
 
-/* in os9call.a */
-extern int _os9_julnow(long *secs, long *day);
-extern int _os9_stime(long hms, long ymd);
+/* in q9call.a */
+extern int _q9_julnow(long *secs, long *day);
+extern int _q9_stime(long hms, long ymd);
 
-#define QT_JUL1970 2440587L     /* OS-9 Julian day of 1970-01-01 */
+#define QT_JUL1970 2440587L     /* Julian day of 1970-01-01 */
 
 struct tm qt_tm;                /* result of gmtime/localtime */
 char qt_asc[32];                /* result of asctime/ctime */
@@ -116,7 +116,7 @@ long qt_time(int *a)
 	long t;
 	long *p;
 
-	if (_os9_julnow(&secs, &day) != 0)
+	if (_q9_julnow(&secs, &day) != 0)
 		return -1;
 	t = (day - QT_JUL1970) * 86400 + secs;
 	p = (long *) a[0];
@@ -373,7 +373,7 @@ long qt_strftime(int *a)
 /* Function: qt_setime
  * _os_setime(): sets the system clock (F$STime) from a time_t.
  * Parameters: a argument frame: time_t.
- * Returns: 0, or an OS-9 error code. */
+ * Returns: 0, or an system error code. */
 int qt_setime(int *a)
 {
 	struct tm tm;
@@ -385,5 +385,5 @@ int qt_setime(int *a)
 	qt_fill(a[0], &tm);
 	hms = (tm.tm_hour * 65536L) + (tm.tm_min * 256L) + tm.tm_sec;
 	ymd = ((tm.tm_year + 1900) * 65536L) + ((tm.tm_mon + 1) * 256L) + tm.tm_mday;
-	return _os9_stime(hms, ymd);
+	return _q9_stime(hms, ymd);
 }

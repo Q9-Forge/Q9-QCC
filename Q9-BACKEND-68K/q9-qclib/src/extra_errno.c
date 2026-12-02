@@ -1,6 +1,6 @@
 /*****************************************************************************
  * File:        extra_errno.c
- * Description: strerror and perror: short texts for the OS-9 error codes
+ * Description: strerror and perror: short texts for the system error codes
  *              and the C errno values EDOM/ERANGE; errno itself is the
  *              per-process "errno" of the startup code (extra_perror.a).
  * Owner:       afoe, cla
@@ -14,7 +14,7 @@
  *
  * Notes:
  *   - Own short texts, written from the code meanings (no copy of a
- *     Microware errmsg file).
+ *     reference error-message file).
  *   - Unknown codes give "Error <n>" in a per-process buffer.
  *****************************************************************************/
 

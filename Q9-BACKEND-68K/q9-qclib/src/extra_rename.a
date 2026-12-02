@@ -1,6 +1,6 @@
 *****************************************************************************
 * File:        extra_rename.a
-* Description: rename(old, new) -- Microware-ABI adapter for qf_rename
+* Description: rename(old, new) -- register-ABI adapter for qf_rename
 *              (extra_rename.c).
 * Owner:       afoe, cla
 * Version:     2.0

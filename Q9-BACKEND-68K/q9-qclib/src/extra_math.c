@@ -33,7 +33,7 @@
  *     number, asin/acos beyond 1, pow of a negative base with a fraction
  *     exponent), ERANGE for overflow (exp, sinh, cosh, pow, strtod) and
  *     for log(0) (ed. 1, 18.11.).
- *   - Entry points with the Microware ABI: extra_math.a.
+ *   - Entry points with the register ABI: extra_math.a.
  *****************************************************************************/
 
 /* extra_math.a */

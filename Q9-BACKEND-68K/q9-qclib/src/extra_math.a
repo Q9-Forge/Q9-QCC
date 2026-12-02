@@ -1,6 +1,6 @@
 *****************************************************************************
 * File:        extra_math.a
-* Description: Microware-ABI entry points of the math functions (first
+* Description: register-ABI entry points of the math functions (first
 *              double in d0:d1, further arguments on the stack after the
 *              return address, double result in d0:d1); each passes
 *              pointers to its arguments and to a result slot on the stack

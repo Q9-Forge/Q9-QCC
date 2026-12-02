@@ -9,8 +9,8 @@
 *                         environ, system).
 *
 * ORIGIN
-*   Written from SPEC.md (derived from the vendor manual) and from the qclib
-*   interface (README.md, src/iob.a, src/os9call.a, src/extra_atexit.a and
+*   Written from SPEC.md and from the qclib
+*   interface (README.md, src/iob.a, src/q9call.a, src/extra_atexit.a and
 *   the code that QCC generates for "main").  No template was used.
 *   Second round (replacing the old startup in the whole toolchain): the
 *   process globals in "process globals (vsect)" below were added because
@@ -28,7 +28,7 @@
 *
 * DATA AREA  (measured with ql68 on a test module)
 *   The kernel copies the initialised data and relocates references, but
-*   the manual does not promise zeroed memory, so this code zeroes the
+*   zeroed memory is not guaranteed, so this code zeroes the
 *   uninitialised parts itself.  ql68 produces ONE init block:
 *     QM$IData ($40 in the module header) -> [offset.l][count.l][bytes...]
 *     data offset 0 .. offset-1          uninitialised (vsect ds.b)
@@ -111,7 +111,7 @@ NAMEBUF  equ     68                     * room for name + NUL (multiple of 4)
 *                                      vprintf, fwrite, ftell, fread,
 *                                      _filbuf, strtol)
 *   _maxstack, _stklimit, _sttop (stack)
-* Meaning (vendor library documentation "Program Globals" and processor
+* Meaning (reference library documentation "Program Globals" and processor
 * documentation "Stack Checking", 68K), and how this startup fills them:
 *   errno      last error code (int); starts at 0
 *   _sysglob   kernel globals pointer, only for system-state processes,
@@ -128,7 +128,7 @@ NAMEBUF  equ     68                     * room for name + NUL (multiple of 4)
 *   _environ   (second measurement round, linking probe.c and locale.c that
 *              call getenv/system against the reference library: "_environ unresolved,
 *              referenced by _getenv.c / system.c")
-*              vendor library documentation: char **_environ, the environment
+*              reference library documentation: char **_environ, the environment
 *              strings pointer.  The system has no environment vector here, so it
 *              points to the one-entry NULL-terminated envp built below.
 * qclib and the QCC-generated code do not reference any of them.

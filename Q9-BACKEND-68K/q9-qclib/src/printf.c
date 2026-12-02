@@ -1,31 +1,38 @@
-/*
- * q9-qclib formatted output
+/*-------------------------------------------------------------------------------------------------
+ * File:        printf.c
  *
- * Purpose:
- *   Implements printf-family formatting for the Q9 68k runtime without
- *   relying on compiler varargs support.
+ * Description: Formatted output (printf, fprintf, sprintf) for the Q9 68k runtime without relying on
+ *              compiler varargs support.
+ * Owner:       afoe / cla
+ * Version:     0.30
  *
- * Edition history:
- *   2026-09-11  Introduced the English source-header format.
- *   2026-11-15  cla  Flags, field width and number precision (Q9-Tools).
- *   2026-11-15  cla  Output through qf_out (LF -> CR LF on terminals),
- *                    FILE resolution through qf_pathof (file.c).
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-11| 0.10| Initial version                                                          | afoe
+ * 26-11-15| 0.20| Flags, field width and number precision; output through qf_out           | cla
+ * 26-11-18| 0.25| %f with precision and field width, rounding half to even                 | cla
+ * 26-12-02| 0.30| Port into the cleaned tree: English comments, neutral wording            | cla
+ *---------+-----+--------------------------------------------------------------------------+------
  */
 /* printf, fprintf, and sprintf implementation for qclib.
  *
  * The printf.a adapter packs arguments into one contiguous field:
  *
- *     args[0] = erstes Argument, args[1] = zweites, ...
+ *     args[0] = first argument, args[1] = second, ...
  *
  * This avoids varargs and parameter-address handling in the bootstrap subset.
  * The format string is args[0] for printf and args[1] for fprintf/sprintf.
  *
- * The output sink is global state: qp_sink selects buffered OS-9 output via
+ * The output sink is global state: qp_sink selects buffered system output via
  * _os_write or direct output to a string buffer. This keeps the call surface
  * compatible with the restricted compiler subset.
  *
  * _os_write(path, buffer, &count) uses path 1 for standard output and path 2
- * for diagnostics. QCC emits the Microware calling convention directly.
+ * for diagnostics. QCC emits the first-arguments-in-registers calling convention directly.
  *
  * Format characters are represented as numeric constants rather than
  * character literals to keep the generated source within the bootstrap subset.
@@ -40,7 +47,7 @@ int *qf_std(int n);
 
 #define QP_BUF 128
 
-int qp_sink;                    /* 0 = OS-9 path, 1 = string buffer. */
+int qp_sink;                    /* 0 = system path, 1 = string buffer. */
 int qp_path;                    /* Destination path when qp_sink == 0. */
 char *qp_dst;                   /* Write position when qp_sink == 1. */
 int qp_cnt;                     /* Emitted characters; the return value. */
@@ -179,33 +186,29 @@ void qp_int(int v)
 	qp_num(v, 10);
 }
 
-/* IEEE-754 binary64 nach Dezimaltext, fuer printf("%f") (2026-09-17).
+/* IEEE-754 binary64 to decimal text, for printf("%f") (2026-09-17).
  *
- * Die Umkehrung von tools/dec2ieee.c: dort Text->Bitmuster mit
- * Ganzzahl-Bignum (kein Gleitkomma waehrend der Selbstuebersetzung
- * verfuegbar), hier Bitmuster->Text aus demselben Grund. MUSS in dieser
- * Datei bleiben, nicht in einer eigenen: ein Aufruf ueber
- * Uebersetzungseinheiten hinweg findet sein Ziel nicht (s. qp_pathof
- * weiter unten -- dieselbe Einschraenkung, dort dokumentiert).
+ * The inverse of tools/dec2ieee.c: that file converts text to the bit pattern with an integer
+ * bignum (no floating point is available while the compiler compiles itself), this one converts
+ * the bit pattern to text for the same reason. It MUST stay in this file, not in a separate one:
+ * a call across translation units does not find its target (see qp_pathof below -- the same
+ * restriction, documented there).
  *
- * %f verlangt eine FESTE Anzahl Nachkommastellen (hier sechs, der
- * C89-Standardwert) statt einer kuerzesten rundtrip-Darstellung wie %g --
- * ein einfacheres Problem: gesucht ist die Ganzzahl round(wert * 10^6).
+ * %f asks for a FIXED number of fraction digits (six by default in C89) instead of the shortest
+ * round-trip representation of %g, which is a simpler problem: the integer round(value * 10^6)
+ * is needed.
  *
- * wert = M * 2^E, M ganz (53 Bit inkl. implizitem Bit fuer normale Zahlen,
- * 52 Bit ohne fuer subnormale), E aus [-1074, 971] (binary64-Grenzen).
+ * value = M * 2^E, M an integer (53 bits including the implicit bit for normal numbers, 52 bits
+ * for subnormal ones), E from [-1074, 971] (the binary64 limits).
  *
- *   E >= 0: M * 2^E * 10^6 ist eine EXAKTE Ganzzahl -- keine Rundung noetig.
- *   E <  0: M * 10^6 muss durch 2^(-E) geteilt werden. Der Teiler ist eine
- *           Zweierpotenz, also genuegt ein Rechts-Schub mit Pruefung des
- *           herausfallenden hoechsten Bits (round half up) -- keine
- *           allgemeine Bignum-Division noetig.
+ *   E >= 0: M * 2^E * 10^6 is an EXACT integer -- no rounding needed.
+ *   E <  0: M * 10^6 must be divided by 2^(-E). The divisor is a power of two, so a right shift
+ *           with a check of the highest bit that falls out is enough (round half up) -- no general
+ *           bignum division is needed.
  *
- * Puffer wie in dec2ieee.c: 260 Glieder zu 16 Bit (4160 Bit) sind fuer den
- * binary64-Bereich weit mehr als noetig, aber derselbe Wert spart eine
- * zweite Abschaetzung. Das Zwischenergebnis liegt wie dort auf
- * DATEIEBENE, nicht auf dem Stack -- gut ein Kilobyte, und der Stack
- * eines OS-9-Moduls ist knapp. */
+ * Buffer as in dec2ieee.c: 260 limbs of 16 bits (4160 bits) are far more than the binary64 range
+ * needs, but the same value saves a second estimate. The intermediate result lives at FILE level,
+ * not on the stack -- a little over a kilobyte, and the stack of a module is small. */
 
 typedef struct {
 	int n;
@@ -304,7 +307,7 @@ static int ibigShiftLeft(IBig *a, long bits)
 	return 1;
 }
 
-/* Bit an Position `bit` (0 = niedrigstwertig), 0 ausserhalb des Bereichs. */
+/* Bit at position `bit` (0 = least significant), 0 outside the range. */
 static int ibigGetBit(const IBig *a, long bit)
 {
 	long limb;
@@ -315,8 +318,8 @@ static int ibigGetBit(const IBig *a, long bit)
 	return (int) ((a->d[limb] >> (bit % 16L)) & 1UL);
 }
 
-/* a >>= bits, OHNE Rundung -- die aufrufende Seite hat das herausfallende
-   Bit vorher selbst mit ibigGetBit gelesen. */
+/* a >>= bits, WITHOUT rounding -- the caller has already read the bit that falls out with
+   ibigGetBit. */
 static void ibigShiftRight(IBig *a, long bits)
 {
 	long limbShift;
@@ -349,11 +352,10 @@ static void ibigShiftRight(IBig *a, long bits)
 	ibigTrim(a);
 }
 
-/* Division durch einen KLEINEN Teiler (<= 65535), von den hoechstwertigen
-   Gliedern her -- ein Durchlauf statt bitweiser Langdivision. Nur fuer die
-   Dezimalausgabe gebraucht (Teiler 10), NICHT fuer die eigentliche
-   Rundung: die laeuft ueber ibigShiftRight, weil binary64s Teiler dort
-   immer eine Zweierpotenz ist. */
+/* Division by a SMALL divisor (<= 65535), from the most significant limbs down -- one pass
+   instead of bitwise long division. Needed only for the decimal output (divisor 10), NOT for
+   the rounding itself: that goes through ibigShiftRight, because the binary64 divisor is always
+   a power of two there. */
 static unsigned long ibigDivSmall(IBig *a, unsigned long dv)
 {
 	unsigned long rem;
@@ -371,10 +373,9 @@ static unsigned long ibigDivSmall(IBig *a, unsigned long dv)
 	return rem;
 }
 
-/* Baut M (bis zu 53 Bit) direkt aus den Bitfeldern auf -- vier
-   16-Bit-Ziffern in Basis 65536, hoechstwertige zuerst (dasselbe Muster,
-   das ibigMulAddSmall fuer Dezimalliterale in dec2ieee.c benutzt, nur mit
-   Basis 65536 statt 10000). */
+/* Builds M (up to 53 bits) directly from the bit fields -- four 16-bit digits in base 65536,
+   most significant first (the same pattern that ibigMulAddSmall uses for decimal literals in
+   dec2ieee.c, with base 65536 instead of 10000). */
 static void ibigSetMantissa(IBig *m, unsigned long hi, unsigned long lo, int implicit)
 {
 	unsigned long mhi20;
@@ -681,21 +682,17 @@ int qp_run(int *args, int fi)
 
 	f = (char *) args[fi];
 	ai = fi + 1;
-	/* WEICHE FUER double-ARGUMENTE (2026-09-17): printf.a kopiert d0/d1/
-	   Stack MECHANISCH in dieses Feld -- es weiss nichts von Typen. Fuer
-	   ALLE Argumente ausser dem ERSTEN ist das genug: sobald ein Argument
-	   nicht mehr ins Register passt (egal welcher Typ), spillen laut dem
-	   gemessenen Byte-Offset-Modell (docs/FLOAT_PLAN_de.md) auch alle
-	   folgenden -- ab dann liegt einfach alles hintereinander auf dem
-	   Stack, ein double belegt darin zwei aufeinanderfolgende args[]-
-	   Zellen (hi, lo) statt einer. NUR das ERSTE variadische Argument ist
-	   ein Sonderfall: bei einem "normalen" (4-Byte-)Wert liegt es in d1
-	   (args[fi+1], die bisherige Annahme), aber bei einem double passt es
-	   NICHT mehr neben das Formatstring-fmt in d0 -- es geht KOMPLETT auf
-	   den Stack, und d1 bleibt unbenutzter Muell. Die beiden Haelften
-	   liegen dann an der Stelle, wo mechanisch ohnehin schon der Stack-
-	   Anteil landet: args[fi+2]/args[fi+3] (fi+1 bleibt der ungenutzte
-	   d1-Platz und wird einfach uebersprungen). */
+	/* SWITCH FOR double ARGUMENTS (2026-09-17): printf.a copies d0/d1/stack MECHANICALLY into
+	   this array -- it knows nothing about types. For ALL arguments except the FIRST this is
+	   enough: as soon as one argument no longer fits into a register (whatever its type), all
+	   following ones spill as well, following the measured byte-offset model
+	   (docs/FLOAT_PLAN_de.md) -- from then on everything simply lies one after the other on the
+	   stack, and a double occupies two consecutive args[] cells (hi, lo) instead of one. Only the
+	   FIRST variadic argument is a special case: a "normal" (4-byte) value lies in d1
+	   (args[fi+1], the previous assumption), but a double no longer fits next to the format
+	   string in d0 -- it goes COMPLETELY onto the stack, and d1 stays an unused garbage cell. The
+	   two halves then lie where the stack part lands mechanically anyway: args[fi+2]/args[fi+3]
+	   (fi+1 remains the unused d1 cell and is simply skipped). */
 	firstArg = 1;
 	qp_cnt = 0;
 	qp_len = 0;
@@ -826,7 +823,7 @@ int qp_run(int *args, int fi)
  *
  * - FILE* == 0 maps to path 2, the error channel. QCC's bootstrap source
  *   declares stderr as an unassigned pointer and calls fprintf(stderr, ...),
- *   which is otherwise undefined against Microware's clib. Diagnostics are
+ *   which is otherwise undefined against the reference clib. Diagnostics are
  *   at least readable on path 2.
  * - An entry containing 0 represents a CLOSED file. It returns -1, and
  *   qp_flush discards the bytes instead of writing to path 0.
@@ -837,9 +834,9 @@ int qp_run(int *args, int fi)
  * would have to be written in assembly and would be longer than this duplicate.
  */
 /* Function: qp_pathof
- * Resolves a FILE handle to an OS-9 path number.
+ * Resolves a FILE handle to an Q9 path number.
  * Parameters: fp FILE handle value.
- * Returns: OS-9 path number. */
+ * Returns: Q9 path number. */
 int qp_pathof(int fp)
 {
 	return qf_pathof(fp);

@@ -10,7 +10,7 @@
  *   1   2026-11-18  cla   Created; before, all three returned -1.
  *
  * Notes:
- *   - extra_scanf.a turns the Microware call (d0, d1, stack) into one
+ *   - extra_scanf.a turns the native call (d0, d1, stack) into one
  *     contiguous argument frame, like printf.a. Every conversion target is
  *     a pointer, so each takes exactly one frame cell.
  *   - Conversions: d i u o x X c s [set] n % and e f g E G, with "*"

@@ -2,9 +2,9 @@
  * q9-qclib file I/O
  *
  * Purpose:
- *   Provides the Q9 FILE abstraction and unbuffered OS-9 file operations.
+ *   Provides the Q9 FILE abstraction and unbuffered Q9 file operations.
  *   A FILE handle identifies an entry in the Q9 path table rather than a
- *   Microware FILE layout.
+ *   native FILE layout.
  *
  * Edition history:
  *   2026-09-11  Introduced the English source-header format.
@@ -22,7 +22,7 @@
  */
 /*
  * The public FILE handle is the address of a Q9 path-table entry. The entry
- * stores the OS-9 path number; Microware's private FILE layout is not copied.
+ * stores the Q9 path number; the private layout of the native FILE is not copied.
  * The implementation is intentionally unbuffered because the toolchain reads
  * and writes large blocks, making an additional buffer unnecessary.
  *
@@ -163,7 +163,7 @@ int *qf_std(int n)
 
 /* Function: qf_isterm
  * Tells whether a path is an SCF device (terminal); the answer is cached.
- * Parameters: p OS-9 path number.
+ * Parameters: p Q9 path number.
  * Returns: 1 for a terminal, 0 otherwise. */
 int qf_isterm(int p)
 {
@@ -186,7 +186,7 @@ int qf_isterm(int p)
 
 /* Function: qf_out
  * Writes bytes to a path. On a terminal every line end -- LF (Q9 text),
- * CR (OS-9 text) or CR LF -- becomes CR LF; other paths get the bytes
+ * CR (CR text) or CR LF -- becomes CR LF; other paths get the bytes
  * unchanged.
  * Parameters: p path, buf data, n byte count.
  * Returns: Bytes of buf written (n on success), or -1 on error. */
@@ -242,7 +242,7 @@ int qf_out(int p, char *buf, int n)
 
 /* Function: qf_forget
  * Drops the cached terminal state of a path (after close or reopen).
- * Parameters: p OS-9 path number. */
+ * Parameters: p Q9 path number. */
 void qf_forget(int p)
 {
 	if (p >= 0 && p < QF_TTYS)
@@ -291,7 +291,7 @@ int qf_fill(int i)
 	else
 		rc = _os_read(qf_path[i], buf, &n);
 	if (rc != 0) {
-		/* End of file is not an error; OS-9 reports E$EOF (211). */
+		/* End of file is not an error; the system reports E$EOF (211). */
 		if (rc != 211)
 			qf_err[i] = 1;
 		qf_rlen[i] = 0;
@@ -355,13 +355,13 @@ char *qf_open(int *a)
 		if (m == 'a')
 			rc = _os_open(name, am, &p);
 		if (rc != 0) {
-			/* OS-9 I$Create rejects an existing file. C fopen("w") must
+			/* I$Create rejects an existing file. C fopen("w") must
 			 * truncate, so remove the old directory entry first. */
 			if (m == 'w')
 				_os_delete(name, QF_WRITE);
 			rc = _os_create(name, am, &p, 0x03);
 		}
-		/* Some OS-9 file managers do not resolve relative I$Create paths
+		/* Some some file managers do not resolve relative I$Create paths
 		 * even when the process has a current data directory. Retry in
 		 * /dd, the Q9 system data device, keeping the relative name. */
 		if (rc != 0 && name[0] != '/') {
@@ -410,7 +410,7 @@ char *qf_open(int *a)
 /* Function: qf_close
  * Closes a Q9 file handle and releases its table entry.
  * Parameters: a IR argument frame containing the handle.
- * Returns: Zero on success, or an OS-9 error code. */
+ * Returns: Zero on success, or an system error code. */
 int qf_close(int *a)
 {
 	int i;
@@ -437,7 +437,7 @@ int qf_close(int *a)
 
 /* Function: qf_reopen
  * freopen: closes the stream and opens a new file in the same entry. For a
- * standard stream the new file gets the same path number, because OS-9
+ * standard stream the new file gets the same path number, because Q9
  * hands out the lowest free number and the old one was just closed.
  * Parameters: a IR argument frame: name, mode, handle.
  * Returns: The handle, or null on failure. */
@@ -610,7 +610,7 @@ int qf_write(int *a)
 }
 
 /* fgets includes the line ending, reads at most n-1 bytes and always
-   terminates the result with NUL. Q9 uses LF ($0a), while Microware clib
+   terminates the result with NUL. Q9 uses LF ($0a), while the reference clib
    uses CR ($0d); the difference follows from the compiler's newline
    representation. */
 /* Function: qf_gets
@@ -651,7 +651,7 @@ char *qf_gets(int *a)
 		buf = qf_rbuf[i];
 		c = buf[qf_rpos[i]] & 255;
 		qf_rpos[i] = qf_rpos[i] + 1;
-		/* ToolShed text copies use OS-9 CR line endings. Normalize them to
+		/* Text copies made with the image tools use CR line endings. Normalize them to
 		   the Q9 LF convention exposed by fgets(). */
 		if (c == 13) {
 			dst[k] = 10;
@@ -698,14 +698,14 @@ int qf_eof_state(int *a)
 	return qf_eof[i];
 }
 
-/* Derive the OS-9 path number from a FILE handle. A null handle maps to
+/* Derive the Q9 path number from a FILE handle. A null handle maps to
    path 2 (diagnostic output), while a closed handle maps to -1. This logic
    is duplicated in printf.c because the QCC ABI exports tc_* symbols while
    callers use the plain names. */
 /* Function: qf_pathof
- * Resolves a Q9 FILE handle to its OS-9 path number.
+ * Resolves a Q9 FILE handle to its Q9 path number.
  * Parameters: fp Handle value.
- * Returns: OS-9 path number, or the diagnostic path for null. */
+ * Returns: Q9 path number, or the diagnostic path for null. */
 int qf_pathof(int fp)
 {
 	int i;

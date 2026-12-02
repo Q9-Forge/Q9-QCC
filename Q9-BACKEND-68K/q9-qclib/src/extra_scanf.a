@@ -1,6 +1,6 @@
 *****************************************************************************
 * File:        extra_scanf.a
-* Description: Microware-ABI entry points of sscanf, fscanf and scanf: the
+* Description: register-ABI entry points of sscanf, fscanf and scanf: the
 *              arguments (d0, d1, stack) become one contiguous frame, as in
 *              printf.a; the C part is extra_scanf.c.
 * Owner:       afoe, cla

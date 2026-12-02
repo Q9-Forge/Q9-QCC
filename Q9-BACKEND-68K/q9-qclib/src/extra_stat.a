@@ -1,6 +1,6 @@
 *****************************************************************************
 * File:        extra_stat.a
-* Description: stat(name, buf) -- Microware-ABI adapter for qf_stat.
+* Description: stat(name, buf) -- register-ABI adapter for qf_stat.
 * Owner:       afoe, cla
 * Version:     1.0
 * Date:        2026-11-15

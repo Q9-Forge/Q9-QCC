@@ -1,4 +1,4 @@
-* Stable failure returns for OS-9 services not yet exposed by qclib.
+* Stable failure returns for system services not yet exposed by qclib.
 * 2026-11-15 cla: time functions moved to extra_ctime.a/.c (plan K2).
 * 2026-11-18 cla: math functions and strtod/atof moved to extra_math.a/.c (K4).
 * 2026-11-18 cla: signal, raise, longjmp moved to extra_signal.a (K3).

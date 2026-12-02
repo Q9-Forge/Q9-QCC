@@ -22,7 +22,7 @@
 *   - Signals 0 (kill) and 1 (wakeup) cannot be caught: SIG_ERR (-1).
 *   - raise: F$Send to the own process, then F$Sleep for one tick. The Q9
 *     kernel queues a signal for the running process and delivers it at
-*     the next sleep/wait (OS-9: a sleep with a queued signal returns at
+*     the next sleep/wait (system: a sleep with a queued signal returns at
 *     once to the intercept routine), so the handler runs before raise
 *     returns, as C requires.
 *   - setjmp saves the return address and d2-d7/a2-a7 in a jmp_buf of at

@@ -1,6 +1,6 @@
 *****************************************************************************
 * File:        extra_ctime.a
-* Description: Microware-ABI entry points of the C89 time functions; each
+* Description: register-ABI entry points of the C89 time functions; each
 *              builds an argument frame and calls its C part (extra_ctime.c).
 * Owner:       afoe, cla
 * Version:     1.0

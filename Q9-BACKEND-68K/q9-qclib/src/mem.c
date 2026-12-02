@@ -18,7 +18,7 @@
  * a chunk twice its size; if it was alone in the old chunk, that chunk is
  * returned, so the old-plus-new peak lasts only for the copy.
  * qclib intentionally has no free operation: the toolchain does not need it
- * and OS-9 releases the arena when the process exits. The implementation also
+ * and the system releases the arena when the process exits. The implementation also
  * stays within the QCC bootstrap subset. */
 
 extern int _os_srqmem(int want, int *granted, char **addr);
@@ -38,7 +38,7 @@ int qm_top;                     /* Used bytes from the chunk start. */
 /* Function: qm_chunk
  * Acquires a new chunk and makes it the current one.
  * Parameters: need bytes that must fit (header and alignment included).
- * Returns: Non-zero on success, zero when OS-9 cannot provide the memory. */
+ * Returns: Non-zero on success, zero when the system cannot provide the memory. */
 int qm_chunk(int need)
 {
 	char *p;
@@ -57,7 +57,7 @@ int qm_chunk(int need)
 	qm_base = p;
 	qm_size = gr;
 	qm_top = 0;
-	/* Align to four bytes: the manual guarantees only an even address, while
+	/* Align to four bytes: the system guarantees only an even address, while
 	   the copy loop below operates on longwords. */
 	while ((((int) qm_base) + qm_top) & 3)
 		qm_top = qm_top + 1;
