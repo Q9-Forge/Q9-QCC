@@ -71,6 +71,7 @@ done
 make -s all > "$TMP/make2.log" 2>&1 || { echo "  repository qclib build failed"; exit 1; }
 for c in tests/*.c; do
 	name="$(basename "$c" .c)"
+	case "$name" in ctime_ours|ctime_ref) continue ;; esac   # host-only tests (ctime_host.sh)
 	mkdir -p "$TMP/mod"
 	if ! (cd "$REPO/Q9-QCC" && "$QCC" -o "$TMP/mod/$name" "$LIB/$c") > "$TMP/$name.log" 2>&1; then
 		echo "  $name: qcc -o failed:"; grep -v peephole "$TMP/$name.log" | head -3 | sed 's/^/      /'

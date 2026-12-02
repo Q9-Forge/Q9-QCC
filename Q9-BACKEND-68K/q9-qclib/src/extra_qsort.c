@@ -1,38 +1,26 @@
-/*-------------------------------------------------------------------------------------------------
- * File:        extra_qsort.c
- *
- * Description: Sort an array using a comparison callback.
- * Owner:       Q9-Forge
- * Version:     0.10
- *
- * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
- *
- * Edition History
- *---------+-----+--------------------------------------------------------------------------+------
- * Date    | Ver.| Description                                                              | By
- *---------+-----+--------------------------------------------------------------------------+------
- * 26-11-28| 0.10| Document file and function                                               | codex
- *---------+-----+--------------------------------------------------------------------------+------
- */
+/* qsort (insertion sort, stable). 2026-11-18 cla: the adapter in
+ * extra_qsort.a passes a pointer to the argument frame (base, count, size,
+ * cmp), as for all qclib functions; this function took four separate
+ * parameters and so got the frame pointer as cmp -- qsort never worked
+ * (found when Q9-Tools qsort hung). */
 typedef int (*QSortCmp)(char*, char*);
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    qf_qsort
- * Description: Sort an array using a comparison callback.
- * Parameter:   char *base                            first array element
- *              int count                             number of elements
- *              int size                              bytes per element
- *              QSortCmp cmp                          comparison callback
- * Return:      void                                  no return value
- *-------------------------------------------------------------------------------------------------*/
-void qf_qsort(char *base, int count, int size, QSortCmp cmp)
+void qf_qsort(int *a)
 {
+    char *base;
+    int count;
+    int size;
+    QSortCmp cmp;
     int i;
     int j;
     int k;
     char *x;
     char *y;
-    char t;
+    int t;                 /* int: a char local swapped wrongly (QCC) */
+    base = (char *) a[0];
+    count = a[1];
+    size = a[2];
+    cmp = (QSortCmp) a[3];
     i = 1;
     while (i < count) {
         j = i;
@@ -43,9 +31,9 @@ void qf_qsort(char *base, int count, int size, QSortCmp cmp)
                 break;
             k = 0;
             while (k < size) {
-                t = x[k];
+                t = x[k] & 255;
                 x[k] = y[k];
-                y[k] = t;
+                y[k] = (char) t;
                 k++;
             }
             j--;

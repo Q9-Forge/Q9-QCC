@@ -1,71 +1,39 @@
-*-------------------------------------------------------------------------------------------------
+*****************************************************************************
 * File:        extra_perror.a
+* Description: perror entry point and errno access (errno is the vsect
+*              variable of q9_start, per process); perror itself is in
+*              extra_errno.c.
+* Owner:       afoe, cla
+* Version:     2.0
+* Date:        2026-11-18
 *
-* Description: Write a prefix and fallback error message.
-* Owner:       Q9-Forge
-* Version:     0.20
-*
-* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
-*
-* Edition History
-*---------+-----+--------------------------------------------------------------------------+------
-* Date    | Ver.| Description                                                              | By
-*---------+-----+--------------------------------------------------------------------------+------
-* 26-09-23| 0.01| Use PC-relative addressing for static data                               | -
-* 26-11-28| 0.10| Document file and entry points                                           | codex
-* 26-11-30| 0.20| Internal labels prefixed with q9_                                        | cla
-*---------+-----+--------------------------------------------------------------------------+------
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-09-23  cla   perror with a fixed "Unknown error" text, buffer
+*                         in the psect.
+*   2   2026-11-18  cla   Text from strerror(errno) (extra_errno.c); no
+*                         buffer in the module any more. _q9_errnop and
+*                         _q9_seterrno for C code (QCC cannot address
+*                         extern data of another file).
+*****************************************************************************
          psect qperror,0,0,0,0,0
-*-------------------------------------------------------------------------------------------------
-* Function:    perror
-* Description: Write a prefix and fallback error message.
-* Parameter:   d0: prefix string
-* Return:      void: no return value
-*-------------------------------------------------------------------------------------------------
+* Function: perror
+* d0 prefix: frame of one long, calls qe_perror.
 perror:
-         movea.l d0,a0
-         lea q9_pe_buf(pc),a1
-         movea.l a1,a2
-         moveq #0,d2
-pe_copy
-         tst.l a0
-         beq pe_sep
-         move.b (a0)+,d1
-         beq pe_sep
-         cmpi.l #240,d2
-         bge pe_sep
-         move.b d1,(a1)+
-         addq.l #1,d2
-         bra pe_copy
-pe_sep
-         move.b #':',(a1)+
-         move.b #' ',(a1)+
-         move.b #'U',(a1)+
-         move.b #'n',(a1)+
-         move.b #'k',(a1)+
-         move.b #'n',(a1)+
-         move.b #'o',(a1)+
-         move.b #'w',(a1)+
-         move.b #'n',(a1)+
-         move.b #' ',(a1)+
-         move.b #'e',(a1)+
-         move.b #'r',(a1)+
-         move.b #'r',(a1)+
-         move.b #'o',(a1)+
-         move.b #'r',(a1)+
-         move.b #10,(a1)+
-         move.b #0,(a1)
-         addi.l #16,d2
-         lea q9_pe_count(pc),a1
-         move.l d2,(a1)
-         moveq #2,d0
-         move.l a2,d1
-         move.l a1,-(a7)
-         bsr _os_write
-         addq.l #4,a7
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qe_perror
+         addq.l  #8,a7
          rts
-
-         align 4
-q9_pe_buf:   ds.b 256
-q9_pe_count: dc.l 0
+* Function: _q9_errnop
+* Returns: d0 address of this process's errno (errno.h: errno macro).
+_q9_errnop:
+         lea     errno(a6),a0
+         move.l  a0,d0
+         rts
+* Function: _q9_seterrno
+* Parameters: d0 new errno value.
+_q9_seterrno:
+         move.l  d0,errno(a6)
+         rts
          ends

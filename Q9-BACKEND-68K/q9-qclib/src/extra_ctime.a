@@ -1,0 +1,86 @@
+*****************************************************************************
+* File:        extra_ctime.a
+* Description: register-ABI entry points of the C89 time functions; each
+*              builds an argument frame and calls its C part (extra_ctime.c).
+* Owner:       afoe, cla
+* Version:     1.0
+* Date:        2026-11-15
+*
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-11-15  cla   Created (plan K2), replaces the stubs in
+*                         extra_unavailable.a.
+*****************************************************************************
+         psect qextra_ctime,0,0,0,0,0
+* Function: time
+* One argument (d0): frame of one long, calls qt_time.
+time:
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qt_time
+         addq.l  #8,a7
+         rts
+* Function: gmtime
+* One argument (d0): frame of one long, calls qt_gmtime.
+gmtime:
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qt_gmtime
+         addq.l  #8,a7
+         rts
+* Function: localtime
+* One argument (d0): frame of one long, calls qt_gmtime.
+localtime:
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qt_gmtime
+         addq.l  #8,a7
+         rts
+* Function: mktime
+* One argument (d0): frame of one long, calls qt_mktime.
+mktime:
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qt_mktime
+         addq.l  #8,a7
+         rts
+* Function: asctime
+* One argument (d0): frame of one long, calls qt_asctime.
+asctime:
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qt_asctime
+         addq.l  #8,a7
+         rts
+* Function: ctime
+* One argument (d0): frame of one long, calls qt_ctime.
+ctime:
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qt_ctime
+         addq.l  #8,a7
+         rts
+* Function: _os_setime
+* One argument (d0): frame of one long, calls qt_setime.
+_os_setime:
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qt_setime
+         addq.l  #8,a7
+         rts
+* Function: strftime
+* Four arguments (d0, d1, 4(a7), 8(a7)): contiguous frame as in
+* extra_chown.a, calls qt_strftime.
+strftime:
+         move.l  (a7),a1
+         move.l  d1,(a7)
+         move.l  d0,-(a7)
+         move.l  a1,-(a7)
+         pea     4(a7)
+         bsr     tc_qt_strftime
+         addq.l  #4,a7
+         move.l  (a7)+,a1
+         addq.l  #8,a7
+         move.l  a1,-(a7)
+         rts
+         ends

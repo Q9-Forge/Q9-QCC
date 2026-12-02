@@ -1,26 +1,59 @@
-*-------------------------------------------------------------------------------------------------
+*****************************************************************************
 * File:        extra_env.a
+* Description: register-ABI entry points of the environment (getenv) and
+*              the startup hook _initarg, which builds environ; adapters to
+*              extra_env.c.
+* Owner:       afoe, cla
+* Version:     1.0
+* Date:        2026-11-18
 *
-* Description: Provide an environment lookup placeholder.
-* Owner:       Q9-Forge
-* Version:     0.10
-*
-* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
-*
-* Edition History
-*---------+-----+--------------------------------------------------------------------------+------
-* Date    | Ver.| Description                                                              | By
-*---------+-----+--------------------------------------------------------------------------+------
-* 26-11-28| 0.10| Document file and entry point                                            | codex
-*---------+-----+--------------------------------------------------------------------------+------
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-11-18  cla   Created (plan K, environment group); replaces the
+*                         getenv stub. _initarg moved here from iob.a so
+*                         that the link order stays forward (user before
+*                         extra_env_c.r).
+*****************************************************************************
          psect qenv,0,0,0,0,0
-*-------------------------------------------------------------------------------------------------
-* Function:    getenv
-* Description: Provide an environment lookup placeholder.
-* Parameter:   name: environment variable name
-* Return:      d0: zero; the variable is unavailable
-*-------------------------------------------------------------------------------------------------
+* per-process storage (C globals would be shared by all processes)
+         vsect
+qe_vec:    ds.l 65               * environ: up to 64 strings, then 0
+         ends
+* Function: _initarg
+* Startup hook (called by q9_start before main): builds environ.
+* Returns: Nothing; d0/d1/a0/a1 are used.
+_initarg:
+         bsr     tc_qe_init
+         rts
+* Function: getenv
+* One argument (d0): frame of one long, calls qe_getenv.
 getenv:
-         moveq #0,d0
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qe_getenv
+         addq.l  #8,a7
+         rts
+* Function: _q9_parblk
+* Raw parameter area kept by q9_start.
+* Parameters: d0 &size (long).
+* Returns: d0 start address; *size = length.
+_q9_parblk:
+         movea.l d0,a0
+         move.l  _q9parsz(a6),(a0)
+         move.l  _q9par(a6),d0
+         rts
+* Function: _q9_envvec
+* Address of this process's environment vector.
+* Returns: d0 address of qe_vec.
+_q9_envvec:
+         lea     qe_vec(a6),a0
+         move.l  a0,d0
+         rts
+* Function: _q9_setenvp
+* Sets _environ.
+* Parameters: d0 vector of environment strings.
+* Returns: Nothing.
+_q9_setenvp:
+         move.l  d0,_environ(a6)
          rts
          ends

@@ -1,68 +1,54 @@
-/*-------------------------------------------------------------------------------------------------
- * File:        mem.c
+/*
+ * q9-qclib memory allocator
  *
- * Description: Arena-based memory allocator (realloc, malloc, calloc, free).
- * Owner:       afoe / cla
- * Version:     0.20
+ * Purpose:
+ *   Provides the arena-backed realloc implementation used by the Q9 tools.
+ *   The allocator grows the most recent allocation in place when possible.
  *
- * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
- *
- * Edition History
- *---------+-----+--------------------------------------------------------------------------+------
- * Date    | Ver.| Description                                                              | By
- *---------+-----+--------------------------------------------------------------------------+------
- * 26-09-07| 0.10| Initial version                                                          | afoe
- * 26-09-11| 0.11| English source header                                                    | cla
- * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
- *---------+-----+--------------------------------------------------------------------------+------
+ * Edition history:
+ *   2026-09-11  Introduced the English source-header format.
+ *   2026-11-16  cla  Chunks of 64 KiB (or the request) instead of one arena
+ *                    of all free memory minus 2 MiB, which starved child
+ *                    processes (qcc driver: E$MemFul forking qcpp).
  */
-
-/* The allocator uses one arena and grows the most recent allocation in place. This avoids the
- * temporary old-plus-new peak of a conventional copying realloc, which matters on the
- * memory-constrained target. Memory is never reused: free only releases logically, and the system
- * returns the arena when the process exits. The implementation stays within the QCC bootstrap
- * subset.
- */
+/* realloc implementation for qclib.
+ *
+ * The allocator takes memory in chunks and grows the most recent allocation
+ * in place while its chunk allows. A block that outgrows its chunk moves to
+ * a chunk twice its size; if it was alone in the old chunk, that chunk is
+ * returned, so the old-plus-new peak lasts only for the copy.
+ * qclib intentionally has no free operation: the toolchain does not need it
+ * and the system releases the arena when the process exits. The implementation also
+ * stays within the QCC bootstrap subset. */
 
 extern int _os_srqmem(int want, int *granted, char **addr);
 extern int _os_srtmem(int size, char *addr);
 
-/* Memory left available to the system after acquiring the arena. The system still
-   needs memory when a program opens a file or starts a process. Two MiB is
-   deliberately generous for this toolchain. */
-#define QM_RESERVE 2097152
+/* 2026-11-16 cla: the arena comes in CHUNKS instead of one block of "all
+   free memory minus 2 MiB". That single block left a program's children
+   (the qcc driver's stages, a shell's commands) about 2 MiB -- qcc failed
+   with E$MemFul forking qcpp on a 64 MiB machine. A chunk is QM_CHUNK bytes
+   or, for a larger request, the request itself (growth: twice the size). */
+#define QM_CHUNK 65536
 
-char *qm_base;                  /* Arena base; zero means not acquired. */
-int qm_size;                    /* Granted arena size. */
-int qm_top;                     /* Used bytes from arena start. */
+char *qm_base;                  /* Current chunk; zero means none yet. */
+int qm_size;                    /* Granted size of the current chunk. */
+int qm_top;                     /* Used bytes from the chunk start. */
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    qm_arena
- * Description: Acquire the arena on first demand. First query the largest free block with
- *              _os_srqmem(-1), return it, then request that size minus the reserve; this keeps the
- *              arena size machine-dependent instead of hard-coded.
- * Parameter:   none
- * Return:      int                                   1 if the arena is available, 0 if no memory
- *                                                    can be provided
- *-------------------------------------------------------------------------------------------------*/
-int qm_arena(void)
+/* Function: qm_chunk
+ * Acquires a new chunk and makes it the current one.
+ * Parameters: need bytes that must fit (header and alignment included).
+ * Returns: Non-zero on success, zero when the system cannot provide the memory. */
+int qm_chunk(int need)
 {
 	char *p;
 	int gr;
 	int rc;
 	int want;
 
-	if (qm_base != 0)
-		return 1;
-	gr = 0;
-	p = 0;
-	rc = _os_srqmem(-1, &gr, &p);
-	if (rc != 0 || p == 0)
-		return 0;
-	_os_srtmem(gr, p);
-	want = gr - QM_RESERVE;
-	if (want < 65536)
-		want = gr;              /* Small machine: use the entire block. */
+	want = need;
+	if (want < QM_CHUNK)
+		want = QM_CHUNK;
 	gr = 0;
 	p = 0;
 	rc = _os_srqmem(want, &gr, &p);
@@ -78,18 +64,17 @@ int qm_arena(void)
 	return 1;
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    qm_realloc
- * Description: Allocate a block or grow an existing one. Each block has an 8-byte header with its
- *              capacity; the most recent block grows in place.
- * Parameter:   int *a                                argument frame: a[0] = block or NULL, a[1] =
- *                                                    new size
- * Return:      char *                                block address, or NULL on failure
- *-------------------------------------------------------------------------------------------------*/
+/* Function: qm_realloc
+ * Allocates or grows a block. The newest block of the current chunk grows
+ * in place while it fits; otherwise the data moves to a new block, and a
+ * chunk that held only the moved block goes back to the system.
+ * Parameters: a Runtime argument frame containing pointer and new size.
+ * Returns: New block address, or null on allocation failure. */
 char *qm_realloc(int *a)
 {
 	char *alt;
 	char *neu;
+	char *oldbase;
 	int *hdr;
 	int *nh;
 	int *lq;
@@ -100,37 +85,56 @@ char *qm_realloc(int *a)
 	int off;
 	int lang;
 	int i;
+	int newest;
+	int alone;
+	int oldsize;
 
 	alt = (char *) a[0];
 	want = a[1];
 	if (want <= 0)
 		return 0;
-	if (qm_arena() == 0)
-		return 0;
 	/* Round every block size up to four bytes so the next header is aligned. */
 	n4 = ((want + 3) / 4) * 4;
 
 	cap = 0;
+	newest = 0;
+	alone = 0;
 	if (alt != 0) {
 		hdr = (int *) (alt - 8);
 		cap = hdr[0];
 		if (n4 <= cap)
 			return alt;             /* Existing capacity is sufficient. */
-		/* The most recent block grows in place, leaving the unused arena
-		   directly behind it. This is the normal toolchain path and avoids
-		   both copying and a temporary peak allocation. */
-		off = (alt - 8) - qm_base;
-		if (off + 8 + cap == qm_top) {
-			if (off + 8 + n4 > qm_size)
-				return 0;
-			hdr[0] = n4;
-			qm_top = off + 8 + n4;
-			return alt;
+		if (qm_base != 0) {
+			off = ((int) (alt - 8)) - ((int) qm_base);
+			if (off >= 0 && off < qm_size && off + 8 + cap == qm_top) {
+				newest = 1;
+				/* The newest block grows in place, leaving the unused
+				   chunk directly behind it -- the normal toolchain path,
+				   no copy and no temporary peak. */
+				if (off + 8 + n4 <= qm_size) {
+					hdr[0] = n4;
+					qm_top = off + 8 + n4;
+					return alt;
+				}
+				if (off < 4)
+					alone = 1;      /* only block of its chunk */
+			}
 		}
 	}
 
-	if (qm_top + 8 + n4 > qm_size)
-		return 0;
+	oldbase = qm_base;
+	oldsize = qm_size;
+	if (qm_base == 0 || qm_top + 8 + n4 > qm_size) {
+		i = 8 + n4 + 4;
+		if (cap > 0)
+			i = 8 + 2 * n4 + 4;     /* growing: leave room to grow again */
+		if (qm_chunk(i) == 0) {
+			if (cap > 0 && qm_chunk(8 + n4 + 4) != 0)
+				i = 0;
+			else
+				return 0;
+		}
+	}
 	nh = (int *) (qm_base + qm_top);
 	nh[0] = n4;
 	nh[1] = 0;
@@ -155,27 +159,25 @@ char *qm_realloc(int *a)
 			neu[i] = alt[i];
 			i++;
 		}
+		/* the old chunk held nothing else: return it at once */
+		if (newest && alone && oldbase != 0 && oldbase != qm_base)
+			_os_srtmem(oldsize, oldbase);
 	}
 	return neu;
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    qm_free
- * Description: Release a block logically; the arena is reclaimed at process exit.
- * Parameter:   int *a                                argument frame: a[0] = block
- * Return:      void                                  no return value
- *-------------------------------------------------------------------------------------------------*/
+/* Function: qm_free
+ * Releases an allocation logically. The arena is reclaimed at process exit.
+ * Parameters: a IR argument frame containing the pointer. */
 void qm_free(int *a)
 {
 	(void) a;
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    qm_malloc
- * Description: Allocate one block from the arena.
- * Parameter:   int *a                                argument frame: a[0] = size
- * Return:      char *                                block address, or NULL on failure
- *-------------------------------------------------------------------------------------------------*/
+/* Function: qm_malloc
+ * Allocates one block from the qclib arena.
+ * Parameters: a IR argument frame containing the size.
+ * Returns: Block address, or null on failure. */
 char *qm_malloc(int *a)
 {
 	int args[2];
@@ -184,13 +186,10 @@ char *qm_malloc(int *a)
 	return qm_realloc(args);
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    qm_calloc
- * Description: Allocate and clear an array from the arena.
- * Parameter:   int *a                                argument frame: a[0] = element count, a[1] =
- *                                                    element size
- * Return:      char *                                cleared block address, or NULL on failure
- *-------------------------------------------------------------------------------------------------*/
+/* Function: qm_calloc
+ * Allocates and clears an array from the qclib arena.
+ * Parameters: a IR argument frame containing count and element size.
+ * Returns: Cleared block address, or null on failure. */
 char *qm_calloc(int *a)
 {
 	int args[2];

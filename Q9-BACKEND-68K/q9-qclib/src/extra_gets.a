@@ -1,44 +1,41 @@
-*-------------------------------------------------------------------------------------------------
+*****************************************************************************
 * File:        extra_gets.a
+* Description: gets: reads stdin until LF, drops the LF, NUL-terminates.
+*              The historical interface: the caller must provide room.
+* Owner:       afoe, cla
+* Version:     2.0
+* Date:        2026-11-15
 *
-* Description: Read a line from the standard input stream.
-* Owner:       Q9-Forge
-* Version:     0.10
-*
-* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
-*
-* Edition History
-*---------+-----+--------------------------------------------------------------------------+------
-* Date    | Ver.| Description                                                              | By
-*---------+-----+--------------------------------------------------------------------------+------
-* 26-11-28| 0.10| Document file and entry points                                           | codex
-*---------+-----+--------------------------------------------------------------------------+------
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-09-27  -     Created.
+*   2   2026-11-15  cla   Pointers in a2/a3 (getchar is C now and uses a0/a1).
+*****************************************************************************
          psect qgets,0,0,0,0,0
-*-------------------------------------------------------------------------------------------------
-* Function:    gets
-* Description: Read a line into a caller-provided buffer.
-* Parameter:   d0: destination buffer
-* Return:      d0: buffer address, or zero at end of input
-*-------------------------------------------------------------------------------------------------
+
+* Function: gets -- d0 buffer; returns d0 = buffer, or 0 at end of file.
 gets:
-         movea.l d0,a0
-         movea.l a0,a1
+         movem.l a2/a3,-(a7)
+         movea.l d0,a2                  * write position
+         movea.l d0,a3                  * start of the buffer
 gs_loop
-         bsr getchar
-         cmpi.l #-1,d0
-         beq gs_eof
-         cmpi.l #10,d0
-         beq gs_done
-         move.b d0,(a0)+
-         bra gs_loop
+         bsr     getchar
+         cmpi.l  #-1,d0
+         beq.s   gs_eof
+         cmpi.l  #10,d0
+         beq.s   gs_done
+         move.b  d0,(a2)+
+         bra.s   gs_loop
 gs_eof
-         cmpa.l a1,a0
-         beq gs_null
+         cmpa.l  a3,a2
+         beq.s   gs_null
 gs_done
-         clr.b (a0)
-         move.l a1,d0
+         clr.b   (a2)
+         move.l  a3,d0
+         movem.l (a7)+,a2/a3
          rts
 gs_null
-         moveq #0,d0
+         moveq   #0,d0
+         movem.l (a7)+,a2/a3
          rts
          ends

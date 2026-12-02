@@ -1,40 +1,25 @@
-/*-------------------------------------------------------------------------------------------------
- * File:        extra_chown.c
- *
- * Description: chown(): change the owner of a file through its file descriptor sector.
- * Owner:       afoe / cla
- * Version:     0.20
- *
- * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
- *
- * Edition History
- *---------+-----+--------------------------------------------------------------------------+------
- * Date    | Ver.| Description                                                              | By
- *---------+-----+--------------------------------------------------------------------------+------
- * 26-10-02| 0.10| Initial version                                                          | afoe
- * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
- *---------+-----+--------------------------------------------------------------------------+------
- */
-
+/* chown(3) -- change file ownership via the RBF file descriptor sector.
+ * 2026-11-15 cla: takes the argument frame (int *a) that extra_chown.a
+ * passes; the former (char *path, int owner) read the frame pointer as the
+ * path, so chown() never worked. */
 #include <rbf.h>
 #include <types.h>
 #include <modes.h>
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    qf_chown
- * Description: Change the owner of a file. owner packs group and user into one int: high byte
- *              group, low byte user (the same order as the -gu=<group>.<user> option of the
- *              linker). Only the owner field is changed; attributes and dates are read back
- *              unmodified so that the write-back does not clear them.
- * Parameter:   char *path                            path name
- *              int owner                             group in bits 8..15, user in bits 0..7
- * Return:      int                                   0 on success, 1 on error
- *-------------------------------------------------------------------------------------------------*/
-int qf_chown(char *path, int owner)
+/* owner is group.user packed into one int: high byte group, low byte user
+   (same order as ql68's own -gu=<group>.<user> option). Only FD_OWN is
+   touched; FD_ATT/FD_DAT are read back unmodified so they are not
+   accidentally cleared by the SetStt write-back. */
+int qf_chown(int *a)
 {
     path_id p;
     fd_stats fd;
     error_code err;
+    char *path;
+    int owner;
+
+    path = (char *) a[0];
+    owner = a[1];
 
     err = _os_open(path, FAM_READ | FAM_WRITE, &p);
     if (err != 0)

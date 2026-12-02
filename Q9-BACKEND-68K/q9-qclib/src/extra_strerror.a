@@ -1,62 +1,22 @@
-*-------------------------------------------------------------------------------------------------
+*****************************************************************************
 * File:        extra_strerror.a
+* Description: strerror entry point; the texts are in extra_errno.c.
+* Owner:       afoe, cla
+* Version:     2.0
+* Date:        2026-11-18
 *
-* Description: strerror for the error codes used by qclib, with a fixed fallback text.
-* Owner:       afoe / cla
-* Version:     0.30
-*
-* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
-*
-* Edition History
-*---------+-----+--------------------------------------------------------------------------+------
-* Date    | Ver.| Description                                                              | By
-*---------+-----+--------------------------------------------------------------------------+------
-* 26-09-19| 0.10| Initial version                                                          | afoe
-* 26-09-23| 0.11| Texts moved into the psect, double-quoted strings                        | afoe
-* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
-* 26-11-30| 0.30| Internal labels prefixed with q9_                                        | cla
-*---------+-----+--------------------------------------------------------------------------+------
-
-* The texts are plain data inside the psect and are addressed PC-relative (an earlier vsect with
-* bare absolute labels had the same defect as extra_atexit.a). They are written with double quotes:
-* in this assembler a single-quoted operand is a packed numeric constant, not a string, so "dc.b
-* 'Hello',0" emits a single byte.
-
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-09-23  cla   Three fixed texts in the psect.
+*   2   2026-11-18  cla   Table of system codes and EDOM/ERANGE in C.
+*****************************************************************************
          psect qstrerror,0,0,0,0,0
-
-*-------------------------------------------------------------------------------------------------
-* Function:    strerror
-* Description: Return the message text for an error code.
-* Parameter:   d0: error code
-* Return:      d0: pointer to a NUL-terminated text: "No error" for 0, "End of file" for 211
-*              (EQ$EOF), "Out of memory" for 237 (EQ$NoRAM), otherwise "Unknown error"
-*-------------------------------------------------------------------------------------------------
+* Function: strerror
+* d0 code: frame of one long, calls qe_strerror.
 strerror:
-         cmpi.l #211,d0
-         beq se_eof
-         cmpi.l #237,d0
-         beq se_nomem
-         tst.l d0
-         beq se_none
-         lea q9_se_unknown(pc),a0
-         move.l a0,d0
+         move.l  d0,-(a7)
+         pea     (a7)
+         bsr     tc_qe_strerror
+         addq.l  #8,a7
          rts
-se_none
-         lea q9_se_noerror(pc),a0
-         move.l a0,d0
-         rts
-se_eof
-         lea q9_se_eof_text(pc),a0
-         move.l a0,d0
-         rts
-se_nomem
-         lea q9_se_nomem_text(pc),a0
-         move.l a0,d0
-         rts
-
-         align 4
-q9_se_noerror:    dc.b "No error",0
-q9_se_eof_text:   dc.b "End of file",0
-q9_se_nomem_text: dc.b "Out of memory",0
-q9_se_unknown:    dc.b "Unknown error",0
          ends

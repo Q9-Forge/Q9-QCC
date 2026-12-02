@@ -1,122 +1,149 @@
-*-------------------------------------------------------------------------------------------------
-* File:        q9_start.a
+* q9_start.a -- C startup for 68000 process programs (qr68 syntax)
 *
-* Description: C startup module for 68000 process programs: clears the uninitialised data, splits
-*              the command line into argc/argv, calls main and exits with its status.
-* Owner:       afoe / cla
-* Version:     0.30
+* Owner: afoe, cla
+* Edition History:
+*   Ed  Date        By    Comment
+*   1   2026-10-03  cla   Own startup for the whole toolchain.
+*   2   2026-11-18  cla   _q9par/_q9parsz keep the raw parameter area for
+*                         the environment (extra_env.c, plan K: getenv,
+*                         environ, system).
 *
-* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+* ORIGIN
+*   Written from SPEC.md and from the qclib
+*   interface (README.md, src/iob.a, src/q9call.a, src/extra_atexit.a and
+*   the code that QCC generates for "main").  No template was used.
+*   Second round (replacing the old startup in the whole toolchain): the
+*   process globals in "process globals (vsect)" below were added because
+*   the linker reported them as unresolved when a program is linked against
+*   the reference C library (evidence listed there).  Linking against qclib alone
+*   never needed them.
+*   Two facts were measured with our own tools (qr68 + ql68):
+*     - data layout produced by ql68 (see "DATA AREA" below)
+*     - the "main" wrapper that QCC emits (see "MAIN CALL" below)
 *
-* Edition History
-*---------+-----+--------------------------------------------------------------------------+------
-* Date    | Ver.| Description                                                              | By
-*---------+-----+--------------------------------------------------------------------------+------
-* 26-09-30| 0.10| Initial version                                                          | afoe
-* 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
-* 26-11-30| 0.30| Internal labels prefixed with q9_ (vendor-compatible names unchanged)    | cla
-*---------+-----+--------------------------------------------------------------------------+------
-
-* Written from the documented process start interface of the target system and from the qclib
-* interface (src/iob.a, src/q9call.a, src/extra_atexit.a and the code that QCC generates for
-* "main"). Two facts were measured with the Q9 tools (qr68k + ql68k): the data layout produced by
-* the linker (see DATA AREA) and the "main" wrapper emitted by QCC (see MAIN CALL).
-*
-* ENTRY (process state after the fork call)
+* ENTRY (kernel state after the fork call, SPEC section 1)
 *   a3 = primary module     a5 = a7 = parameter area, d5.l = its length
 *   a6 = data base + $8000  a1 = top of memory
 *   Only a3, a5, a6 and d5 are used; everything else is ignored.
 *
-* DATA AREA (measured with the linker on a test module)
-*   The kernel copies the initialised data and relocates references, but zeroed memory is not
-*   guaranteed, so this code zeroes the uninitialised parts itself. The linker produces ONE init
-*   block:
+* DATA AREA  (measured with ql68 on a test module)
+*   The kernel copies the initialised data and relocates references, but
+*   zeroed memory is not guaranteed, so this code zeroes the
+*   uninitialised parts itself.  ql68 produces ONE init block:
 *     QM$IData ($40 in the module header) -> [offset.l][count.l][bytes...]
 *     data offset 0 .. offset-1          uninitialised (vsect ds.b)
-*     offset .. offset+count-1           initialised (copied by the kernel)
+*     offset .. offset+count-1           initialised (copied by kernel)
 *     offset+count .. end-1              uninitialised (vsect remote ds.b)
-*   The symbol "end" set by the linker is the data size, expressed like every data reference (size
-*   - $8000, i.e. relative to a6). Therefore:
+*   The symbol "end" set by the linker is the data size, expressed like
+*   every data reference (size - $8000, i.e. relative to a6).  Therefore:
 *     data base = a6 - $8000      data end = a6 + #end
-*   The two uninitialised gaps are zeroed. If QM$IData is 0 the whole area is zeroed. ASSUMPTION:
-*   only one init block exists (if a later linker emits several, the space between them would be
-*   treated wrongly).
+*   The two uninitialised gaps are zeroed.  If QM$IData is 0 the whole
+*   area is zeroed.  ASSUMPTION: only one init block exists (if a later
+*   linker emits several, the space between them would be treated wrongly).
 *
-* COMMAND LINE (the tokenising rules are a Q9 design)
-*   Input: parameter area, at most d5.l bytes, ended by CR ($0D) or NUL, whichever comes first (or
-*   by the length if neither appears).
+* COMMAND LINE  (SPEC section 3; the tokenising rules are our own design)
+*   Input: parameter area, at most d5.l bytes, ended by CR ($0D) or NUL,
+*   whichever comes first (or by the length if neither appears).
 *   - separators: space, TAB, LF ($0A); runs of them count as one
-*   - '...' and "..." group text; the quotes are removed; the other quote kind inside is literal;
-*     adjacent pieces join into one argument (a"b c"d -> "ab cd"); "" gives an empty argument
+*   - '...' and "..." group text; the quotes are removed; the other quote
+*     kind inside is literal; adjacent pieces join into one argument
+*     (a"b c"d -> "ab cd"); "" gives an empty argument
 *   - NO escape character: a backslash is an ordinary character
 *   - an unterminated quote runs to the end of the line
-*   - argv[0] = module name (a3 + QM$Name, $0C); the system stores the last character with bit 7
-*     set, so the name is copied to the stack, unmarked and NUL terminated (at most 63 characters)
-*   - argv[argc] = NULL; strings are copied (the parameter area is not modified); all pieces
-*     (name, strings, argv, envp slot) live on the stack below the parameter area, sized from the
-*     line length: max. arguments = (len+1)/2 + argv[0]
-*   - envp: the system provides no environment vector; an envp with a single NULL entry is
-*     provided (qclib's getenv also always answers "unset")
+*   - argv[0] = module name (a3 + QM$Name, $0C); the system stores the last
+*     character with bit 7 set, so the name is copied to the stack,
+*     unmarked and NUL terminated (at most 63 characters)
+*   - argv[argc] = NULL; strings are copied (the parameter area is not
+*     modified); all pieces (name, strings, argv, envp slot) live on the
+*     stack below the parameter area, sized from the line length:
+*       max. arguments = (len+1)/2 + argv[0]
+*   - envp: the system provides no environment vector; an envp with a single NULL
+*     entry is provided.  The raw parameter area (start, length) is kept in
+*     _q9par/_q9parsz; qclib's _initarg builds environ from it when the parent
+*     passed an argv block (extra_env.c)
 *
-* MAIN CALL (measured: what QCC's "main" wrapper reads)
-*   d0 = argc, d1 = argv (register convention of the C ABI); the compiler's wrapper "main:" pushes
-*   them itself and supplies envp = 0 to tc_main, so the envp pushed here (4(a7) at entry, caller
-*   cleans up) is only for hand-written mains. main's result arrives in d0.
+* MAIN CALL  (measured: what QCC's "main" wrapper reads)
+*   d0 = argc, d1 = argv (register convention of the reference C ABI); the compiler's
+*   wrapper "main:" pushes them itself and supplies envp = 0 to tc_main,
+*   so the envp pushed here (4(a7) at entry, caller cleans up) is only
+*   for hand-written mains.  main's result arrives in d0.
 *
 * END
-*   After main: bsr exit (qclib: atexit handlers, then _os_exit). If that ever returns, Q$Exit is
-*   called directly with the same status (d1.w). Non-returning path only; the status is d0's low
-*   word.
+*   After main: bsr exit (qclib: atexit handlers, then _os_exit).  If that
+*   ever returns, Q$Exit is called directly with the same status
+*   (d1.w).  Non-returning path only; the status is d0's low word.
 *
 * ERROR PATHS
-*   Not enough room between data end and parameter area for the argument vectors plus a reserve of
-*   MINSTK bytes: Q$Exit with EQ$MemFul ($00CF). Nothing was started, no output is produced. Q$Exit
-*   itself cannot fail.
+*   Not enough room between data end and parameter area for the argument
+*   vectors plus a reserve of MINSTK bytes: Q$Exit with EQ$MemFul
+*   ($00CF).  Nothing was started, no output is produced.
+*   Q$Exit itself cannot fail.
 *
 * OPEN POINTS
-*   - The size of the stack reserve (MINSTK) is an estimate; real programs get their stack from
-*     the -M option of the linker.
-*   - _initarg is called as a hook after tokenising (d0 = argc, d1 = argv, stack: argv, scratch
-*     pointer, envp); see "_initarg call" below. With qclib the hook is empty.
-*   - No stack check, no Q$Icpt/Q$STrap (not required).
+*   - The size of the stack reserve (MINSTK) is a guess; real programs
+*     get their stack from the -M option of the linker.
+*   - _initarg is called as a hook after tokenising (d0=argc, d1=argv,
+*     stack: argv, scratch pointer, envp).  With the reference library the 2nd stack slot
+*     must be a writable pointer (see "_initarg call"); what the library stores
+*     there is unknown, and with qclib the hook is empty.
+*   - No stack check, no Q$Icpt/Q$STrap (SPEC: not required).
 *   - Signals other than the default (kill) are not handled.
-*   - Tested only with layouts produced by the Q9 linker.
+*   - Tested only with ql68 layouts (see test notes in the report).
 *
-* Registers inside the startup: a4 = parameter start, d5 = line length, d6 = envp, d7 = name
-* buffer. Called routines are assumed to preserve nothing, so all results are kept on the stack
-* across calls.
+* Registers inside the startup:  a4 = parameter start, d5 = line length,
+* d6 = envp, d7 = name buffer.  Called routines are assumed to preserve
+* nothing, so all results are kept on the stack across calls.
 
 MINSTK   equ     1024                   * reserve below the vectors
 NAMEBUF  equ     68                     * room for name + NUL (multiple of 4)
+* System definition names (Q$xxx, IQ$xxx, EQ$xxx, QM$xxx) come from our own file.
          use     q9sys.d
 
          psect   q9_start,$0101,$8000,0,0,q9_entry
 
 * ------------------------------------------------ process globals (vsect)
-* Process globals that C programs and other C libraries for the target system expect the startup
-* module to provide. qclib and the code generated by QCC do not reference them. Meaning, and how
-* this startup fills them:
+* Measured need: linking a program against the reference C library (test
+* vsclib.sh, l68) reports these names as unresolved when the startup does
+* not provide them (referrers in the linker message):
+*   _modname (initarg)          _mtop (initarg, stack)
+*   _stbot (initarg, stack)     _modhead (iobinit, _tidyup)
+*   _sysglob (iobinit)          errno (fclose, memory, fflush, fopen,
+*                                      vprintf, fwrite, ftell, fread,
+*                                      _filbuf, strtol)
+*   _maxstack, _stklimit, _sttop (stack)
+* Meaning (reference library documentation "Program Globals" and processor
+* documentation "Stack Checking", 68K), and how this startup fills them:
 *   errno      last error code (int); starts at 0
-*   _sysglob   kernel globals pointer, only for system-state processes, otherwise NULL
-*              -> stays 0
+*   _sysglob   kernel globals pointer, only for system-state processes,
+*              otherwise NULL -> stays 0
 *   _modhead   primary module header  -> a3 at entry
-*   _modname   module name string     -> the unmarked NUL-terminated copy
+*   _modname   module name string     -> our unmarked NUL-ended copy
 *   _sttop     stack top at start     -> initial a7 (below the vectors)
 *   _stbot     deepest stack point so far -> initial a7
 *   _mtop      overflow point of the stack (lowest legal address) -> data end
-*   _stklimit  bytes that may still be consumed before a check is needed; a large
-*              positive value means "checking is off" -> $7fffffff
-*   _maxstack  max stack consumed so far; only meaningful with checking on -> stays 0
-*   _environ   environment strings pointer (char **_environ). The system has no
-*              environment vector here, so it points to the one-entry NULL-terminated envp built
-*              below.
+*   _stklimit  bytes that may still be consumed before a check is needed;
+*              a large positive value means "checking is off" -> $7fffffff
+*   _maxstack  max stack consumed so far; only meaningful with checking on
+*              -> stays 0
+*   _environ   (second measurement round, linking probe.c and locale.c that
+*              call getenv/system against the reference library: "_environ unresolved,
+*              referenced by _getenv.c / system.c")
+*              reference library documentation: char **_environ, the environment
+*              strings pointer.  The system has no environment vector here, so it
+*              points to the one-entry NULL-terminated envp built below.
+* qclib and the QCC-generated code do not reference any of them.
 *
-* _initarg call
-*   The second stack slot passed to _initarg (4(a7) at the call) is a pointer to 32 bytes of
-*   scratch memory (q9_ia_scr): an _initarg implementation may treat this slot as a pointer to
-*   writable memory and store through it, so it must not hold argc. The meaning of the stored value
-*   is not known; the scratch area only absorbs it. qclib's own _initarg is an empty hook and
-*   ignores all of this.
+* _initarg call  (measured with the same link against the reference library)
+*   The reference library's _initarg, when handed our argc in the second stack slot
+*   (4(a7) at the call, i.e. its 2nd argument) faults: PMMU read fault at
+*   VA=$00000001, instruction "move.l d0,(a0)" -- it treats that slot as a
+*   POINTER to writable memory and stores through it.  With a pointer to
+*   32 bytes of scratch (ia_scr) there in the 2nd slot the program runs and
+*   prints exactly what it prints with the old startup.  The meaning of the
+*   stored value is not known; the scratch area only absorbs it.  qclib's
+*   own _initarg is an empty hook and ignores all of this.  Skipping the
+*   call altogether also works for hello.c (measured), but then the library would
+*   miss whatever its _initarg initialises.
          vsect
 errno:     ds.l 1
 _sysglob:  ds.l 1
@@ -128,18 +155,12 @@ _sttop:    ds.l 1
 _stbot:    ds.l 1
 _stklimit: ds.l 1
 _environ:  ds.l 1
-q9_ia_scr:    ds.l 8                * see "_initarg call" below
+_q9par:    ds.l 1                * parameter area start (a5 at entry)
+_q9parsz:  ds.l 1                * its length (d5 at entry)
+ia_scr:    ds.l 8                * see "_initarg call" below
          ends
 
-*-------------------------------------------------------------------------------------------------
-* Function:    q9_entry
-* Description: Process entry point of the module (named in the psect directive): clear the data
-*              area, build argc/argv/envp, call _iobinit, _utinit, _initarg and main, then exit
-*              with the status of main.
-* Parameter:   a3: primary module; a5 = a7: parameter area; d5.l: parameter length; a6: data base +
-*              $8000
-* Return:      none: does not return
-*-------------------------------------------------------------------------------------------------
+* ---------------------------------------------------------------- entry
 q9_entry:
          movea.l a5,a4                  * a4 = parameter start
 * -- 1. zero the uninitialised data ------------------------------------
@@ -148,11 +169,11 @@ q9_entry:
          movea.l a6,a2
          adda.l  #end,a2                * a2 = data end
          move.l  QM$IData(a3),d0        * init-data block offset
-         bne.s   q9_zd_have
+         bne.s   zd_have
          movea.l a2,a1                  * no init data: clear everything
          bsr     q9_zero
-         bra.s   q9_zd_done
-q9_zd_have:
+         bra.s   zd_done
+zd_have:
          movea.l a3,a1
          adda.l  d0,a1                  * a1 -> init block
          move.l  (a1),d4                * offset of the init block
@@ -160,28 +181,30 @@ q9_zd_have:
          movea.l a0,a1
          adda.l  d4,a1                  * a1 = block start (address)
          cmpa.l  a2,a1
-         bls.s   q9_zd_lo
+         bls.s   zd_lo
          movea.l a2,a1                  * clamp to the data end
-q9_zd_lo:
+zd_lo:
          movea.l a1,a5                  * remember the block start
          bsr     q9_zero                * clear [base, block start)
          movea.l a5,a0
          adda.l  d7,a0                  * a0 = block end
          movea.l a2,a1
          bsr     q9_zero                * clear [block end, data end)
-q9_zd_done:
+zd_done:
+         move.l  a4,_q9par(a6)          * raw parameter area for extra_env.c
+         move.l  d5,_q9parsz(a6)
 * -- 2. length of the command line (up to CR / NUL / d5) -------------------
          moveq   #0,d2
-q9_sl_loop:
+sl_loop:
          cmp.l   d5,d2
-         bhs.s   q9_sl_end
+         bhs.s   sl_end
          move.b  0(a4,d2.l),d1
-         beq.s   q9_sl_end
+         beq.s   sl_end
          cmpi.b  #$0d,d1
-         beq.s   q9_sl_end
+         beq.s   sl_end
          addq.l  #1,d2
-         bra.s   q9_sl_loop
-q9_sl_end:
+         bra.s   sl_loop
+sl_end:
          move.l  d2,d5                  * d5 = effective length L
 * -- 3. sizes and memory check ---------------------------------------
          move.l  d5,d3
@@ -226,16 +249,16 @@ q9_sl_end:
          move.l  QM$Name(a3),d0         * name (offset from module start)
          adda.l  d0,a3                  * a3 -> name
          moveq   #62,d1
-q9_nm_loop:
+nm_loop:
          move.b  (a3)+,d0
-         bmi.s   q9_nm_last                * bit 7 marks the last character
+         bmi.s   nm_last                * bit 7 marks the last character
          move.b  d0,(a1)+
-         dbra    d1,q9_nm_loop
-         bra.s   q9_nm_end
-q9_nm_last:
+         dbra    d1,nm_loop
+         bra.s   nm_end
+nm_last:
          andi.b  #$7f,d0
          move.b  d0,(a1)+
-q9_nm_end:
+nm_end:
          clr.b   (a1)
          move.l  d7,_modname(a6)        * unmarked copy of the module name
          movea.l a0,a3                  * a3 = write cursor in argv
@@ -245,61 +268,61 @@ q9_nm_end:
          movea.l a5,a1                  * a1 = string write pointer
          movea.l a4,a2
          adda.l  d5,a2                  * a2 = end of the line
-q9_tk_skip:
+tk_skip:
          cmpa.l  a2,a4
-         bhs.s   q9_tk_done
+         bhs.s   tk_done
          move.b  (a4),d0
          cmpi.b  #$20,d0
-         beq.s   q9_tk_ws
+         beq.s   tk_ws
          cmpi.b  #$09,d0
-         beq.s   q9_tk_ws
+         beq.s   tk_ws
          cmpi.b  #$0a,d0
-         bne.s   q9_tk_start
-q9_tk_ws:
+         bne.s   tk_start
+tk_ws:
          addq.l  #1,a4
-         bra.s   q9_tk_skip
-q9_tk_start:
+         bra.s   tk_skip
+tk_start:
          move.l  a1,(a3)+               * new argument
          addq.l  #1,d2
          moveq   #0,d4                  * d4 = active quote character (0 = none)
-q9_tk_char:
+tk_char:
          cmpa.l  a2,a4
-         bhs.s   q9_tk_end
+         bhs.s   tk_end
          move.b  (a4)+,d0
          tst.b   d4
-         bne.s   q9_tk_inq
+         bne.s   tk_inq
          cmpi.b  #$22,d0
-         beq.s   q9_tk_openq
+         beq.s   tk_openq
          cmpi.b  #$27,d0
-         beq.s   q9_tk_openq
+         beq.s   tk_openq
          cmpi.b  #$20,d0
-         beq.s   q9_tk_end
+         beq.s   tk_end
          cmpi.b  #$09,d0
-         beq.s   q9_tk_end
+         beq.s   tk_end
          cmpi.b  #$0a,d0
-         beq.s   q9_tk_end
+         beq.s   tk_end
          move.b  d0,(a1)+
-         bra.s   q9_tk_char
-q9_tk_openq:
+         bra.s   tk_char
+tk_openq:
          move.b  d0,d4
-         bra.s   q9_tk_char
-q9_tk_inq:
+         bra.s   tk_char
+tk_inq:
          cmp.b   d4,d0
-         bne.s   q9_tk_lit
+         bne.s   tk_lit
          moveq   #0,d4                  * closing quote
-         bra.s   q9_tk_char
-q9_tk_lit:
+         bra.s   tk_char
+tk_lit:
          move.b  d0,(a1)+
-         bra.s   q9_tk_char
-q9_tk_end:
+         bra.s   tk_char
+tk_end:
          clr.b   (a1)+                  * terminate the argument
-         bra.s   q9_tk_skip
-q9_tk_done:
+         bra.s   tk_skip
+tk_done:
          clr.l   (a3)                   * argv[argc] = NULL
 * -- 7. stdio / hooks, then main ---------------------------------------
          move.l  d2,-(a7)               * 12(a7) = argc (private copy)
          move.l  d6,-(a7)               *  8(a7) = envp
-         lea     q9_ia_scr(a6),a1
+         lea     ia_scr(a6),a1
          move.l  a1,-(a7)               *  4(a7) = pointer to scratch words
          move.l  a0,-(a7)               *   (a7) = argv
          bsr     _iobinit
@@ -326,39 +349,35 @@ q9_nomem:
          bra.s   q9_nomem
 
 * ------------------------------------------------------------- helpers
-*-------------------------------------------------------------------------------------------------
-* Function:    q9_zero
-* Description: Clear the memory range [a0, a1). Nothing happens if a0 >= a1.
-* Parameter:   a0: start address; a1: end address (exclusive)
-* Return:      none; clobbers d0, d1 and a0
-*-------------------------------------------------------------------------------------------------
+* q9_zero: a0 = start, a1 = end (exclusive).  Clears [a0, a1).
+*          Clobbers d0, d1, a0.  Nothing happens if a0 >= a1.
 q9_zero:
          cmpa.l  a1,a0
-         bhs.s   q9_zr_done
+         bhs.s   zr_done
          move.l  a0,d0
          btst    #0,d0
-         beq.s   q9_zr_even
+         beq.s   zr_even
          clr.b   (a0)+                  * bring a0 to an even address
          bra.s   q9_zero
-q9_zr_even:
+zr_even:
          move.l  a1,d0
          move.l  a0,d1
          sub.l   d1,d0                  * d0 = bytes left
          move.l  d0,d1
          lsr.l   #2,d1                  * d1 = longwords
-         beq.s   q9_zr_tail
-q9_zr_long:
+         beq.s   zr_tail
+zr_long:
          clr.l   (a0)+
          subq.l  #1,d1
-         bne.s   q9_zr_long
-q9_zr_tail:
+         bne.s   zr_long
+zr_tail:
          andi.l  #3,d0
-         beq.s   q9_zr_done
-q9_zr_byte:
+         beq.s   zr_done
+zr_byte:
          clr.b   (a0)+
          subq.l  #1,d0
-         bne.s   q9_zr_byte
-q9_zr_done:
+         bne.s   zr_byte
+zr_done:
          rts
 
          ends

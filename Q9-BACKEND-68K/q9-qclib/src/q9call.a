@@ -32,9 +32,9 @@
 
 Q9I_Create     equ     $83                      * IQ$Create, create a file
 Q9I_Delete     equ     $87                      * IQ$Delete, delete a file
-Q9I_Rename     equ     $86                      * rename; same code as IQ$ChgDir, see _os_rename
 Q9I_Open       equ     $84                      * IQ$Open, open a path
 Q9I_Read       equ     $89                      * IQ$Read, read data
+Q9I_ReadLn     equ     $8b                      * IQ$ReadLn, read one line
 Q9I_Write      equ     $8a                      * IQ$Write, write data
 Q9I_Close      equ     $8f                      * IQ$Close, close a path
 Q9I_Dup        equ     $82                      * IQ$Dup, duplicate a path
@@ -46,6 +46,9 @@ Q9F_GPrDBT     equ     $1f                      * Q$GPrDBT, copy the process des
 Q9F_Event      equ     $53                      * Q$Event, create or manage a named event
 Q9F_Link       equ     $00                      * Q$Link, link to a module in memory
 Q9F_Load       equ     $01                      * Q$Load, load a module through the I/O manager
+Q9F_Sleep      equ     $0a                      * Q$Sleep, put the process to sleep
+Q9F_Time       equ     $15                      * Q$Time, read the system time
+Q9F_STime      equ     $16                      * Q$STime, set the system time
 Q9F_GPrDsc     equ     $18                      * Q$GPrDsc, copy one process descriptor
 Q9F_UnLink     equ     $02                      * Q$UnLink, unlink a module
 Q9F_Fork       equ     $03                      * Q$Fork, start a child process
@@ -161,12 +164,14 @@ or_err
 
 *-------------------------------------------------------------------------------------------------
 * Function:    _os_delete
-* Description: Delete a directory entry by path name (IQ$Delete).
-* Parameter:   d0: path name
+* Description: Delete a directory entry by path name (IQ$Delete). The access mode selects the
+*              directory: read/write = data directory, execute = execution directory.
+* Parameter:   d0: path name; d1: access mode
 * Return:      d0: error code, 0 on success
 *-------------------------------------------------------------------------------------------------
 _os_delete:
          movea.l d0,a0
+         move.l  d1,d0                          * access mode
          trap    #0
          dc.w    Q9I_Delete
          bcs.s   odel_err
@@ -177,53 +182,59 @@ odel_err
          move.w  d1,d0
          rts
 
-* Note: the service code Q9I_Rename ($86) is the IQ$ChgDir code in q9sys.d, and the system call
-* table has no rename call. This wrapper is therefore probably mislabelled and is unverified; see
-* extra_chgdir.a.
 *-------------------------------------------------------------------------------------------------
 * Function:    _os_rename
-* Description: Rename a file. The two path names are passed in a0 and a1.
-* Parameter:   d0: old name; d1: new name
-* Return:      d0: error code, 0 on success
+* Description: Rename a file. The system has no rename call: the former service code $86 is the
+*              IQ$ChgDir code, so rename() changed the current directory. The wrapper therefore
+*              returns E$UnkSvc and changes nothing; rename() itself is implemented in
+*              extra_rename.c through the parent directory entry.
+* Parameter:   d0: old name; d1: new name (unused)
+* Return:      d0: 208 (E$UnkSvc)
 *-------------------------------------------------------------------------------------------------
 _os_rename:
-         movea.l d0,a0
-         movea.l d1,a1
-         trap    #0
-         dc.w    Q9I_Rename
-         bcs.s   oren_err
-         moveq   #0,d0
-         rts
-oren_err
-         moveq   #0,d0
-         move.w  d1,d0
+         move.l  #208,d0                        * E$UnkSvc
          rts
 
 *-------------------------------------------------------------------------------------------------
 * Function:    _os_load
-* Description: Load a module from a file (Q$Load: d0.w = access mode, 1 = read; d1.l = color; a0 =
-*              path name; on success a2 points to the module header). The Q9 kernel passes this
+* Description: Load a module file and link its first module (Q$Load: d0.b = access mode, 0 =
+*              execute; d1.l = color; a0 = path name; out: d0.w = type/language, d1.w =
+*              attributes/revision, a1 = entry point, a2 = module header). The Q9 kernel passes the
 *              call to the I/O manager, which reads and validates the file.
-* Parameter:   d0: path name; d1: access mode; 4(a7): color; 8(a7): pointer to the module header
-*              output
+* Parameter:   d0: path name; d1: &head; stack: &entry, mode, &type_lang, &attr_rev, color (the
+*              output pointers may be 0)
 * Return:      d0: error code, 0 on success
 *-------------------------------------------------------------------------------------------------
 _os_load:
          move.l  a2,-(a7)
-         movea.l d0,a0
-         move.l  d1,d0
-         move.l  8(a7),d1                       * color (3rd C argument)
-         move.w  d0,d2                          * keep the access mode
-         move.w  d2,d0
+         movea.l d0,a0                          * path name
+         move.l  d1,-(a7)                       * &head; the arguments now start at 12(a7)
+         move.l  16(a7),d0                      * mode
+         move.l  28(a7),d1                      * color
          trap    #0
          dc.w    Q9F_Load
          bcs.s   old_err
-         movea.l 12(a7),a1                      * &module (4th C argument)
-         move.l  a2,(a1)
-         moveq   #0,d0
+         movea.l (a7)+,a0                       * &head; the arguments start at 8(a7) again
+         cmpa.w  #0,a0
+         beq.s   old_1
+         move.l  a2,(a0)
+old_1    tst.l   8(a7)                          * &entry
+         beq.s   old_2
+         movea.l 8(a7),a0
+         move.l  a1,(a0)
+old_2    tst.l   16(a7)                         * &type_lang
+         beq.s   old_3
+         movea.l 16(a7),a0
+         move.w  d0,(a0)
+old_3    tst.l   20(a7)                         * &attr_rev
+         beq.s   old_4
+         movea.l 20(a7),a0
+         move.w  d1,(a0)
+old_4    moveq   #0,d0
          movea.l (a7)+,a2
          rts
 old_err
+         addq.l  #4,a7                          * discard &head
          moveq   #0,d0
          move.w  d1,d0
          movea.l (a7)+,a2
@@ -771,6 +782,139 @@ q9_gblkmp:
          moveq   #0,d0
          rts
 qgb_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _q9_sleep
+* Description: Put the calling process to sleep (Q$Sleep: d0.l = ticks, 0 = until a signal; out:
+*              d0.l = ticks left). *ticks is overwritten with the remainder.
+* Parameter:   d0: &ticks (in: ticks to sleep, out: ticks left)
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_q9_sleep:
+         movea.l d0,a1                          * &ticks
+         move.l  (a1),d0
+         move.l  a1,-(a7)
+         trap    #0
+         dc.w    Q9F_Sleep
+         movea.l (a7)+,a1
+         bcs.s   osl_err
+         move.l  d0,(a1)
+         moveq   #0,d0
+         rts
+osl_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _q9_julnow
+* Description: Read the system clock in Julian form (Q$Time with d0.w = 1: out: d0.l = seconds
+*              since midnight, d1.l = Julian day, d2.w = day of the week). d2/d3 are preserved.
+* Parameter:   d0: &secs; d1: &day
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_q9_julnow:
+         movem.l d2/d3,-(a7)
+         move.l  d1,-(a7)                       * &day
+         move.l  d0,-(a7)                       * &secs
+         moveq   #1,d0                          * Julian format, no ticks
+         trap    #0
+         dc.w    Q9F_Time
+         bcs.s   ojn_err
+         movea.l (a7)+,a0
+         move.l  d0,(a0)
+         movea.l (a7)+,a0
+         move.l  d1,(a0)
+         movem.l (a7)+,d2/d3
+         moveq   #0,d0
+         rts
+ojn_err
+         addq.l  #8,a7
+         movem.l (a7)+,d2/d3
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _q9_stime
+* Description: Set the system clock (Q$STime: d0.l = 00hhmmss, d1.l = yyyymmdd as one byte per
+*              field, the year in the upper word).
+* Parameter:   d0: time fields; d1: date fields
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_q9_stime:
+         trap    #0
+         dc.w    Q9F_STime
+         bcs.s   ost_err
+         moveq   #0,d0
+         rts
+ost_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_ss_attr
+* Description: Set the attribute bits of an open file (IQ$SetStt, function code 28 = SS_Attr: d0.w =
+*              path, d1.w = code, d2 = attributes).
+* Parameter:   d0: path number; d1: attribute bits
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_ss_attr:
+         move.l  d2,-(a7)
+         move.l  d1,d2                          * attributes
+         moveq   #28,d1                         * SS_Attr
+         trap    #0
+         dc.w    Q9I_SetStt
+         bcs.s   osa_err
+         moveq   #0,d0
+         move.l  (a7)+,d2
+         rts
+osa_err
+         moveq   #0,d0
+         move.w  d1,d0
+         move.l  (a7)+,d2
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_readln
+* Description: Read one line (up to CR) from an open path; the SCF manager edits and echoes it.
+* Parameter:   d0: path number; d1: buffer; 4(a7): &count (in: maximum length, out: bytes read)
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_readln:
+         movea.l d1,a0                          * buffer
+         movea.l 4(a7),a1                       * &count
+         move.l  (a1),d1                        * maximum length
+         trap    #0
+         dc.w    Q9I_ReadLn
+         bcs.s   orl_err
+         move.l  d1,(a1)                        * bytes read
+         moveq   #0,d0
+         rts
+orl_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_gs_popt
+* Description: Copy the 128-byte path option table (IQ$GetStt, SS_Opt).
+* Parameter:   d0: path number; d1: 128-byte buffer
+* Return:      d0: error code, 0 on success; byte 0 of the table is the device class (0 = SCF)
+*-------------------------------------------------------------------------------------------------
+_os_gs_popt:
+         movea.l d1,a0                          * option buffer
+         moveq   #0,d1                          * SS_Opt
+         trap    #0
+         dc.w    Q9I_GetStt
+         bcs.s   ogpt_err
+         moveq   #0,d0
+         rts
+ogpt_err
          moveq   #0,d0
          move.w  d1,d0
          rts

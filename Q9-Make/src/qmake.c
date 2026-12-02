@@ -27,7 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "platform.h"
-#define MAX_RULES 96
+#define MAX_RULES 192
 #define MAX_DEPS 24
 #define MAX_NAME 128
 #define MAX_COMMAND 1024
