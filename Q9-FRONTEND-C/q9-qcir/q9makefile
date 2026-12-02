@@ -85,7 +85,7 @@ $(HOST_OUTPUT_DIR)/qcc: ../../Q9-QCC/src/qcc.c
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcc" ../../Q9-QCC/src/qcc.c
 
 $(Q9SDK)/Q9/68k/CMDS_XQCC/qcir: check-sdk data/qcc_p.c $(TARGET_CC)
-	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qcir" data/qcc_p.c
+	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) -I$(DEFS) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qcir" data/qcc_p.c
 
 clean:
 	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/Q9/68k/CMDS_XQCC/qcir"
@@ -109,7 +109,7 @@ $(HOST_OUTPUT_DIR)/qcc: ../../Q9-QCC/src/qcc.c
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcc" ../../Q9-QCC/src/qcc.c
 
 $(Q9SDK)/Q9/68k/CMDS_XQCC/qcir: check-sdk data/qcc_p.c $(TARGET_CC)
-	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qcir" data/qcc_p.c
+	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) -I$(DEFS) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qcir" data/qcc_p.c
 
 clean:
 	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; rm -f "$(Q9SDK)/Q9/68k/CMDS_XQCC/qcir"
@@ -140,7 +140,7 @@ windowsQCC: win-qcpp-host win-qcir-host xqcc $(HOST_OUTPUT_DIR)\qcc.exe
 xqcc: $(TARGET_OUTPUT_DIR)\qcir
 $(TARGET_OUTPUT_DIR)\qcir: data/qcc_p.c $(TARGET_CC)
 	if not exist "$(TARGET_OUTPUT_DIR)" mkdir "$(TARGET_OUTPUT_DIR)"
-	set "PATH=$(HOST_OUTPUT_DIR);%PATH%" && "$(TARGET_CC)" --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)\qcir" data\qcc_p.c
+	set "PATH=$(HOST_OUTPUT_DIR);%PATH%" && "$(TARGET_CC)" -I"$(DEFS)" --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)\qcir" data\qcc_p.c
 win-qcpp-host: $(HOST_OUTPUT_DIR)\qcpp.exe
 $(HOST_OUTPUT_DIR)\qcpp.exe: ../q9-qcpp/src/qcpp.c
 	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"

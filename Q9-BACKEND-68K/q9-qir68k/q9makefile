@@ -31,7 +31,7 @@ all: macQCC
 macQCC: mac-qcpp-host xqcc $(HOST_OUTPUT_DIR)/qcc
 xqcc: $(Q9SDK)/Q9/68k/CMDS_XQCC/qir68k
 $(Q9SDK)/Q9/68k/CMDS_XQCC/qir68k: src/qcc_backend_c.cpp src/qcc_backend_peephole.c $(TARGET_CC)
-	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qir68k" src/qcc_backend_c.cpp
+	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) -I$(DEFS) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qir68k" src/qcc_backend_c.cpp
 $(HOST_OUTPUT_DIR)/qcc: ../../Q9-QCC/src/qcc.c
 	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcc" ../../Q9-QCC/src/qcc.c
 mac-qcpp-host: $(HOST_OUTPUT_DIR)/qcpp
@@ -45,7 +45,7 @@ all: linuxQCC
 linuxQCC: linux-qcpp-host xqcc $(HOST_OUTPUT_DIR)/qcc
 xqcc: $(Q9SDK)/Q9/68k/CMDS_XQCC/qir68k
 $(Q9SDK)/Q9/68k/CMDS_XQCC/qir68k: src/qcc_backend_c.cpp src/qcc_backend_peephole.c $(TARGET_CC)
-	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qir68k" src/qcc_backend_c.cpp
+	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) -I$(DEFS) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qir68k" src/qcc_backend_c.cpp
 $(HOST_OUTPUT_DIR)/qcc: ../../Q9-QCC/src/qcc.c
 	test -n "$(Q9SDK)" || { echo 'Set Q9SDK to the SDK root first' >&2; exit 2; }; mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcc" ../../Q9-QCC/src/qcc.c
 linux-qcpp-host: $(HOST_OUTPUT_DIR)/qcpp
@@ -94,7 +94,7 @@ windowsQCC: win-qcpp-host xqcc $(HOST_OUTPUT_DIR)\qcc.exe
 xqcc: $(TARGET_OUTPUT_DIR)\qir68k
 $(TARGET_OUTPUT_DIR)\qir68k: src/qcc_backend_c.cpp src/qcc_backend_peephole.c $(TARGET_CC)
 	if not exist "$(TARGET_OUTPUT_DIR)" mkdir "$(TARGET_OUTPUT_DIR)"
-	set "PATH=$(HOST_OUTPUT_DIR);%PATH%" && "$(TARGET_CC)" --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)\qir68k" src\qcc_backend_c.cpp
+	set "PATH=$(HOST_OUTPUT_DIR);%PATH%" && "$(TARGET_CC)" -I"$(DEFS)" --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)\qir68k" src\qcc_backend_c.cpp
 win-qcpp-host: $(HOST_OUTPUT_DIR)\qcpp.exe
 $(HOST_OUTPUT_DIR)\qcpp.exe: ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
 	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
