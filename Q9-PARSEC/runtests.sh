@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.43
+# Version:     0.44
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -25,6 +25,7 @@
 #         |     | unsigned and lazy array-size evaluation                                  |
 # 26-12-02| 0.42| Struct pointer arithmetic scaled by the struct size                      | cla
 # 26-12-02| 0.43| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
+# 26-12-03| 0.44| Extern wrapper under -largedata keeps the return address out of d7 (bug 14)| ada
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -2975,6 +2976,27 @@ int main() {
 	fi
 else
 	echo "warn  qcc M4a: vasm missing -- backend assembler check skipped"
+fi
+
+# KNOWN_BUGS 14 (2026-12-03): under -largedata every library call goes through an extern
+# wrapper. Its return address must not wait in a register while the library runs: a callback
+# that called the library again overwrote d7, and the outer call returned into the callback.
+# The wrapper keeps it on its own stack tc_extret_stk. Running it needs the target
+# (Q9-QCLIB/68k/tests/callback.c); here the shape of the wrapper is checked. Needs only
+# qcc_p and qcc_backend, not vasm, so it stands outside the vasm block above.
+extwrap_src='extern int strlen(char *s); int main(){ putint(strlen("abc")); }'
+if [ -x build/qcc_backend ]; then
+	if build/qcc_p "$extwrap_src" > build/qcc_extwrap.ir && \
+		build/qcc_backend build/qcc_extwrap.ir build/qcc_extwrap.a -native -largedata; then
+		extwrap_code=$(awk '/^tc_extwrap_strlen__/,/rts/' build/qcc_extwrap.a)
+		if echo "$extwrap_code" | grep -q 'tc_extret_stk' && ! echo "$extwrap_code" | grep -q 'd7'; then
+			echo "ok    qcc -largedata: extern wrapper keeps the return address on its own stack, not in d7 (KNOWN_BUGS 14)"
+		else
+			echo "FAIL  qcc -largedata: extern wrapper keeps the return address in a register (KNOWN_BUGS 14)"; fail=1
+		fi
+	else
+		echo "FAIL  qcc -largedata: IR/backend for the extern wrapper check failed"; fail=1
+	fi
 fi
 
 # 13a-link) QCC multi-file translation, M2 (2026-07-25): TWO files compiled
