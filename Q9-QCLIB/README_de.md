@@ -18,7 +18,8 @@ Die öffentlichen Header bleiben in `Q9-DEFS/include`.
 
 - Die 68k-Bibliothek ist unverändert aus `Q9-BACKEND-68K/q9-qclib` hierher umgezogen; Bau,
   Golden-Dateien und Zieltests sind gleich geblieben.
-- `common/` enthält die bisher gemeinsamen Funktionen: `search.c` (`qsort`, `bsearch`). Weitere
+- `common/` enthält die bisher gemeinsamen Funktionen: `search.c` (`qsort`, `bsearch`) und `ctype.c`
+  (Klassifizierung, `tolower`, `toupper`). Weitere
   Gruppen folgen einzeln, jede auf 68k gegen die Golden-Dateien und die Host-C-Bibliothek geprüft.
 - Auf 68k rufen Programme die Bibliothek über das Register-ABI auf (Argumente in `d0`, `d1`,
   dann auf dem Stack). Eine C-Funktion aus `common/` wird deshalb über einen kleinen

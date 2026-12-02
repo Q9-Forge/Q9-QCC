@@ -8,3 +8,16 @@
 # After a change: python3 tools/gen_adapters.py      (make test checks that src/adp_*.a match)
 search qsort 4
 search bsearch 5
+ctype isalpha 1
+ctype isalnum 1
+ctype isspace 1
+ctype isprint 1
+ctype isdigit 1
+ctype isupper 1
+ctype islower 1
+ctype isxdigit 1
+ctype iscntrl 1
+ctype isgraph 1
+ctype ispunct 1
+ctype tolower 1
+ctype toupper 1
