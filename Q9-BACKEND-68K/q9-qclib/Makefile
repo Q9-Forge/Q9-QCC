@@ -4,7 +4,7 @@
 # Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
 #              q9_start.r.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -14,6 +14,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-09-05| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+# 26-12-02| 0.21| extra_dir_c.r (directory stream)                                         | cla
 #---------+-----+--------------------------------------------------------------------------+------
 #
 #   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
@@ -45,6 +46,7 @@ ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a)
        build/extra_math_c.r \
        build/extra_errno_c.r \
        build/extra_scanf_c.r \
+       build/extra_dir_c.r \
        build/printf.r build/printf_c.r build/file.r build/file_c.r \
        build/str.r build/str_c.r build/ctype.r build/ctype_c.r \
        build/mem.r build/mem_c.r \

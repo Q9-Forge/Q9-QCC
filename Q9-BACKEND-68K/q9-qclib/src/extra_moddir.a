@@ -1,0 +1,41 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_moddir.a
+*
+* Description: _os_get_moddir(buffer, count): copy the module directory (Q$GModDr), as used by
+*              mdir. The entry format is the one of the kernel.
+* Owner:       afoe / cla
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-12-02| 0.10| Initial version                                                          | cla
+*---------+-----+--------------------------------------------------------------------------+------
+Q9F_GModDr     equ     $1a                      * Q$GModDr, copy the module directory
+
+         psect qmoddir,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_get_moddir
+* Description: Copy the module directory into a buffer. Registers of the call: a0 buffer, d1.l
+*              buffer size in and bytes copied out.
+* Parameter:   d0: buffer; d1: pointer to the byte count (in: buffer size, out: bytes copied)
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_get_moddir:
+         movea.l d0,a0                          * buffer
+         movea.l d1,a1                          * &count
+         move.l  (a1),d1                        * buffer size
+         trap    #0
+         dc.w    Q9F_GModDr
+         bcs.s   ogm_err
+         move.l  d1,(a1)                        * bytes copied
+         moveq   #0,d0
+         rts
+ogm_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+         ends

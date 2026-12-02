@@ -1,0 +1,33 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_unlinkx.a
+*
+* Description: unlinkx(name, mode): delete a file in the data or execution directory and report
+*              an error through errno (errno is the vsect variable of q9_start, per process).
+* Owner:       afoe / cla
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-12-02| 0.10| Initial version                                                          | cla
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qunlinkx,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    unlinkx
+* Description: Delete a file; the access mode selects the directory (FAM_WRITE data directory,
+*              FAM_EXEC execution directory).
+* Parameter:   d0: path name; d1: access mode
+* Return:      d0: 0 on success, -1 on error with the error code in errno
+*-------------------------------------------------------------------------------------------------
+unlinkx:
+         bsr     _os_delete                     * d0 name, d1 mode -> d0 error code
+         tst.l   d0
+         beq.s   ulx_done
+         move.l  d0,errno(a6)
+         moveq   #-1,d0
+ulx_done
+         rts
+         ends
