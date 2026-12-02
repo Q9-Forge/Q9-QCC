@@ -5,7 +5,7 @@
 *              #0 followed by the service code word; on error the carry flag is set and the error
 *              code is in d1.w.
 * Owner:       afoe / cla
-* Version:     0.20
+* Version:     0.22
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -16,6 +16,8 @@
 * 26-09-05| 0.10| Initial version                                                          | afoe
 * 26-09-11| 0.11| English source header                                                    | cla
 * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+* 26-12-02| 0.21| _os_open/_os_create store the path number as 16-bit path_id            | cla
+* 26-12-02| 0.22| _os9_sleep (signal.h) as a second name of _q9_sleep                      | cla
 *---------+-----+--------------------------------------------------------------------------+------
 
 * C side: the first two arguments arrive in d0 and d1, further arguments follow the return address
@@ -103,8 +105,8 @@ _os_exit:
 *-------------------------------------------------------------------------------------------------
 * Function:    _os_open
 * Description: Open an existing file (IQ$Open: d0.w = access mode, a0 = path name; the path number
-*              comes back in d0 and is masked to 16 bits, because the upper word may contain
-*              leftovers).
+*              comes back in d0.w and is stored as a 16-bit path_id; the upper word of d0 may
+*              contain leftovers).
 * Parameter:   d0: path name; d1: access mode; 4(a7): pointer to the path number output
 * Return:      d0: error code, 0 on success
 *-------------------------------------------------------------------------------------------------
@@ -114,9 +116,8 @@ _os_open:
          trap    #0
          dc.w    Q9I_Open
          bcs.s   oo_err
-         andi.l  #$0000ffff,d0                   * path number only
-         movea.l 4(a7),a1                        * &path
-         move.l  d0,(a1)
+         movea.l 4(a7),a1                        * &path (path_id, 16 bits)
+         move.w  d0,(a1)
          moveq   #0,d0
          rts
 oo_err
@@ -309,7 +310,8 @@ owai_err
 
 *-------------------------------------------------------------------------------------------------
 * Function:    _os_create
-* Description: Create and open a file (IQ$Create: access mode in d0.b, attributes in d1.w).
+* Description: Create and open a file (IQ$Create: access mode in d0.b, attributes in d1.w); the
+*              path number is stored as a 16-bit path_id.
 * Parameter:   d0: path name; d1: access mode; 4(a7): pointer to the path number output; 8(a7):
 *              permissions
 * Return:      d0: error code, 0 on success
@@ -321,9 +323,8 @@ _os_create:
          trap    #0
          dc.w    Q9I_Create
          bcs.s   ocr_err
-         andi.l  #$0000ffff,d0
-         movea.l 4(a7),a1
-         move.l  d0,(a1)
+         movea.l 4(a7),a1                        * &path (path_id, 16 bits)
+         move.w  d0,(a1)
          moveq   #0,d0
          rts
 ocr_err
@@ -787,12 +788,14 @@ qgb_err
          rts
 
 *-------------------------------------------------------------------------------------------------
-* Function:    _q9_sleep
+* Function:    _q9_sleep, _os9_sleep
 * Description: Put the calling process to sleep (Q$Sleep: d0.l = ticks, 0 = until a signal; out:
-*              d0.l = ticks left). *ticks is overwritten with the remainder.
+*              d0.l = ticks left). *ticks is overwritten with the remainder. _os9_sleep is the
+*              name of signal.h; both names enter the same code.
 * Parameter:   d0: &ticks (in: ticks to sleep, out: ticks left)
 * Return:      d0: error code, 0 on success
 *-------------------------------------------------------------------------------------------------
+_os9_sleep:
 _q9_sleep:
          movea.l d0,a1                          * &ticks
          move.l  (a1),d0

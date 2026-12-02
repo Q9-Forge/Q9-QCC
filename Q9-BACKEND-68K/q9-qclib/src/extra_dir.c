@@ -31,9 +31,8 @@
 extern char *malloc(int);
 extern void free(char *);
 
-/* Directory stream: the open path and the entry handed out last. The path is kept as 32 bits
-   because _os_open stores a long; the entry is a separate block (QCC has no chained member
-   access and no embedded structures). */
+/* Directory stream: the open path and the entry handed out last. The entry is a separate block
+   (QCC has no chained member access and no embedded structures). */
 struct q9_dir_stream {
 	u_int32 path;
 	struct direct *entry;
@@ -48,14 +47,14 @@ struct q9_dir_stream {
 int qd_opendir(int *a)
 {
 	char *name;
-	u_int32 p;
+	path_id p;
 	struct q9_dir_stream *d;
 	struct direct *e;
 
 	name = (char *) a[0];
 	if (name == 0)
 		return 0;
-	if (_os_open(name, FAM_READ | FAM_DIR, (path_id *) &p) != 0)
+	if (_os_open(name, FAM_READ | FAM_DIR, &p) != 0)
 		return 0;
 	d = (struct q9_dir_stream *) malloc(sizeof(struct q9_dir_stream));
 	e = (struct direct *) malloc(sizeof(struct direct));

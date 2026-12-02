@@ -50,4 +50,12 @@ extern long ldiv(long, long);
 extern int rand(void);
 extern void srand(unsigned int);
 
+#ifndef __Q9_X86__
+/* _environ, the environment strings of the process. The variable is per process (startup
+ * storage), which QCC programs cannot address directly, so the name reads it through the
+ * library. Declare it by including this header, not with an own extern declaration. */
+extern char ***_q9_environp(void);
+#define _environ (*_q9_environp())
+#endif
+
 #endif
