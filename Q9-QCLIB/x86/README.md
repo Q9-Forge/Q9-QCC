@@ -12,7 +12,7 @@ C library for the Q9 x86 target, built with QCC (`--target Q9-x86`).
 |---|---|
 | `../common/ctype.c` | ASCII character classification (shared with 68k) |
 | `src/string.c` | `mem*`, `str*`, `bzero`/`bcopy`/`bcmp` |
-| `src/stdlib.c` | `strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs` |
+| `../common/stdlib.c` | `strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs` (shared with 68k) |
 | `src/memory.c` | 64 KiB arena heap: `malloc`, `free`, `calloc`, `realloc` |
 | `src/file.c` | unbuffered streams (16 slots, standard paths 0/1/2, pushback, positioning) |
 | `src/format.c` | `printf` core for integers and strings (no floating point, no `%n`) |

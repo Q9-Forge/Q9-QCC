@@ -3,7 +3,7 @@
 *
 * Description: ABI adapters for the string and memory functions; the C bodies are in str.c.
 * Owner:       afoe / cla
-* Version:     0.21
+* Version:     0.22
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -16,6 +16,7 @@
 * 26-09-11| 0.12| English source header                                                    | cla
 * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
 * 26-12-02| 0.21| tolower/toupper moved to ../common/ctype.c                               | cla
+* 26-12-02| 0.22| strtol/strtoul moved to ../common/stdlib.c                               | cla
 *---------+-----+--------------------------------------------------------------------------+------
 
 * Adapter scheme: on entry d0 holds argument 1, d1 argument 2 and further arguments follow the
@@ -176,46 +177,6 @@ strtok:
          move.l  a1,-(a7)
          pea     4(a7)
          bsr     tc_qs_tok
-         addq.l  #4,a7
-         move.l  (a7)+,a1
-         addq.l  #8,a7
-         move.l  a1,-(a7)
-         rts
-
-*-------------------------------------------------------------------------------------------------
-* Function:    strtol
-* Description: Convert a string to a long value (C body tc_qs_tol).
-* Parameter:   d0: string; d1: end pointer address or NULL; stack: base
-* Return:      d0: value
-*-------------------------------------------------------------------------------------------------
-strtol:
-         move.l  (a7),a1
-         move.l  d1,(a7)
-         move.l  d0,-(a7)
-         move.l  a1,-(a7)
-         pea     4(a7)
-         bsr     tc_qs_tol
-         addq.l  #4,a7
-         move.l  (a7)+,a1
-         addq.l  #8,a7
-         move.l  a1,-(a7)
-         rts
-
-*-------------------------------------------------------------------------------------------------
-* Function:    strtoul
-* Description: Convert a string to an unsigned long value. Uses the same parser as strtol; on this
-*              32-bit ABI the unsigned representation is identical and callers interpret the
-*              returned bits.
-* Parameter:   d0: string; d1: end pointer address or NULL; stack: base
-* Return:      d0: value
-*-------------------------------------------------------------------------------------------------
-strtoul:
-         move.l  (a7),a1
-         move.l  d1,(a7)
-         move.l  d0,-(a7)
-         move.l  a1,-(a7)
-         pea     4(a7)
-         bsr     tc_qs_tol
          addq.l  #4,a7
          move.l  (a7)+,a1
          addq.l  #8,a7

@@ -21,3 +21,5 @@ ctype isgraph 1
 ctype ispunct 1
 ctype tolower 1
 ctype toupper 1
+stdlib strtol 3
+stdlib strtoul 3

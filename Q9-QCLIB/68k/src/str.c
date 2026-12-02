@@ -3,7 +3,7 @@
  *
  * Description: String and memory functions of the Q9 68k runtime.
  * Owner:       afoe / cla
- * Version:     0.21
+ * Version:     0.22
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,7 @@
  * 26-11-26| 0.12| Preserve the first unconverted character in strtol                       | cla
  * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
  * 26-12-02| 0.21| tolower/toupper moved to ../common/ctype.c                               | cla
+ * 26-12-02| 0.22| strtol/strtoul moved to ../common/stdlib.c                               | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 
@@ -283,103 +284,6 @@ char *qs_tok(int *a)
 		qs_tokp = 0;            /* end reached */
 	}
 	return anfang;
-}
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    qs_tol
- * Description: Convert a string to a long value (strtol). Bases 2..36 and 0 (the prefix selects
- *              hexadecimal for 0x, octal for 0, decimal otherwise). Leading white space and an
- *              optional sign are skipped. The end pointer is set to the first unused character, or
- *              to the start of the input when no digit was consumed, as required by C89. Overflow
- *              is clamped to 2147483647 or -2147483648 while all valid digits are still consumed;
- *              C89 also requires errno = ERANGE, which qclib does not provide.
- * Parameter:   int *a                                argument frame: a[0] = string, a[1] = end
- *                                                    pointer address or NULL, a[2] = base
- * Return:      int                                   converted value
- *-------------------------------------------------------------------------------------------------*/
-int qs_tol(int *a)
-{
-	char *s;
-	char **endp;
-	int base;
-	char *p;
-	int neg;
-	int wert;
-	int ziffern;
-	int ueber;
-	int c;
-	int d;
-
-	s = (char *) a[0];
-	endp = (char **) a[1];
-	base = a[2];
-	if (s == 0) {
-		if (endp != 0)
-			*endp = 0;
-		return 0;
-	}
-	p = s;
-	while (*p == 32 || (*p >= 9 && *p <= 13))
-		p++;
-	neg = 0;
-	if (*p == '+') {
-		p++;
-	} else if (*p == '-') {
-		neg = 1;
-		p++;
-	}
-	if (base == 0) {
-		if (*p == '0' && (p[1] == 'x' || p[1] == 'X')) {
-			base = 16;
-			p = p + 2;
-		} else if (*p == '0') {
-			base = 8;
-		} else {
-			base = 10;
-		}
-	} else if (base == 16) {
-		if (*p == '0' && (p[1] == 'x' || p[1] == 'X'))
-			p = p + 2;
-	}
-	wert = 0;
-	ziffern = 0;
-	ueber = 0;
-	while (*p != 0) {
-		c = *p & 255;
-		if (c >= '0' && c <= '9')
-			d = c - '0';
-		else if (c >= 'a' && c <= 'z')
-			d = c - 'a' + 10;
-		else if (c >= 'A' && c <= 'Z')
-			d = c - 'A' + 10;
-		else
-			break;
-		if (d >= base)
-			break;
-		if (wert > (2147483647 - d) / base)
-			ueber = 1;
-		else
-			wert = wert * base + d;
-		ziffern++;
-		p++;
-	}
-	if (ziffern == 0) {
-		if (endp != 0)
-			*endp = s;
-		return 0;
-	}
-	/* The first unconverted character begins at p. */
-	if (endp != 0)
-		*endp = p;
-
-	if (ueber != 0) {
-		if (neg != 0)
-			return -2147483647 - 1;
-		return 2147483647;
-	}
-	if (neg != 0)
-		return -wert;
-	return wert;
 }
 
 /*-------------------------------------------------------------------------------------------------
