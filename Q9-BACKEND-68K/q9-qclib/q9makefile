@@ -4,7 +4,7 @@
 # Description: qmake build of qclib with the Q9-QCC IR pipeline (qcpp, qcir, qir68k, qr68k); the
 #              library member order below is ABI-significant.
 # Owner:       afoe / cla
-# Version:     0.21
+# Version:     0.22
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -15,6 +15,7 @@
 # 26-10-02| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
 # 26-12-02| 0.21| Library block regenerated: bstring, dir, moddir, unlinkx                  | cla
+# 26-12-02| 0.22| extra_abort.a removed (abort is in iob.a)                                | cla
 #---------+-----+--------------------------------------------------------------------------+------
 [global]
 TOOLCHAIN_FILE = ../../Q9-Make/toolchains/qmake.conf
@@ -56,29 +57,27 @@ $(HOST_OUTPUT_DIR)/qir68k: check-sdk ../q9-qir68k/src/qcc_backend_c.cpp ../q9-qi
 $(HOST_OUTPUT_DIR)/qr68k: check-sdk ../q9-qr68k/src/qr68.c
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qr68k" ../q9-qr68k/src/qr68.c
 
-$(BUILD_DIR)/rof-a.stamp: $(BUILD_DIR)/extra_abort.r $(BUILD_DIR)/extra_abs.r $(BUILD_DIR)/extra_atexit.r $(BUILD_DIR)/extra_atoi.r $(BUILD_DIR)/extra_bsearch.r $(BUILD_DIR)/extra_bstring.r $(BUILD_DIR)/extra_chgdir.r $(BUILD_DIR)/extra_chmod.r $(BUILD_DIR)/extra_chown.r $(BUILD_DIR)/extra_ctime.r $(BUILD_DIR)/extra_difftime.r $(BUILD_DIR)/extra_dir.r $(BUILD_DIR)/extra_env.r $(BUILD_DIR)/extra_fabs.r
+$(BUILD_DIR)/rof-a.stamp: $(BUILD_DIR)/extra_abs.r $(BUILD_DIR)/extra_atexit.r $(BUILD_DIR)/extra_atoi.r $(BUILD_DIR)/extra_bsearch.r $(BUILD_DIR)/extra_bstring.r $(BUILD_DIR)/extra_chgdir.r $(BUILD_DIR)/extra_chmod.r $(BUILD_DIR)/extra_chown.r $(BUILD_DIR)/extra_ctime.r $(BUILD_DIR)/extra_difftime.r $(BUILD_DIR)/extra_dir.r $(BUILD_DIR)/extra_env.r $(BUILD_DIR)/extra_fabs.r $(BUILD_DIR)/extra_file.r
 	mkdir -p "$(BUILD_DIR)" && touch "$(BUILD_DIR)/rof-a.stamp"
-$(BUILD_DIR)/rof-b.stamp: $(BUILD_DIR)/extra_file.r $(BUILD_DIR)/extra_getc.r $(BUILD_DIR)/extra_gets.r $(BUILD_DIR)/extra_labs.r $(BUILD_DIR)/extra_locale.r $(BUILD_DIR)/extra_makdir.r $(BUILD_DIR)/extra_math.r $(BUILD_DIR)/extra_mb.r $(BUILD_DIR)/extra_mbs.r $(BUILD_DIR)/extra_memchr.r $(BUILD_DIR)/extra_memcmp.r $(BUILD_DIR)/extra_memmove.r $(BUILD_DIR)/extra_moddir.r $(BUILD_DIR)/extra_perror.r
+$(BUILD_DIR)/rof-b.stamp: $(BUILD_DIR)/extra_getc.r $(BUILD_DIR)/extra_gets.r $(BUILD_DIR)/extra_labs.r $(BUILD_DIR)/extra_locale.r $(BUILD_DIR)/extra_makdir.r $(BUILD_DIR)/extra_math.r $(BUILD_DIR)/extra_mb.r $(BUILD_DIR)/extra_mbs.r $(BUILD_DIR)/extra_memchr.r $(BUILD_DIR)/extra_memcmp.r $(BUILD_DIR)/extra_memmove.r $(BUILD_DIR)/extra_moddir.r $(BUILD_DIR)/extra_perror.r $(BUILD_DIR)/extra_qsort.r
 	mkdir -p "$(BUILD_DIR)" && touch "$(BUILD_DIR)/rof-b.stamp"
-$(BUILD_DIR)/rof-c.stamp: $(BUILD_DIR)/extra_qsort.r $(BUILD_DIR)/extra_rand.r $(BUILD_DIR)/extra_remove.r $(BUILD_DIR)/extra_rename.r $(BUILD_DIR)/extra_round.r $(BUILD_DIR)/extra_scanf.r $(BUILD_DIR)/extra_signal.r $(BUILD_DIR)/extra_sqrt.r $(BUILD_DIR)/extra_stat.r $(BUILD_DIR)/extra_stdio.r $(BUILD_DIR)/extra_strcoll.r $(BUILD_DIR)/extra_strcspn.r $(BUILD_DIR)/extra_strerror.r $(BUILD_DIR)/extra_strncat.r
+$(BUILD_DIR)/rof-c.stamp: $(BUILD_DIR)/extra_rand.r $(BUILD_DIR)/extra_remove.r $(BUILD_DIR)/extra_rename.r $(BUILD_DIR)/extra_round.r $(BUILD_DIR)/extra_scanf.r $(BUILD_DIR)/extra_signal.r $(BUILD_DIR)/extra_sqrt.r $(BUILD_DIR)/extra_stat.r $(BUILD_DIR)/extra_stdio.r $(BUILD_DIR)/extra_strcoll.r $(BUILD_DIR)/extra_strcspn.r $(BUILD_DIR)/extra_strerror.r $(BUILD_DIR)/extra_strncat.r $(BUILD_DIR)/extra_strpbrk.r
 	mkdir -p "$(BUILD_DIR)" && touch "$(BUILD_DIR)/rof-c.stamp"
-$(BUILD_DIR)/rof-d.stamp: $(BUILD_DIR)/extra_strpbrk.r $(BUILD_DIR)/extra_strspn.r $(BUILD_DIR)/extra_strxfrm.r $(BUILD_DIR)/extra_system.r $(BUILD_DIR)/extra_time.r $(BUILD_DIR)/extra_unavailable.r $(BUILD_DIR)/extra_unlinkx.r $(BUILD_DIR)/extra_file_c.r $(BUILD_DIR)/extra_bsearch_c.r $(BUILD_DIR)/extra_qsort_c.r $(BUILD_DIR)/extra_chown_c.r $(BUILD_DIR)/extra_chmod_c.r $(BUILD_DIR)/extra_stat_c.r $(BUILD_DIR)/extra_ctime_c.r
+$(BUILD_DIR)/rof-d.stamp: $(BUILD_DIR)/extra_strspn.r $(BUILD_DIR)/extra_strxfrm.r $(BUILD_DIR)/extra_system.r $(BUILD_DIR)/extra_time.r $(BUILD_DIR)/extra_unavailable.r $(BUILD_DIR)/extra_unlinkx.r $(BUILD_DIR)/extra_file_c.r $(BUILD_DIR)/extra_bsearch_c.r $(BUILD_DIR)/extra_qsort_c.r $(BUILD_DIR)/extra_chown_c.r $(BUILD_DIR)/extra_chmod_c.r $(BUILD_DIR)/extra_stat_c.r $(BUILD_DIR)/extra_ctime_c.r $(BUILD_DIR)/extra_rename_c.r
 	mkdir -p "$(BUILD_DIR)" && touch "$(BUILD_DIR)/rof-d.stamp"
-$(BUILD_DIR)/rof-e.stamp: $(BUILD_DIR)/extra_rename_c.r $(BUILD_DIR)/extra_env_c.r $(BUILD_DIR)/extra_math_c.r $(BUILD_DIR)/extra_errno_c.r $(BUILD_DIR)/extra_scanf_c.r $(BUILD_DIR)/extra_dir_c.r $(BUILD_DIR)/printf.r $(BUILD_DIR)/printf_c.r $(BUILD_DIR)/file.r $(BUILD_DIR)/file_c.r $(BUILD_DIR)/str.r $(BUILD_DIR)/str_c.r $(BUILD_DIR)/ctype.r $(BUILD_DIR)/ctype_c.r
+$(BUILD_DIR)/rof-e.stamp: $(BUILD_DIR)/extra_env_c.r $(BUILD_DIR)/extra_math_c.r $(BUILD_DIR)/extra_errno_c.r $(BUILD_DIR)/extra_scanf_c.r $(BUILD_DIR)/extra_dir_c.r $(BUILD_DIR)/printf.r $(BUILD_DIR)/printf_c.r $(BUILD_DIR)/file.r $(BUILD_DIR)/file_c.r $(BUILD_DIR)/str.r $(BUILD_DIR)/str_c.r $(BUILD_DIR)/ctype.r $(BUILD_DIR)/ctype_c.r $(BUILD_DIR)/mem.r
 	mkdir -p "$(BUILD_DIR)" && touch "$(BUILD_DIR)/rof-e.stamp"
-$(BUILD_DIR)/rof-f.stamp: $(BUILD_DIR)/mem.r $(BUILD_DIR)/mem_c.r $(BUILD_DIR)/iob.r $(BUILD_DIR)/q9call.r
+$(BUILD_DIR)/rof-f.stamp: $(BUILD_DIR)/mem_c.r $(BUILD_DIR)/iob.r $(BUILD_DIR)/q9call.r
 	mkdir -p "$(BUILD_DIR)" && touch "$(BUILD_DIR)/rof-f.stamp"
 $(BUILD_DIR)/qclib.l: $(BUILD_DIR)/rof-a.stamp $(BUILD_DIR)/rof-b.stamp $(BUILD_DIR)/rof-c.stamp $(BUILD_DIR)/rof-d.stamp $(BUILD_DIR)/rof-e.stamp $(BUILD_DIR)/rof-f.stamp q9makefile
 	mkdir -p "$(BUILD_DIR)" && rm -f "$(BUILD_DIR)/qclib.l"
-	cat "$(BUILD_DIR)/extra_abort.r" "$(BUILD_DIR)/extra_abs.r" "$(BUILD_DIR)/extra_atexit.r" "$(BUILD_DIR)/extra_atoi.r" "$(BUILD_DIR)/extra_bsearch.r" "$(BUILD_DIR)/extra_bstring.r" "$(BUILD_DIR)/extra_chgdir.r" "$(BUILD_DIR)/extra_chmod.r" "$(BUILD_DIR)/extra_chown.r" "$(BUILD_DIR)/extra_ctime.r" "$(BUILD_DIR)/extra_difftime.r" "$(BUILD_DIR)/extra_dir.r" "$(BUILD_DIR)/extra_env.r" "$(BUILD_DIR)/extra_fabs.r" > "$(BUILD_DIR)/qclib.l"
-	cat "$(BUILD_DIR)/extra_file.r" "$(BUILD_DIR)/extra_getc.r" "$(BUILD_DIR)/extra_gets.r" "$(BUILD_DIR)/extra_labs.r" "$(BUILD_DIR)/extra_locale.r" "$(BUILD_DIR)/extra_makdir.r" "$(BUILD_DIR)/extra_math.r" "$(BUILD_DIR)/extra_mb.r" "$(BUILD_DIR)/extra_mbs.r" "$(BUILD_DIR)/extra_memchr.r" "$(BUILD_DIR)/extra_memcmp.r" "$(BUILD_DIR)/extra_memmove.r" "$(BUILD_DIR)/extra_moddir.r" "$(BUILD_DIR)/extra_perror.r" >> "$(BUILD_DIR)/qclib.l"
-	cat "$(BUILD_DIR)/extra_qsort.r" "$(BUILD_DIR)/extra_rand.r" "$(BUILD_DIR)/extra_remove.r" "$(BUILD_DIR)/extra_rename.r" "$(BUILD_DIR)/extra_round.r" "$(BUILD_DIR)/extra_scanf.r" "$(BUILD_DIR)/extra_signal.r" "$(BUILD_DIR)/extra_sqrt.r" "$(BUILD_DIR)/extra_stat.r" "$(BUILD_DIR)/extra_stdio.r" "$(BUILD_DIR)/extra_strcoll.r" "$(BUILD_DIR)/extra_strcspn.r" "$(BUILD_DIR)/extra_strerror.r" "$(BUILD_DIR)/extra_strncat.r" >> "$(BUILD_DIR)/qclib.l"
-	cat "$(BUILD_DIR)/extra_strpbrk.r" "$(BUILD_DIR)/extra_strspn.r" "$(BUILD_DIR)/extra_strxfrm.r" "$(BUILD_DIR)/extra_system.r" "$(BUILD_DIR)/extra_time.r" "$(BUILD_DIR)/extra_unavailable.r" "$(BUILD_DIR)/extra_unlinkx.r" "$(BUILD_DIR)/extra_file_c.r" "$(BUILD_DIR)/extra_bsearch_c.r" "$(BUILD_DIR)/extra_qsort_c.r" "$(BUILD_DIR)/extra_chown_c.r" "$(BUILD_DIR)/extra_chmod_c.r" "$(BUILD_DIR)/extra_stat_c.r" "$(BUILD_DIR)/extra_ctime_c.r" >> "$(BUILD_DIR)/qclib.l"
-	cat "$(BUILD_DIR)/extra_rename_c.r" "$(BUILD_DIR)/extra_env_c.r" "$(BUILD_DIR)/extra_math_c.r" "$(BUILD_DIR)/extra_errno_c.r" "$(BUILD_DIR)/extra_scanf_c.r" "$(BUILD_DIR)/extra_dir_c.r" "$(BUILD_DIR)/printf.r" "$(BUILD_DIR)/printf_c.r" "$(BUILD_DIR)/file.r" "$(BUILD_DIR)/file_c.r" "$(BUILD_DIR)/str.r" "$(BUILD_DIR)/str_c.r" "$(BUILD_DIR)/ctype.r" "$(BUILD_DIR)/ctype_c.r" >> "$(BUILD_DIR)/qclib.l"
-	cat "$(BUILD_DIR)/mem.r" "$(BUILD_DIR)/mem_c.r" "$(BUILD_DIR)/iob.r" "$(BUILD_DIR)/q9call.r" >> "$(BUILD_DIR)/qclib.l"
+	cat "$(BUILD_DIR)/extra_abs.r" "$(BUILD_DIR)/extra_atexit.r" "$(BUILD_DIR)/extra_atoi.r" "$(BUILD_DIR)/extra_bsearch.r" "$(BUILD_DIR)/extra_bstring.r" "$(BUILD_DIR)/extra_chgdir.r" "$(BUILD_DIR)/extra_chmod.r" "$(BUILD_DIR)/extra_chown.r" "$(BUILD_DIR)/extra_ctime.r" "$(BUILD_DIR)/extra_difftime.r" "$(BUILD_DIR)/extra_dir.r" "$(BUILD_DIR)/extra_env.r" "$(BUILD_DIR)/extra_fabs.r" "$(BUILD_DIR)/extra_file.r" > "$(BUILD_DIR)/qclib.l"
+	cat "$(BUILD_DIR)/extra_getc.r" "$(BUILD_DIR)/extra_gets.r" "$(BUILD_DIR)/extra_labs.r" "$(BUILD_DIR)/extra_locale.r" "$(BUILD_DIR)/extra_makdir.r" "$(BUILD_DIR)/extra_math.r" "$(BUILD_DIR)/extra_mb.r" "$(BUILD_DIR)/extra_mbs.r" "$(BUILD_DIR)/extra_memchr.r" "$(BUILD_DIR)/extra_memcmp.r" "$(BUILD_DIR)/extra_memmove.r" "$(BUILD_DIR)/extra_moddir.r" "$(BUILD_DIR)/extra_perror.r" "$(BUILD_DIR)/extra_qsort.r" >> "$(BUILD_DIR)/qclib.l"
+	cat "$(BUILD_DIR)/extra_rand.r" "$(BUILD_DIR)/extra_remove.r" "$(BUILD_DIR)/extra_rename.r" "$(BUILD_DIR)/extra_round.r" "$(BUILD_DIR)/extra_scanf.r" "$(BUILD_DIR)/extra_signal.r" "$(BUILD_DIR)/extra_sqrt.r" "$(BUILD_DIR)/extra_stat.r" "$(BUILD_DIR)/extra_stdio.r" "$(BUILD_DIR)/extra_strcoll.r" "$(BUILD_DIR)/extra_strcspn.r" "$(BUILD_DIR)/extra_strerror.r" "$(BUILD_DIR)/extra_strncat.r" "$(BUILD_DIR)/extra_strpbrk.r" >> "$(BUILD_DIR)/qclib.l"
+	cat "$(BUILD_DIR)/extra_strspn.r" "$(BUILD_DIR)/extra_strxfrm.r" "$(BUILD_DIR)/extra_system.r" "$(BUILD_DIR)/extra_time.r" "$(BUILD_DIR)/extra_unavailable.r" "$(BUILD_DIR)/extra_unlinkx.r" "$(BUILD_DIR)/extra_file_c.r" "$(BUILD_DIR)/extra_bsearch_c.r" "$(BUILD_DIR)/extra_qsort_c.r" "$(BUILD_DIR)/extra_chown_c.r" "$(BUILD_DIR)/extra_chmod_c.r" "$(BUILD_DIR)/extra_stat_c.r" "$(BUILD_DIR)/extra_ctime_c.r" "$(BUILD_DIR)/extra_rename_c.r" >> "$(BUILD_DIR)/qclib.l"
+	cat "$(BUILD_DIR)/extra_env_c.r" "$(BUILD_DIR)/extra_math_c.r" "$(BUILD_DIR)/extra_errno_c.r" "$(BUILD_DIR)/extra_scanf_c.r" "$(BUILD_DIR)/extra_dir_c.r" "$(BUILD_DIR)/printf.r" "$(BUILD_DIR)/printf_c.r" "$(BUILD_DIR)/file.r" "$(BUILD_DIR)/file_c.r" "$(BUILD_DIR)/str.r" "$(BUILD_DIR)/str_c.r" "$(BUILD_DIR)/ctype.r" "$(BUILD_DIR)/ctype_c.r" "$(BUILD_DIR)/mem.r" >> "$(BUILD_DIR)/qclib.l"
+	cat "$(BUILD_DIR)/mem_c.r" "$(BUILD_DIR)/iob.r" "$(BUILD_DIR)/q9call.r" >> "$(BUILD_DIR)/qclib.l"
 	test -s "$(BUILD_DIR)/qclib.l"
-$(BUILD_DIR)/extra_abort.r: src/extra_abort.a q9makefile $(QR68)
-	mkdir -p "$(BUILD_DIR)" && "$(QR68)" "src/extra_abort.a" -o="$(BUILD_DIR)/extra_abort.r"
 $(BUILD_DIR)/extra_abs.r: src/extra_abs.a q9makefile $(QR68)
 	mkdir -p "$(BUILD_DIR)" && "$(QR68)" "src/extra_abs.a" -o="$(BUILD_DIR)/extra_abs.r"
 $(BUILD_DIR)/extra_atexit.r: src/extra_atexit.a q9makefile $(QR68)

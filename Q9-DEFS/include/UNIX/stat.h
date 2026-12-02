@@ -25,6 +25,8 @@ struct stat {
 	long           st_rdev;      /* @32 */
 };
 
+extern int stat(const char *name, struct stat *buffer);
+
 #endif /* Q9_UNIX_STAT_H */
 
 /* not defined (no documented value): none */
