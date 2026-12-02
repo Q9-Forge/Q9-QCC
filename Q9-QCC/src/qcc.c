@@ -5,7 +5,7 @@
  *              optimizer, the assembler and the linker as one configurable pipeline, either on a
  *              development host or natively on Q9.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.31
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -23,6 +23,7 @@
  * 26-11-25| 0.20| Normalized source header                                                   | afoe
  * 26-11-29| 0.30| Header layout as in all files, comments and messages in English, one      | cla
  *         |     | native-build switch, neutral target names                                |
+ * 26-12-02| 0.31| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -966,7 +967,7 @@ int main(int argc, char **argv)
 				if (sdk_base != NULL && sdk_base[0] != '\0') {
 					sprintf(libdir_default, "%s/Q9/68k/LIBS", sdk_base);
 					libdir = libdir_default;
-				} else libdir = "../Q9-BACKEND-68K/q9-qclib/build";
+				} else libdir = "../Q9-QCLIB/68k/build";
 			}
 			if (standalone) {
 				if (stack_size[0] != '\0')

@@ -12,7 +12,7 @@
 #              Result: one 68k module per tool (module name = tool name) in the output directory;
 #              exit status 0 only if all five were compiled and linked without errors.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -22,6 +22,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-09-27| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| Migration: English, file header                                          | cla
+# 26-12-02| 0.21| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -33,7 +34,7 @@ QCIR="$REPO/Q9-FRONTEND-C/q9-qcir/build/qcir"
 QIR="$REPO/Q9-BACKEND-68K/q9-qir68k/build/qir68k"
 QR="$REPO/Q9-BACKEND-68K/q9-qr68k/build/qr68k"
 QL="$REPO/Q9-BACKEND-68K/q9-ql68k/build/ql68k"
-LIB="$REPO/Q9-BACKEND-68K/q9-qclib/build"
+LIB="$REPO/Q9-QCLIB/68k/build"
 
 for t in "$QCPP" "$QCIR" "$QIR" "$QR" "$QL" "$LIB/qclib.l" "$LIB/q9_start.r"; do
 	[ -e "$t" ] || { echo "missing: $t (run make first)" >&2; exit 2; }

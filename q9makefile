@@ -6,7 +6,7 @@
 #              section builds and stages the host tools and cross-compiles the 68k tools with
 #              QCC. Invoke from the repository root.
 # Owner:       afoe / cla
-# Version:     0.41
+# Version:     0.42
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -20,6 +20,7 @@
 # 26-11-30| 0.40| Migration: English, neutral wording, headers; targets of the excluded    | cla
 #         |     | vendor scripts removed                                                   |
 # 26-12-02| 0.41| Staging also depends on qclib.l and q9_start.r                           | cla
+# 26-12-02| 0.42| C libraries in Q9-QCLIB (common, 68k, x86, arm64)                        | cla
 #---------+-----+--------------------------------------------------------------------------+------
 [global]
 TOOLCHAIN_FILE = Q9-Make/toolchains/qmake.conf
@@ -37,7 +38,7 @@ help:
 	echo "  clean   clean all builds\n"
 
 [ACA]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-BACKEND-ARM64 Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-BACKEND-ARM64 Q9-OPTIMIZER Q9-QCC
 all:
 macCla:
 clean:
@@ -69,7 +70,7 @@ qr68k: Q9-BACKEND-68K/q9-qr68k/src/qr68.c
 ql68k: Q9-BACKEND-68K/q9-ql68k/src/ql68.c
 	test -n "$(Q9SDK)" && mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Wno-builtin-requires-header -o "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/ql68k" Q9-BACKEND-68K/q9-ql68k/src/ql68.c
 
-sdk-support: Q9-QCC/config/qcc-macos-sdk.conf Q9-QCC/tools/stage_macos_sdk.sh Q9-BACKEND-68K/q9-qclib/build/mac-clang/qclib.l Q9-BACKEND-68K/q9-qclib/build/mac-clang/q9_start.r
+sdk-support: Q9-QCC/config/qcc-macos-sdk.conf Q9-QCC/tools/stage_macos_sdk.sh Q9-QCLIB/68k/build/mac-clang/qclib.l Q9-QCLIB/68k/build/mac-clang/q9_start.r
 	Q9SDK="$(Q9SDK)" ./Q9-QCC/tools/stage_macos_sdk.sh
 
 qcc-qcpp: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
@@ -96,20 +97,20 @@ qcc-qr68k: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
 all-qcc: qcc-qcpp qcc-qcir qcc-qir68k qcc-qo68k qcc-qost qcc-ql68k qcc-qr68k
 
 [ACI]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
 all: macX64
 macX64:
 clean:
 
 
 [LGL]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-BACKEND-x86 Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-BACKEND-x86 Q9-OPTIMIZER Q9-QCC
 all: linux
 linux:
 clean:
 
 [LQQ]
-SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
 all: linuxQCC
 linuxQCC:
 clean:
@@ -121,7 +122,7 @@ raspberry64:
 clean:
 
 [HGH]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
 all: raspberry32
 raspberry32:
 clean:
@@ -134,37 +135,37 @@ clean:
 
 
 [AXQ]
-SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
 all:
 macXCC:
 clean:
 
 [AQQ]
-SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
 all:
 macQCC:
 clean:
 
 [QQQ]
-SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
 all:
 q9QCC:
 clean:
 
 [WCW]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-BACKEND-x86 Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-BACKEND-x86 Q9-OPTIMIZER Q9-QCC
 all: windows
 windows:
 clean:
 
 [WQQ]
-SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
 all: windowsQCC
 windowsQCC:
 clean:
 
 [WXQ]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
 all: windowsXCC
 windowsXCC:
 clean:

@@ -3,7 +3,7 @@
 #
 # Description: Build the stack IR optimizer for supported toolchain profiles.
 # Owner:       Q9-Forge
-# Version:     0.11
+# Version:     0.12
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -13,6 +13,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-11-26| 0.10| Document build file and edition history                                  | codex
 # 26-12-02| 0.11| Staging also depends on qclib.l and q9_start.r                           | cla
+# 26-12-02| 0.12| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 # QCC IR optimizer builds.
 [global]
@@ -63,7 +64,7 @@ macQCC: mac-qcpp-host xqcc $(HOST_OUTPUT_DIR)/qcc
 xqcc: $(Q9SDK)/Q9/68k/CMDS_XQCC/qost
 # macOS: the SDK support files (QCC headers in DEFS, the driver profile, the start code and
 # the C library) are staged before a program is compiled with QCC.
-$(DEFS)/stdio.h: ../../Q9-DEFS/include/ctype.h ../../Q9-DEFS/include/errno.h ../../Q9-DEFS/include/limits.h ../../Q9-DEFS/include/locale.h ../../Q9-DEFS/include/math.h ../../Q9-DEFS/include/signal.h ../../Q9-DEFS/include/stddef.h ../../Q9-DEFS/include/stdio.h ../../Q9-DEFS/include/stdlib.h ../../Q9-DEFS/include/string.h ../../Q9-DEFS/include/time.h ../../Q9-DEFS/include/modes.h ../../Q9-DEFS/include/rbf.h ../../Q9-DEFS/include/types.h ../../Q9-DEFS/q9sys.d ../../Q9-QCC/config/qcc-macos-sdk.conf ../../Q9-BACKEND-68K/q9-qclib/build/mac-clang/qclib.l ../../Q9-BACKEND-68K/q9-qclib/build/mac-clang/q9_start.r
+$(DEFS)/stdio.h: ../../Q9-DEFS/include/ctype.h ../../Q9-DEFS/include/errno.h ../../Q9-DEFS/include/limits.h ../../Q9-DEFS/include/locale.h ../../Q9-DEFS/include/math.h ../../Q9-DEFS/include/signal.h ../../Q9-DEFS/include/stddef.h ../../Q9-DEFS/include/stdio.h ../../Q9-DEFS/include/stdlib.h ../../Q9-DEFS/include/string.h ../../Q9-DEFS/include/time.h ../../Q9-DEFS/include/modes.h ../../Q9-DEFS/include/rbf.h ../../Q9-DEFS/include/types.h ../../Q9-DEFS/q9sys.d ../../Q9-QCC/config/qcc-macos-sdk.conf ../../Q9-QCLIB/68k/build/mac-clang/qclib.l ../../Q9-QCLIB/68k/build/mac-clang/q9_start.r
 	Q9SDK="$(Q9SDK)" ../../Q9-QCC/tools/stage_macos_sdk.sh
 
 $(Q9SDK)/Q9/68k/CMDS_XQCC/qost: src/qost.c $(TARGET_CC) $(DEFS)/stdio.h

@@ -1,0 +1,65 @@
+#-------------------------------------------------------------------------------------------------
+# File:        q9makefile
+#
+# Description: q9make aggregator for the C libraries: common/ holds the C code shared by all
+#              CPUs, 68k/, x86/ and arm64/ the assembler and CPU-specific code. Only 68k/ has a
+#              qmake build so far.
+# Owner:       afoe / cla
+# Version:     0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-12-02| 0.10| Initial version                                                          | cla
+#---------+-----+--------------------------------------------------------------------------+------
+[global]
+TOOLCHAIN_FILE = ../Q9-Make/toolchains/qmake.conf
+SUBDIRS = 68k
+
+[ACA]
+all:
+macCla:
+clean:
+
+[ACI]
+all: macX64
+macX64:
+clean:
+
+[LGL]
+all: linux
+linux:
+clean:
+
+[LQQ]
+all: linuxQCC
+linuxQCC:
+clean:
+
+[AQQ]
+all:
+macQCC:
+clean:
+
+[QQQ]
+all:
+q9QCC:
+clean:
+
+[WCW]
+all: windows
+windows:
+clean:
+
+[WQQ]
+all: windowsQCC
+windowsQCC:
+clean:
+
+[HGH]
+all: raspberry32
+raspberry32:
+clean:

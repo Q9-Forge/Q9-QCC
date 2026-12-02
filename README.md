@@ -46,7 +46,8 @@ Q9-QCC/
 ├── Q9-BACKEND-68K/         68k compiler toolchain
 ├── Q9-BACKEND-x86/         x86 toolchain area
 ├── Q9-BACKEND-ARM64/       ARM64 toolchain area
-└── Q9-BACKEND-riscv/       RISC-V toolchain area
+├── Q9-BACKEND-riscv/       RISC-V toolchain area
+└── Q9-QCLIB/               C libraries: common/ shared C code, 68k/, x86/, arm64/
 ```
 
 The 68k path is currently the most complete. The x86 and ARM64 areas are
