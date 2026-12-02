@@ -1,0 +1,116 @@
+#!/bin/sh
+#-------------------------------------------------------------------------------------------------
+# File:        q9xcc
+#
+# Description: Starts the cross compiler (a Windows program) on macOS and Linux through Wine and
+#              converts the path arguments: an absolute Unix path below EXT_ROOT becomes
+#              <EXT_DRIVE>:\..., any other absolute path Z:\..., and a relative path gets
+#              backslashes. The program runs through "cmd /c" with its own folder first in PATH,
+#              because the compiler starts its helper programs by name. On Windows the program
+#              runs directly without any conversion. qmake calls it as TARGET_CC of the cross
+#              compiler configurations (letter X).
+# Owner:       afoe / cla
+# Version:     0.11
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-12-02| 0.10| Initial version                                                          | cla
+# 26-12-02| 0.11| Run through cmd /c with the program folder in PATH                       | cla
+#---------+-----+--------------------------------------------------------------------------+------
+#
+# Settings (environment or ~/.config/q9/env.sh; Q9_LOCAL_ENV selects another file)
+#   EXT_CC         the cross compiler program (Unix path, or a Windows path when it is already one)
+#   EXT_ROOT       Unix root of the tree that EXT_DRIVE stands for (optional; a short drive path
+#                  keeps the command lines of the compiler below its length limit)
+#   EXT_DRIVE      Wine drive letter of EXT_ROOT (default M)
+#   WINE           Wine program (default wine)
+#   WINEPREFIX     Wine prefix (passed on)
+#   WINE_ARCH      command in front of Wine (default on macOS ARM64: arch -x86_64)
+#   Q9XCC_DRYRUN   if 1, print the command, one word per line, instead of running it
+
+local_env=${Q9_LOCAL_ENV:-$HOME/.config/q9/env.sh}
+# shellcheck disable=SC1090
+[ -f "$local_env" ] && . "$local_env"
+
+if [ -z "${EXT_CC:-}" ]; then
+    echo "q9xcc: EXT_CC is not set (location of the cross compiler)" >&2
+    exit 2
+fi
+
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) direct=1 ;;
+    *) direct=${Q9XCC_DIRECT:-0} ;;
+esac
+
+#-------------------------------------------------------------------------------------------------
+# Function:    to_windows
+# Description: Convert one path for the Windows program.
+# Parameter:   $1                                      path
+# Return:      the converted path on standard output
+#-------------------------------------------------------------------------------------------------
+to_windows() {
+    case "$1" in
+        /*)
+            if [ -n "${EXT_ROOT:-}" ]; then
+                case "$1" in
+                    "$EXT_ROOT") printf '%s:\\' "${EXT_DRIVE:-M}"; return ;;
+                    "$EXT_ROOT"/*)
+                        printf '%s:%s' "${EXT_DRIVE:-M}" "$(printf '%s' "${1#"$EXT_ROOT"}" | tr '/' '\\')"
+                        return ;;
+                esac
+            fi
+            printf 'Z:%s' "$(printf '%s' "$1" | tr '/' '\\')" ;;
+        */*) printf '%s' "$1" | tr '/' '\\' ;;
+        *)   printf '%s' "$1" ;;
+    esac
+}
+
+#-------------------------------------------------------------------------------------------------
+# Function:    quote_word
+# Description: Quote one word for the command line of cmd if it contains blanks.
+# Parameter:   $1                                      word
+# Return:      the word on standard output
+#-------------------------------------------------------------------------------------------------
+quote_word() {
+    case "$1" in
+        *" "*) printf '"%s"' "$1" ;;
+        *)     printf '%s' "$1" ;;
+    esac
+}
+
+if [ "$direct" = 1 ]; then
+    [ "${Q9XCC_DRYRUN:-0}" = 1 ] && { printf '%s\n' "$EXT_CC"; for arg in "$@"; do printf '%s\n' "$arg"; done; exit 0; }
+    exec "$EXT_CC" "$@"
+fi
+
+program=$(to_windows "$EXT_CC")
+program_dir=${program%\\*}
+command_line="set PATH=$program_dir;%PATH% && $(quote_word "$program")"
+for arg in "$@"; do
+    case "$arg" in
+        -*=*) word="${arg%%=*}=$(to_windows "${arg#*=}")" ;;
+        -*)   word=$arg ;;
+        *)    word=$(to_windows "$arg") ;;
+    esac
+    command_line="$command_line $(quote_word "$word")"
+done
+
+arch_words=${WINE_ARCH-}
+if [ -z "$arch_words" ] && [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
+    arch_words="arch -x86_64"
+fi
+
+if [ "${Q9XCC_DRYRUN:-0}" = 1 ]; then
+    for word in $arch_words; do printf '%s\n' "$word"; done
+    printf '%s\n' "${WINE:-wine}" cmd /c "$command_line"
+    exit 0
+fi
+
+[ -n "${WINEPREFIX:-}" ] && export WINEPREFIX
+# shellcheck disable=SC2086
+exec $arch_words "${WINE:-wine}" cmd /c "$command_line"
+
