@@ -20,7 +20,9 @@ The public headers stay in `Q9-DEFS/include`.
   files and target tests are the same.
 - `common/` holds the functions shared so far: `search.c` (`qsort`, `bsearch`) and `ctype.c`
   (classification, `tolower`, `toupper`) and `stdlib.c` (`strtol`, `strtoul`, `atoi`, `atol`,
-  `abs`, `labs`; 68k keeps its assembler `atoi`, `atol`, `abs`, `labs`). Further groups
+  `abs`, `labs`; 68k keeps its assembler `atoi`, `atol`, `abs`, `labs`), `string.c` (`strlen`,
+  `strcmp`, `strcpy`, `strtok`, `memcpy` and others) and `string_more.c` (`strncat`, `strspn`,
+  `memcmp`, `memmove`, `bzero` and others; only x86, 68k has them in assembler). Further groups
   follow one by one, each checked on 68k against the golden files and the host C library.
 - On 68k, programs call the library through the register ABI (arguments in `d0`, `d1`, then
   on the stack). A C function of `common/` is therefore reached through a small assembler

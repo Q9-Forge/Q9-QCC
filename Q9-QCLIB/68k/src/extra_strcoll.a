@@ -3,7 +3,7 @@
 *
 * Description: Compare strings using the bytewise locale.
 * Owner:       Q9-Forge
-* Version:     0.10
+* Version:     0.11
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -12,6 +12,7 @@
 * Date    | Ver.| Description                                                              | By
 *---------+-----+--------------------------------------------------------------------------+------
 * 26-11-28| 0.10| Document file and entry point                                            | codex
+* 26-12-02| 0.11| strcoll jumps to strcmp (str.c body removed)                             | cla
 *---------+-----+--------------------------------------------------------------------------+------
          psect qstrcoll,0,0,0,0,0
 *-------------------------------------------------------------------------------------------------
@@ -21,15 +22,6 @@
 * Return:      d0: signed comparison result
 *-------------------------------------------------------------------------------------------------
 strcoll:
-         move.l (a7),a1
-         move.l d1,(a7)
-         move.l d0,-(a7)
-         move.l a1,-(a7)
-         pea 4(a7)
-         bsr tc_qs_cmp
-         addq.l #4,a7
-         move.l (a7)+,a1
-         addq.l #8,a7
-         move.l a1,-(a7)
-         rts
+         bsr     strcmp                          * only the C locale: same arguments, same result
+         rts                                     * (bsr, not bra: ql68k -a reaches far only with bsr)
          ends

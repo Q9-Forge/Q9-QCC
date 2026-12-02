@@ -4,7 +4,7 @@
 # Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
 #              q9_start.r.
 # Owner:       afoe / cla
-# Version:     0.24
+# Version:     0.25
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -18,6 +18,7 @@
 # 26-12-02| 0.22| qsort/bsearch from ../common/search.c with generated adapters            | cla
 # 26-12-02| 0.23| ctype (and tolower/toupper) from ../common/ctype.c                       | cla
 # 26-12-02| 0.24| strtol/strtoul from ../common/stdlib.c                                   | cla
+# 26-12-02| 0.25| string functions from ../common/string.c (str.a/str.c removed)           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 #
 #   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
@@ -40,6 +41,7 @@ ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a)
        build/adp_search.r \
        build/adp_ctype.r \
        build/adp_stdlib.r \
+       build/adp_string.r \
        build/extra_file_c.r \
        build/extra_chown_c.r \
        build/extra_chmod_c.r \
@@ -54,9 +56,9 @@ ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a)
        build/common_search.r \
        build/common_ctype.r \
        build/common_stdlib.r \
+       build/common_string.r \
        build/printf.r build/printf_c.r build/file.r build/file_c.r \
-       build/str.r build/str_c.r \
-       build/mem.r build/mem_c.r \
+              build/mem.r build/mem_c.r \
        build/iob.r build/q9call.r
 
 all: build/qclib.l build/q9_start.r
