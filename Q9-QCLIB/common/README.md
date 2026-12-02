@@ -11,7 +11,8 @@ C functions that are the same on every target CPU. Rules for the files here:
 - the usual file header with edition history.
 
 On 68k each public function gets a register-ABI adapter; on x86 the functions are called
-directly. Files: `search.c` (`qsort`, `bsearch`), `ctype.c` (classification, `tolower`, `toupper`).
+directly. Files: `search.c` (`qsort`, `bsearch`), `ctype.c` (classification, `tolower`, `toupper`),
+`stdlib.c` (`strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs`).
 
 ---
 

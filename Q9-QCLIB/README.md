@@ -19,7 +19,8 @@ The public headers stay in `Q9-DEFS/include`.
 - The 68k library moved here unchanged from `Q9-BACKEND-68K/q9-qclib`; its build, golden
   files and target tests are the same.
 - `common/` holds the functions shared so far: `search.c` (`qsort`, `bsearch`) and `ctype.c`
-  (classification, `tolower`, `toupper`). Further groups
+  (classification, `tolower`, `toupper`) and `stdlib.c` (`strtol`, `strtoul`, `atoi`, `atol`,
+  `abs`, `labs`; 68k keeps its assembler `atoi`, `atol`, `abs`, `labs`). Further groups
   follow one by one, each checked on 68k against the golden files and the host C library.
 - On 68k, programs call the library through the register ABI (arguments in `d0`, `d1`, then
   on the stack). A C function of `common/` is therefore reached through a small assembler
