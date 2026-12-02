@@ -41,3 +41,15 @@ inet htons 1
 inet ntohs 1
 inet inet_addr 1
 inet inet_ntoa 1
+xdr xdrmem_create 4
+xdr xdr_getpos 1
+xdr xdr_setpos 2
+xdr xdr_int 2
+xdr xdr_u_int 2
+xdr xdr_opaque 3
+xdr xdr_string 3
+xdr xdr_wrapstring 2
+xdr xdr_array 6
+xdr xdr_pointer 4
+xdr xdr_void 0
+xdr xdr_free 2

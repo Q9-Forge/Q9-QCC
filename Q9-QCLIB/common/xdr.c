@@ -6,7 +6,7 @@
  *              strings, arrays and optional objects with callback and release. Only memory
  *              streams exist; a stream with an operations table (x_ops) is refused.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.21
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,7 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-11-26| 0.10| Initial version                                                          | afoe
  * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+ * 26-12-02| 0.21| Moved to common/ (shared by 68k and x86)                                 | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <RPC/rpc.h>
