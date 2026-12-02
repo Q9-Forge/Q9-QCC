@@ -105,7 +105,7 @@ $(HOST_OUTPUT_DIR)\qcc.exe: ../../Q9-QCC/src/qcc.c
 clean:
 	if exist "$(TARGET_OUTPUT_DIR)\qo68k" del "$(TARGET_OUTPUT_DIR)\qo68k"
 
-[R32]
+[HGH]
 all: raspberry32
 raspberry32: $(HOST_OUTPUT_DIR)/qo68k
 $(HOST_OUTPUT_DIR)/qo68k: src/main.c src/qo68.c

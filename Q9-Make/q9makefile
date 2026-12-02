@@ -50,7 +50,7 @@ $(Q9SDK)/Linux/CMDS/qmake: src/qmake.c src/platform_posix.c src/platform.h
 clean:
 	if test -n "$(Q9SDK)"; then rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qmake" "$(Q9SDK)/macOS/x86_64/CMDS/qmake" "$(Q9SDK)/Linux/CMDS/qmake" "$(Q9SDK)/Windows/CMDS/qmake.exe"; fi
 
-[R32]
+[HGH]
 all: raspberry32
 raspberry32: $(HOST_OUTPUT_DIR)/qmake
 $(HOST_OUTPUT_DIR)/qmake: src/qmake.c src/platform_posix.c src/platform.h
