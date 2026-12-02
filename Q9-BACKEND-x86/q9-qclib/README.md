@@ -23,7 +23,7 @@ C library for the Q9 x86 target, built with QCC (`--target Q9-x86`).
 | `src/*_native.c` | system service layer: path, file descriptor, process, time, module and memory services |
 | `src/q9_x86_svc.h` | service codes, block sizes, status codes and error numbers of the service layer |
 
-The public headers come from `Q9-FRONTEND-C/q9-qcpp/include` and `Q9DEFS/include`.
+The public headers come from `Q9-DEFS/include`.
 
 ## Build
 
@@ -53,7 +53,7 @@ multiboot frame. They check the generated code, not a target system.
 - `src/format_adapters.sx86`, `src/q9_trap.sx86` and `tests/external_pair.sx86` are missing, so
   `make` and the QEMU tests cannot run as delivered.
 - The headers `module.h`, `process.h`, `setsys.h`, `sg_codes.h`, `UNIX/stat.h`, `RPC/rpc.h`,
-  `SPF/BSD/netdb.h` and `SPF/BSD/netinet/in.h` are not yet in `Q9DEFS/include`.
+  `SPF/BSD/netdb.h` and `SPF/BSD/netinet/in.h` are not yet in `Q9-DEFS/include`.
 - Service layer: the parameter block layouts are unconfirmed. They need a test on a real target
   system before use.
 - Missing: start-up code, process-separated data addressing, loader relocation, append mode,

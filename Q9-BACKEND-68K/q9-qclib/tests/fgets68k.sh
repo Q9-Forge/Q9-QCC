@@ -71,7 +71,7 @@ die() {
 # Return:      0 on success, 1 otherwise (first error lines are printed)
 #-------------------------------------------------------------------------------------------------
 build_obj() {
-	"$QCPP" -I"$REPO/Q9-FRONTEND-C/q9-qcpp/include" "$1" "$WORK/t.i" > "$WORK/qcpp.log" 2>&1 ||
+	"$QCPP" -I"$REPO/Q9-DEFS/include" "$1" "$WORK/t.i" > "$WORK/qcpp.log" 2>&1 ||
 		{ head -5 "$WORK/qcpp.log" | sed 's/^/    /'; return 1; }
 	"$QCIR" "@$WORK/t.i" > "$WORK/t.ir" 2> "$WORK/qcir.err"
 	[ "$(tail -1 "$WORK/t.ir")" = OK ] || { head -5 "$WORK/qcir.err" | sed 's/^/    /'; return 1; }

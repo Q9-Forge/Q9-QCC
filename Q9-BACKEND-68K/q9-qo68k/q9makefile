@@ -32,7 +32,7 @@ macQCC: mac-qcpp-host xqcc $(HOST_OUTPUT_DIR)/qcc
 xqcc: $(Q9SDK)/Q9/68k/CMDS_XQCC/qo68k
 # macOS: the SDK support files (QCC headers in DEFS, the driver profile, the start code and
 # the C library) are staged before a program is compiled with QCC.
-$(DEFS)/stdio.h: ../../Q9-FRONTEND-C/q9-qcpp/include/ctype.h ../../Q9-FRONTEND-C/q9-qcpp/include/errno.h ../../Q9-FRONTEND-C/q9-qcpp/include/limits.h ../../Q9-FRONTEND-C/q9-qcpp/include/locale.h ../../Q9-FRONTEND-C/q9-qcpp/include/math.h ../../Q9-FRONTEND-C/q9-qcpp/include/signal.h ../../Q9-FRONTEND-C/q9-qcpp/include/stddef.h ../../Q9-FRONTEND-C/q9-qcpp/include/stdio.h ../../Q9-FRONTEND-C/q9-qcpp/include/stdlib.h ../../Q9-FRONTEND-C/q9-qcpp/include/string.h ../../Q9-FRONTEND-C/q9-qcpp/include/time.h ../../Q9-QCC/config/qcc-macos-sdk.conf
+$(DEFS)/stdio.h: ../../Q9-DEFS/include/ctype.h ../../Q9-DEFS/include/errno.h ../../Q9-DEFS/include/limits.h ../../Q9-DEFS/include/locale.h ../../Q9-DEFS/include/math.h ../../Q9-DEFS/include/signal.h ../../Q9-DEFS/include/stddef.h ../../Q9-DEFS/include/stdio.h ../../Q9-DEFS/include/stdlib.h ../../Q9-DEFS/include/string.h ../../Q9-DEFS/include/time.h ../../Q9-DEFS/include/modes.h ../../Q9-DEFS/include/rbf.h ../../Q9-DEFS/include/types.h ../../Q9-DEFS/q9sys.d ../../Q9-QCC/config/qcc-macos-sdk.conf
 	Q9SDK="$(Q9SDK)" ../../Q9-QCC/tools/stage_macos_sdk.sh
 
 $(Q9SDK)/Q9/68k/CMDS_XQCC/qo68k: src/main.c src/qo68.c $(TARGET_CC) $(DEFS)/stdio.h
@@ -50,8 +50,8 @@ all: linuxQCC
 linuxQCC: linux-qcpp-host xqcc $(HOST_OUTPUT_DIR)/qcc
 xqcc: $(Q9SDK)/Q9/68k/CMDS_XQCC/qo68k
 # The headers of QCC are copied to DEFS before a program is compiled with it.
-$(DEFS)/stdio.h: ../../Q9-FRONTEND-C/q9-qcpp/include/ctype.h ../../Q9-FRONTEND-C/q9-qcpp/include/errno.h ../../Q9-FRONTEND-C/q9-qcpp/include/limits.h ../../Q9-FRONTEND-C/q9-qcpp/include/locale.h ../../Q9-FRONTEND-C/q9-qcpp/include/math.h ../../Q9-FRONTEND-C/q9-qcpp/include/signal.h ../../Q9-FRONTEND-C/q9-qcpp/include/stddef.h ../../Q9-FRONTEND-C/q9-qcpp/include/stdio.h ../../Q9-FRONTEND-C/q9-qcpp/include/stdlib.h ../../Q9-FRONTEND-C/q9-qcpp/include/string.h ../../Q9-FRONTEND-C/q9-qcpp/include/time.h
-	mkdir -p "$(DEFS)" && cp ../../Q9-FRONTEND-C/q9-qcpp/include/*.h "$(DEFS)/"
+$(DEFS)/stdio.h: ../../Q9-DEFS/include/ctype.h ../../Q9-DEFS/include/errno.h ../../Q9-DEFS/include/limits.h ../../Q9-DEFS/include/locale.h ../../Q9-DEFS/include/math.h ../../Q9-DEFS/include/signal.h ../../Q9-DEFS/include/stddef.h ../../Q9-DEFS/include/stdio.h ../../Q9-DEFS/include/stdlib.h ../../Q9-DEFS/include/string.h ../../Q9-DEFS/include/time.h ../../Q9-DEFS/include/modes.h ../../Q9-DEFS/include/rbf.h ../../Q9-DEFS/include/types.h ../../Q9-DEFS/q9sys.d
+	mkdir -p "$(DEFS)" && cp -R ../../Q9-DEFS/include/. "$(DEFS)/"
 
 $(Q9SDK)/Q9/68k/CMDS_XQCC/qo68k: src/main.c src/qo68.c $(TARGET_CC) $(DEFS)/stdio.h
 	mkdir -p "$(TARGET_OUTPUT_DIR)" && Q9SDK="$(Q9SDK)" PATH="$(HOST_OUTPUT_DIR):$PATH" $(TARGET_CC) -I$(DEFS) --largedata --stack 512K -o "$(TARGET_OUTPUT_DIR)/qo68k" src/main.c

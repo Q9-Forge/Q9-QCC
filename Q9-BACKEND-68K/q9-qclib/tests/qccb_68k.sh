@@ -61,7 +61,7 @@ echo "== 1/5 build the back end as a target module and the IR input =="
 (cd "$REPO/Q9-QCC" && "$QCC" --largedata --stack 64K --tmpdir "$WORK/tmp" \
 	-o "$WORK/q9_qccb" "$REPO/Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_c.cpp") > "$WORK/build.log" 2>&1 ||
 	{ grep -v peephole "$WORK/build.log" | head -5 | sed 's/^/    /'; die "qcc -o failed"; }
-"$QCPP" -I"$REPO/Q9-FRONTEND-C/q9-qcpp/include" "$LIB/tests/target/hello.c" "$WORK/hello.i" ||
+"$QCPP" -I"$REPO/Q9-DEFS/include" "$LIB/tests/target/hello.c" "$WORK/hello.i" ||
 	die "qcpp on hello.c failed"
 "$QCIR" "@$WORK/hello.i" > "$WORK/hello.ir" 2> "$WORK/hello.err"
 [ "$(tail -1 "$WORK/hello.ir")" = OK ] || { head -5 "$WORK/hello.err"; die "qcir on hello.i failed"; }

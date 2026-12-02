@@ -51,7 +51,7 @@ build/qclib.l: $(ROFS)
 # Build each library C module through qcpp, qcc, the backend in -part mode
 # and qr68. Each source becomes a separate psect and ROF member.
 build/%_c.r: src/%.c | build
-	$(QCPP) -I$(QCC)/Q9-FRONTEND-C/q9-qcpp/include -I$(QCC)/Q9DEFS/include $< build/$*.i
+	$(QCPP) -I$(QCC)/Q9-DEFS/include -I$(QCC)/Q9-DEFS/include $< build/$*.i
 	$(QCCP) "@build/$*.i" > build/$*.ir 2> build/$*.err
 	@test "$$(tail -1 build/$*.ir)" = OK || { head -5 build/$*.err; exit 1; }
 	$(QCCB) build/$*.ir build/$*.s68 -native -part
@@ -62,8 +62,8 @@ build/%.r: src/%.a | build
 
 # The startup source resolves q9sys.d from the current directory, so copy
 # both files into build/ before assembling it.
-build/q9_start.r: startup/q9_start.a $(QCC)/Q9DEFS/q9sys.d | build
-	cp startup/q9_start.a $(QCC)/Q9DEFS/q9sys.d build/
+build/q9_start.r: startup/q9_start.a $(QCC)/Q9-DEFS/q9sys.d | build
+	cp startup/q9_start.a $(QCC)/Q9-DEFS/q9sys.d build/
 	cd build && $(abspath $(QR68)) q9_start.a -o=q9_start.r
 
 build:

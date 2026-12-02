@@ -40,7 +40,7 @@ done
 rm -rf "$WORK"; mkdir -p "$WORK"
 
 echo "== 1/5 qcpp =="
-"$QCPP" -D_Q9OS -I"$ROOT/Q9-FRONTEND-C/q9-qcpp/include" "$REPO/src/qr68.c" "$WORK/qr68.i" || die "qcpp"
+"$QCPP" -D_Q9OS -I"$ROOT/Q9-DEFS/include" "$REPO/src/qr68.c" "$WORK/qr68.i" || die "qcpp"
 echo "  $(wc -c < "$WORK/qr68.i" | tr -d ' ') bytes"
 
 echo "== 2/5 qcir =="

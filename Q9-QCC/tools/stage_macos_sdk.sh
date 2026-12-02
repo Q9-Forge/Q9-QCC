@@ -41,7 +41,8 @@ done
 cp "$repo/Q9-QCC/config/qcc-macos-sdk.conf" "$target/SYS/qcc.conf"
 
 #--- target headers and libraries --------------------------------------------------------------
-cp "$repo/Q9-FRONTEND-C/q9-qcpp/include/"*.h "$target/DEFS/QCC/"
+cp -R "$repo/Q9-DEFS/include/." "$target/DEFS/QCC/"
+cp "$repo/Q9-DEFS/q9sys.d" "$target/DEFS/QCC/"
 # q9-qclib builds per host configuration under build/<config>/. The 68k
 # output is identical regardless of which host built it, so any one
 # configuration's build directory is a valid source.
