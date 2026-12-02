@@ -679,7 +679,7 @@ int main(int argc, char **argv)
             char *cpp_argv[72];
             char cpp_include[2 * TEXT], cpp_output[2 * TEXT];
             int cpp_i, cpp_n = 0;
-            if (!inc_base || !inc_base[0]) inc_base = "../Q9-FRONTEND-C/q9-qcpp/include";
+            if (!inc_base || !inc_base[0]) inc_base = "../Q9-DEFS/include";
             if (strlen(inc_base) >= sizeof(cpp_include) - 3) { fprintf(stderr, "qcc: include path too long\n"); return 2; }
             sprintf(cpp_include, "-I%s", inc_base);
             sprintf(cpp_output, "%s/input.i", tmpdir);
@@ -687,7 +687,7 @@ int main(int argc, char **argv)
             if (source_debug) cpp_argv[cpp_n++] = "-lines";
             for (cpp_i = 0; cpp_i < cpp_count; cpp_i++) cpp_argv[cpp_n++] = cpp_options[cpp_i];
             cpp_argv[cpp_n++] = cpp_include;
-            cpp_argv[cpp_n++] = "-I../Q9DEFS/include";
+            cpp_argv[cpp_n++] = "-I../Q9-DEFS/include";
             if (strcmp(target, "Q9-x86") == 0) cpp_argv[cpp_n++] = "-D__Q9_X86__=1";
             cpp_argv[cpp_n++] = (char *)input;
             cpp_argv[cpp_n++] = cpp_output;

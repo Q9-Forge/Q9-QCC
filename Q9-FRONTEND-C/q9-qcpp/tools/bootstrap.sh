@@ -3,7 +3,7 @@
 # File:        bootstrap.sh
 #
 # Description: Bootstrap chain with the project's own tools only: qcpp with the headers in
-#              q9-qcpp/include preprocesses the generated frontend qcc_p.c, and QCC (qcir)
+#              Q9-DEFS/include preprocesses the generated frontend qcc_p.c, and QCC (qcir)
 #              translates the result into IR. No external compiler, no Python stage.
 # Owner:       afoe / cla
 # Version:     0.20

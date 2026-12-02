@@ -41,7 +41,7 @@ KEEP=0
 [ "${1:-}" = "-k" ] && KEEP=1
 STACK_KB="${STACK_KB:-1024}"
 QCPP="$REPO/Q9-FRONTEND-C/q9-qcpp/build/qcpp"
-INC="$REPO/Q9-FRONTEND-C/q9-qcpp/include"
+INC="$REPO/Q9-DEFS/include"
 QCIR="$REPO/Q9-FRONTEND-C/q9-qcir/build/qcir"
 QIR68K="$REPO/Q9-BACKEND-68K/q9-qir68k/build/qir68k"
 QR68K="$REPO/Q9-BACKEND-68K/q9-qr68k/build/qr68k"

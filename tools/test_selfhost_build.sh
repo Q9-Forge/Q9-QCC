@@ -27,7 +27,7 @@ set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:-$REPO/build/selfhost}"
-INC="$REPO/Q9-FRONTEND-C/q9-qcpp/include"
+INC="$REPO/Q9-DEFS/include"
 QCPP="$REPO/Q9-FRONTEND-C/q9-qcpp/build/qcpp"
 QCIR="$REPO/Q9-FRONTEND-C/q9-qcir/build/qcir"
 QIR="$REPO/Q9-BACKEND-68K/q9-qir68k/build/qir68k"

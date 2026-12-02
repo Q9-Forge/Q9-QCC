@@ -51,7 +51,7 @@ QCIR="$REPO/Q9-FRONTEND-C/q9-qcir/build/qcir"
 QIR68K="$REPO/Q9-BACKEND-68K/q9-qir68k/build/qir68k"
 QR68="$REPO/Q9-BACKEND-68K/q9-qr68k/build/qr68k"
 QL68="$REPO/Q9-BACKEND-68K/q9-ql68k/build/ql68k"
-INC="$REPO/Q9-FRONTEND-C/q9-qcpp/include"
+INC="$REPO/Q9-DEFS/include"
 : "${REUSE_DIR:=}"
 for t in "$QCC" "$QCPP" "$QCIR" "$QIR68K" "$QR68" "$QL68"; do
 	[ -x "$t" ] || { echo "ERROR: $t missing -- run 'make' first"; exit 2; }

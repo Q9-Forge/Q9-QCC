@@ -28,11 +28,10 @@ QRX86      := $(ROOT)/Q9-BACKEND-x86/q9-qrx86/build/qrx86
 QCIR       := $(ROOT)/Q9-FRONTEND-C/q9-qcir/build/qcir
 QCPP       := $(ROOT)/Q9-FRONTEND-C/q9-qcpp/build/qcpp
 COMPILERS  := $(QCC) $(QIRX86) $(QRX86) $(QCIR) $(QCPP) $(QCC_RUN)/config/qcc.conf
-HEADERS    := $(wildcard $(ROOT)/Q9-FRONTEND-C/q9-qcpp/include/*.h) \
-              $(wildcard $(ROOT)/Q9DEFS/include/*.h) \
-              $(wildcard $(ROOT)/Q9DEFS/include/*/*.h) \
-              $(wildcard $(ROOT)/Q9DEFS/include/*/*/*.h) \
-              $(wildcard $(ROOT)/Q9DEFS/include/*/*/*/*.h)
+HEADERS    := $(wildcard $(ROOT)/Q9-DEFS/include/*.h) \
+              $(wildcard $(ROOT)/Q9-DEFS/include/*/*.h) \
+              $(wildcard $(ROOT)/Q9-DEFS/include/*/*/*.h) \
+              $(wildcard $(ROOT)/Q9-DEFS/include/*/*/*/*.h)
 SOURCES    := ctype string stdlib memory file format search inet calendar xdr
 ROFS       := $(addprefix $(BUILD)/,$(addsuffix .r,$(SOURCES))) $(BUILD)/format_adapters.r
 
