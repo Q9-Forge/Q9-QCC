@@ -88,15 +88,15 @@ Zieldatei ersetzt; `$(VARIABLE)` wird anschließend wie in normalen Rezepten
 aufgelöst. Ohne diese Vorlagen gelten die obigen Standardbefehle.
 
 Das SDK trennt Entwicklungsplattform und Q9-Zielarchitektur: Host-Programme
-liegen beispielsweise in `Q9SDK/macOS/ARM64/CMDS`, `Q9SDK/macOS/x86_64/CMDS`, `Q9SDK/Linux/CMDS` und
-`Q9SDK/Windows/CMDS`. Auf Q9 mit QCC gebaute Q9/68k-Module liegen unter
+liegen beispielsweise in `Q9SDK/DEVTOOLS/MACOS_ARM64/BIN`, `Q9SDK/DEVTOOLS/MACOS_X86_64/BIN`, `Q9SDK/DEVTOOLS/LINUX_X86_64/BIN` und
+`Q9SDK/DEVTOOLS/WINDOWS_X86_64/BIN`. Auf Q9 mit QCC gebaute Q9/68k-Module liegen unter
 `Q9SDK/Q9/68k/CMDS_QCC`, auf einem Host mit QCC gebaute unter
 `Q9SDK/Q9/68k/CMDS_XQCC`. Auf Q9 selbst ist der Konfigurationsordner
 `/dd/SYS`.
 
 Fuer Intel-Macs gibt es zusaetzlich das Profil `[ACI]` und das
 Ziel `qmake macX64`. Es erzeugt x86_64-Mach-O-Hostwerkzeuge unter
-`Q9SDK/macOS/x86_64/CMDS` mit Mindestziel macOS 10.13. Die Binaries
+`Q9SDK/DEVTOOLS/MACOS_X86_64/BIN` mit Mindestziel macOS 10.13. Die Binaries
 wurden auf Apple Silicon unter Rosetta gestartet; ein Test auf echter
 Intel-Hardware steht noch aus.
 

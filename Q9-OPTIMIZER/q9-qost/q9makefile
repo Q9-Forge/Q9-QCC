@@ -20,21 +20,21 @@ TOOLCHAIN_FILE = ../../Q9-Make/toolchains/qmake.conf
 [ACA]
 all: macCla
 macCla: mac
-mac: $(Q9SDK)/macOS/ARM64/CMDS/qost
-$(Q9SDK)/macOS/ARM64/CMDS/qost: src/qost.c
-	mkdir -p "$(Q9SDK)/macOS/ARM64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Werror -o "$(Q9SDK)/macOS/ARM64/CMDS/qost" src/qost.c
+mac: $(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qost
+$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qost: src/qost.c
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -Werror -o "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qost" src/qost.c
 test: macCla
 	make test
 clean:
-	rm -f "$(Q9SDK)/macOS/ARM64/CMDS/qost"
+	rm -f "$(Q9SDK)/DEVTOOLS/MACOS_ARM64/BIN/qost"
 
 [ACI]
 all: macX64
-macX64: $(Q9SDK)/macOS/x86_64/CMDS/qost
-$(Q9SDK)/macOS/x86_64/CMDS/qost: src/qost.c
-	mkdir -p "$(Q9SDK)/macOS/x86_64/CMDS" && $(HOST_CC) $(HOST_CFLAGS) -Werror -o "$(Q9SDK)/macOS/x86_64/CMDS/qost" src/qost.c
+macX64: $(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qost
+$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qost: src/qost.c
+	mkdir -p "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN" && $(HOST_CC) $(HOST_CFLAGS) -Werror -o "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qost" src/qost.c
 clean:
-	rm -f "$(Q9SDK)/macOS/x86_64/CMDS/qost"
+	rm -f "$(Q9SDK)/DEVTOOLS/MACOS_X86_64/BIN/qost"
 
 [LGL]
 all: linux

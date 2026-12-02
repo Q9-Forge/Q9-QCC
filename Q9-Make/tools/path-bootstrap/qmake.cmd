@@ -16,7 +16,7 @@ rem ---------+-----+------------------------------------------------------------
 rem 26-10-04 | 0.10| Initial version                                                          | afoe
 rem 26-11-29 | 0.20| Header layout as in all files                                            | cla
 rem ---------+-----+--------------------------------------------------------------------------+------
-rem Install this directory LAST in PATH, after %Q9SDK%\Windows\CMDS. While the
+rem Install this directory LAST in PATH, after %Q9SDK%\DEVTOOLS\WINDOWS_X86_64\BIN. While the
 rem real qmake.exe exists there, PATH finds it first and never reaches this
 rem script. After "qmake clean" removed it, the next plain "qmake" lands here:
 rem   1. restore the cached binary (cache\qmake-Windows-x86_64.exe), or
@@ -28,12 +28,12 @@ if "%Q9SDK%"=="" (
   echo Set Q9SDK to the SDK root before calling qmake 1>&2
   exit /b 1
 )
-set "REAL=%Q9SDK%\Windows\CMDS\qmake.exe"
+set "REAL=%Q9SDK%\DEVTOOLS\WINDOWS_X86_64\BIN\qmake.exe"
 set "SELF=%~dp0"
 set "CACHE=%SELF%cache\qmake-Windows-x86_64.exe"
 set "SRCDIR=%SELF%..\.."
 if not exist "%REAL%" (
-  if not exist "%Q9SDK%\Windows\CMDS" mkdir "%Q9SDK%\Windows\CMDS"
+  if not exist "%Q9SDK%\DEVTOOLS\WINDOWS_X86_64\BIN" mkdir "%Q9SDK%\DEVTOOLS\WINDOWS_X86_64\BIN"
   if exist "%CACHE%" (
     echo qmake: not found at %REAL%, restoring cached binary ... 1>&2
     copy /Y "%CACHE%" "%REAL%" >nul
