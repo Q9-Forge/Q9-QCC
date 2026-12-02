@@ -10,7 +10,7 @@
 #                 compares each module byte for byte with tests/expect/<name>.
 #              With --update the expected files are regenerated from the current build.
 # Owner:       afoe / cla
-# Version:     0.10
+# Version:     0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -19,6 +19,7 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-11-30| 0.10| Initial version (replaces the runs on the emulated target)               | cla
+# 26-12-02| 0.11| The library copy also takes ../common                                    | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -58,6 +59,7 @@ printf '#!/bin/sh\nexec "%s" -fdate=%s "$@"\n' "$QR68" "$STAMP" > "$TMP/qr68fixe
 chmod +x "$TMP/qr68fixed"
 mkdir -p "$TMP/lib"
 cp -R Makefile src startup "$TMP/lib/"
+cp -R ../common "$TMP/common"          # the shared C sources (../common from the copy)
 if ! make -s -C "$TMP/lib" FORGE="$(dirname "$REPO")" QCC="$REPO" QR68="$TMP/qr68fixed" \
 		> "$TMP/make.log" 2>&1; then
 	echo "  library build failed:"; tail -5 "$TMP/make.log" | sed 's/^/      /'

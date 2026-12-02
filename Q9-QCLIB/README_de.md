@@ -18,12 +18,15 @@ Die öffentlichen Header bleiben in `Q9-DEFS/include`.
 
 - Die 68k-Bibliothek ist unverändert aus `Q9-BACKEND-68K/q9-qclib` hierher umgezogen; Bau,
   Golden-Dateien und Zieltests sind gleich geblieben.
-- `common/` ist noch leer. Die Funktionen ziehen gruppenweise um (zuerst `qsort`/`bsearch` und
-  `ctype`), jede Gruppe auf 68k gegen die Golden-Dateien und die Host-C-Bibliothek geprüft.
+- `common/` enthält die bisher gemeinsamen Funktionen: `search.c` (`qsort`, `bsearch`). Weitere
+  Gruppen folgen einzeln, jede auf 68k gegen die Golden-Dateien und die Host-C-Bibliothek geprüft.
 - Auf 68k rufen Programme die Bibliothek über das Register-ABI auf (Argumente in `d0`, `d1`,
   dann auf dem Stack). Eine C-Funktion aus `common/` wird deshalb über einen kleinen
-  Assembler-Adapter erreicht; diese Adapter sollen aus einer Liste von Namen und
-  Argumentzahlen erzeugt werden.
+  Assembler-Adapter erreicht. `68k/adapters.list` nennt die Funktionen und ihre Argumentzahl,
+  `68k/tools/gen_adapters.py` schreibt daraus `68k/src/adp_<gruppe>.a` (die Dateien werden
+  eingecheckt, weil der native Bau auf Q9 kein Python hat), und `make test` prüft, ob sie aktuell
+  sind. Den Bibliotheksblock in `68k/q9makefile` schreibt `68k/tools/gen_q9makefile_block.py`
+  aus der Reihenfolge im Makefile.
 
 ## Bau
 

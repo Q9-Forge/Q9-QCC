@@ -6,7 +6,7 @@
 #              (an indexed library format for x86 does not exist yet). Needs
 #              src/format_adapters.sx86, which is not yet written.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -16,6 +16,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-11-26| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+# 26-12-02| 0.21| qsort/bsearch from ../common/search.c                                    | cla
 #---------+-----+--------------------------------------------------------------------------+------
 
 ROOT       := $(abspath ../..)
@@ -32,8 +33,10 @@ HEADERS    := $(wildcard $(ROOT)/Q9-DEFS/include/*.h) \
               $(wildcard $(ROOT)/Q9-DEFS/include/*/*.h) \
               $(wildcard $(ROOT)/Q9-DEFS/include/*/*/*.h) \
               $(wildcard $(ROOT)/Q9-DEFS/include/*/*/*/*.h)
-SOURCES    := ctype string stdlib memory file format search inet calendar xdr
-ROFS       := $(addprefix $(BUILD)/,$(addsuffix .r,$(SOURCES))) $(BUILD)/format_adapters.r
+SOURCES    := ctype string stdlib memory file format inet calendar xdr
+COMMON     := search
+ROFS       := $(addprefix $(BUILD)/,$(addsuffix .r,$(SOURCES))) \
+              $(addprefix $(BUILD)/common_,$(addsuffix .r,$(COMMON))) $(BUILD)/format_adapters.r
 
 .PHONY: all inspect clean
 
@@ -45,6 +48,11 @@ $(BUILD):
 $(BUILD)/%.r: src/%.c src/q9_x86_svc.h $(COMPILERS) $(HEADERS) | $(BUILD)
 	cd $(QCC_RUN) && ./build/qcc --target Q9-x86 -c \
 		--tmpdir $(abspath $(BUILD))/tmp-$* -o $(abspath $@) $(abspath $<)
+
+# C shared by all CPUs (../common); called directly, no adapters on x86.
+$(BUILD)/common_%.r: ../common/%.c $(COMPILERS) $(HEADERS) | $(BUILD)
+	cd $(QCC_RUN) && ./build/qcc --target Q9-x86 -c \
+		--tmpdir $(abspath $(BUILD))/tmp-common-$* -o $(abspath $@) $(abspath $<)
 
 $(BUILD)/format_adapters.r: src/format_adapters.sx86 $(QRX86) | $(BUILD)
 	$(ROOT)/Q9-BACKEND-x86/q9-qrx86/build/qrx86 $< $@

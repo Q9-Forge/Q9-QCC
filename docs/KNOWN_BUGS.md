@@ -2,7 +2,7 @@
 
 *German version: [KNOWN_BUGS_de.md](KNOWN_BUGS_de.md)*
 
-Status: 2026-12-01. Each entry was checked with `qcir` and `tools/qccvm.py`. A **silent**
+Status: 2026-12-02. Each entry was checked with `qcir` and `tools/qccvm.py`. A **silent**
 failure means that `qcir` ends with `FAIL` or produces a wrong result without a message;
 these are the most urgent.
 
@@ -19,6 +19,7 @@ these are the most urgent.
 | 11 | `sizeof` with a non-constant index | `sizeof(p[i++])` | message "unknown function 'sizeof'" | reported |
 | 12 | Static local with a constant at the start of a longer initializer | `static int x = 5 + 3;` in a function | `FAIL` (the number alone matches the constant alternative, which does not backtrack) | **silent** |
 | 13 | Enumeration without a tag | `enum { E = 3 };` | `FAIL` | **silent** |
+| 14 | Library call inside a callback that the library calls (68k target, program built with `--largedata`) | `qsort(t, 3, sizeof(char *), cmp)` where `cmp` calls `strcmp` or `strlen` | the program ends without a message at the first comparison; the same call from `main` works, a callback without library call works | **silent** |
 
 ## Notes
 
@@ -38,6 +39,13 @@ Workaround for globals and structure fields: a typedef, `typedef int (*FP)(int);
 **8 Static locals of the same name.** A static local becomes a global variable under its
 own name, so a second one of the same name in another function is a duplicate.
 Workaround: different names.
+
+**14 Library call in a callback.** Found 2026-12-02 with the qsort test of the 68k library; it
+also happens with the library from before the move to `Q9-QCLIB`. Entry 14 was checked in the
+emulator, not with `qccvm.py`: the same program built without `--largedata` works (the Q9
+tools are built that way, Qqsort sorts correctly). The large data model reaches functions
+through the tables in a3/a4. Workaround: build without `--largedata`, or compare without
+library calls in the callback (the target tests of the library use `-largedata`).
 
 **10 Member access on a cast.** `((T *) p)->a` ends silently with `FAIL`. Workaround: a
 pointer variable, `T *q = (T *) p; q->a`.

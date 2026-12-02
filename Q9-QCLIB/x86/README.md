@@ -16,7 +16,7 @@ C library for the Q9 x86 target, built with QCC (`--target Q9-x86`).
 | `src/memory.c` | 64 KiB arena heap: `malloc`, `free`, `calloc`, `realloc` |
 | `src/file.c` | unbuffered streams (16 slots, standard paths 0/1/2, pushback, positioning) |
 | `src/format.c` | `printf` core for integers and strings (no floating point, no `%n`) |
-| `src/search.c` | `qsort`, `bsearch` |
+| `../common/search.c` | `qsort`, `bsearch` (shared with 68k) |
 | `src/calendar.c` | `gmtime`, `localtime` (UTC), `mktime` on a signed 32-bit `time_t` |
 | `src/inet.c` | byte order, `inet_addr`, `inet_ntoa` |
 | `src/xdr.c` | XDR memory streams (RFC 4506) for the RPC tools |

@@ -18,11 +18,15 @@ The public headers stay in `Q9-DEFS/include`.
 
 - The 68k library moved here unchanged from `Q9-BACKEND-68K/q9-qclib`; its build, golden
   files and target tests are the same.
-- `common/` is still empty. Functions move there group by group (first `qsort`/`bsearch` and
-  `ctype`), each checked on 68k against the golden files and the host C library.
+- `common/` holds the functions shared so far: `search.c` (`qsort`, `bsearch`). Further groups
+  follow one by one, each checked on 68k against the golden files and the host C library.
 - On 68k, programs call the library through the register ABI (arguments in `d0`, `d1`, then
   on the stack). A C function of `common/` is therefore reached through a small assembler
-  adapter; these adapters are to be generated from a list of names and argument counts.
+  adapter. `68k/adapters.list` names the functions and their argument counts,
+  `68k/tools/gen_adapters.py` writes `68k/src/adp_<group>.a` from it (the files are committed,
+  because the native build on Q9 has no Python), and `make test` checks that they are up to
+  date. The library block of `68k/q9makefile` is written by `68k/tools/gen_q9makefile_block.py`
+  from the member order of the Makefile.
 
 ## Build
 

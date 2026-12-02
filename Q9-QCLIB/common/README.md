@@ -11,7 +11,7 @@ C functions that are the same on every target CPU. Rules for the files here:
 - the usual file header with edition history.
 
 On 68k each public function gets a register-ABI adapter; on x86 the functions are called
-directly. The directory is empty until the first group moves here.
+directly. Files: `search.c` (`qsort`, `bsearch`).
 
 ---
 

@@ -1,10 +1,10 @@
 /*-------------------------------------------------------------------------------------------------
  * File:        search.c
  *
- * Description: Sorting and binary search for the x86 C library (qsort, bsearch), same logic as
- *              the 68k qclib, callbacks with the normal C calling convention.
+ * Description: qsort and bsearch, shared by all CPUs. qsort is a stable insertion sort that swaps
+ *              bytewise; bsearch is a binary search in a sorted array.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.10
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -12,15 +12,16 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
- * 26-11-26| 0.10| Initial version                                                          | afoe
- * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+ * 26-12-02| 0.10| Initial version, from the x86 search.c and the 68k extra_qsort.c and     | cla
+ *         |     | extra_bsearch.c (same algorithms; the swap byte is kept in an int)       |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 typedef int (*q9_compare_fn)(char *, char *);
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    qsort
- * Description: Sort an array in place (stable insertion sort, swaps bytewise).
+ * Description: Sort an array in place (stable insertion sort, swaps bytewise). The swap byte is
+ *              kept in an int: a char local was swapped wrongly by QCC on 68k.
  * Parameter:   char *base                            first element
  *              int count                             number of elements
  *              int size                              size of one element
@@ -34,7 +35,7 @@ void qsort(char *base, int count, int size, q9_compare_fn cmp)
 	int k;
 	char *x;
 	char *y;
-	char t;
+	int t;
 
 	i = 1;
 	while (i < count) {
@@ -46,9 +47,9 @@ void qsort(char *base, int count, int size, q9_compare_fn cmp)
 				break;
 			k = 0;
 			while (k < size) {
-				t = x[k];
+				t = x[k] & 255;
 				x[k] = y[k];
-				y[k] = t;
+				y[k] = (char) t;
 				k++;
 			}
 			j--;
