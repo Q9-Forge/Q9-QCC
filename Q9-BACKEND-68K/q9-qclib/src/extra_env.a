@@ -4,7 +4,7 @@
 *              the startup hook _initarg, which builds environ; adapters to
 *              extra_env.c.
 * Owner:       afoe, cla
-* Version:     1.0
+* Version:     1.1
 * Date:        2026-11-18
 *
 * Edition History:
@@ -13,6 +13,9 @@
 *                         getenv stub. _initarg moved here from iob.a so
 *                         that the link order stays forward (user before
 *                         extra_env_c.r).
+*   2   2026-12-02  cla   _q9_environp: address of _environ for the
+*                         _environ macro of stdlib.h (QCC programs cannot
+*                         address the vsect variable of another file).
 *****************************************************************************
          psect qenv,0,0,0,0,0
 * per-process storage (C globals would be shared by all processes)
@@ -55,5 +58,12 @@ _q9_envvec:
 * Returns: Nothing.
 _q9_setenvp:
          move.l  d0,_environ(a6)
+         rts
+* Function: _q9_environp
+* Address of this process's _environ (stdlib.h: _environ macro).
+* Returns: d0 address of _environ.
+_q9_environp:
+         lea     _environ(a6),a0
+         move.l  a0,d0
          rts
          ends
