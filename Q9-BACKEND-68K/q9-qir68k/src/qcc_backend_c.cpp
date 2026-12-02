@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.60
+ * Version:     0.61
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,8 @@
  * 26-11-29| 0.40| File and function headers, all comments and messages in English          | cla
  * 26-11-30| 0.50| GINITADDR inside a function body (static local pointer array lists)      | cla
  * 26-12-01| 0.60| Argument text pool in malloc chunks instead of a fixed megabyte          | ada
+ * 26-12-02| 0.61| Indirect calls also load arguments 1 and 2 into d0/d1; address of an     | cla
+ *         |     | external function PC-relative                                            |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -2947,7 +2949,11 @@ static void emitIR(FILE* out) {
 				 * return, but os9forkc never "returns" in the normal sense in a
 				 * newly forked process -- the raw system address is the only right
 				 * one here. */
-				fprintf(out, "\tmovea.l\t#%s,a0\n\tmove.l\ta0,-(a7)\n", insP->args[0]);
+				/* 2026-12-02: PC-relative, as for PUSHFN. The code area of a module is not
+				   relocated, so "movea.l #name,a0" left the link-time offset (for example
+				   $df8) in a0, and a call through the pointer faulted. ql68k resolves
+				   "lea name(pc)" to targets that are too far through its jump table (-a). */
+				fprintf(out, "\tlea\t%s(pc),a0\n\tmove.l\ta0,-(a7)\n", insP->args[0]);
 			} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && insP->argc == 1) {
 				/* Indirect call through a function pointer. At entry, the stack layout
 				   (from the BOTTOM up) is: first the pointer, above it arg1..argN.
@@ -2960,6 +2966,16 @@ static void emitIR(FILE* out) {
 				   refreshed after the jsr (same reason as in emitCall(): the callee
 				   has set its OWN table pointers). */
 				int nargsI = number(insP->args[0], insP->line);
+				/* The pointer may also name a library function with the register ABI (for
+				   example xdr_int passed to xdr_array, or strcmp passed to qsort): such an
+				   entry takes argument 1 in d0, argument 2 in d1 and argument 3 at 4(a7).
+				   Loading d0/d1 as well makes both kinds of callee work for up to three
+				   arguments (argument 3 is the last one pushed, so it lies at 4(a7) after
+				   the jsr); a QCC function ignores d0/d1. */
+				if (nargsI >= 1)
+					fprintf(out, "\tmove.l\t%d(a7),d0\n", (nargsI - 1) * 4);
+				if (nargsI >= 2)
+					fprintf(out, "\tmove.l\t%d(a7),d1\n", (nargsI - 2) * 4);
 				fprintf(out, "\tmove.l\t%d(a7),a2\n\tjsr\t(a2)\n", nargsI * 4);
 				if (largeDataMode) {
 					int id = serial++;
