@@ -38,3 +38,4 @@ $(TARGET): $(SOURCES) src/platform.h
 
 test: $(TARGET)
 	sh tests/smoke.sh $(TARGET)
+	sh tests/blocks_test.sh $(TARGET)
