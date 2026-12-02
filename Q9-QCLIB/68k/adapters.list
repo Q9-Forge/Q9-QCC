@@ -23,3 +23,15 @@ ctype tolower 1
 ctype toupper 1
 stdlib strtol 3
 stdlib strtoul 3
+string strlen 1
+string strchr 2
+string strrchr 2
+string strcmp 2
+string strncmp 3
+string strcpy 2
+string strncpy 3
+string strcat 2
+string strstr 2
+string strtok 2
+string memset 3
+string memcpy 3
