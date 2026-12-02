@@ -27,11 +27,11 @@
 Q9-Make/tools/path-bootstrap/cache/
 *.o
 *.a
-!Q9-BACKEND-68K/q9-qclib/src/*.a
-!Q9-BACKEND-68K/q9-qclib/startup/*.a
+!Q9-QCLIB/68k/src/*.a
+!Q9-QCLIB/68k/startup/*.a
 !Q9-BACKEND-68K/q9-qr68k/tests/*.a
 !Q9-BACKEND-68K/q9-ql68k/tests/**/*.a
-!Q9-BACKEND-68K/q9-qclib/tests/target/*.a
+!Q9-QCLIB/68k/tests/target/*.a
 *.so
 *.dylib
 *.exe
@@ -51,7 +51,7 @@ Q9-Make/tools/path-bootstrap/cache/
 *.sx86
 *.r
 !Q9-BACKEND-68K/q9-qr68k/tests/expect/*.r
-!Q9-BACKEND-68K/q9-qclib/tests/expect/lib/*.r
+!Q9-QCLIB/68k/tests/expect/lib/*.r
 *.opt.s68k
 *.opt.sx86
 *.lexlst

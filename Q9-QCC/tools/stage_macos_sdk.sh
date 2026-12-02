@@ -4,7 +4,7 @@
 #
 # Description: Install the driver's target headers, libraries and host profiles into $Q9SDK.
 # Owner:       afoe / cla
-# Version:     0.30
+# Version:     0.31
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -16,6 +16,7 @@
 # 26-10-03| 0.11| Stage host profiles for Linux and Windows as well                          | afoe
 # 26-11-29| 0.30| Header layout as in all files, comments in English, directories of the   | cla
 #         |     | external vendor toolchain removed                                        |
+# 26-12-02| 0.31| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -eu
 
@@ -46,6 +47,6 @@ cp "$repo/Q9-DEFS/q9sys.d" "$target/DEFS/QCC/"
 # q9-qclib builds per host configuration under build/<config>/. The 68k
 # output is identical regardless of which host built it, so any one
 # configuration's build directory is a valid source.
-cp "$repo/Q9-BACKEND-68K/q9-qclib/build/mac-clang/q9_start.r" \
-	"$repo/Q9-BACKEND-68K/q9-qclib/build/mac-clang/qclib.l" "$target/LIBS/"
+cp "$repo/Q9-QCLIB/68k/build/mac-clang/q9_start.r" \
+	"$repo/Q9-QCLIB/68k/build/mac-clang/qclib.l" "$target/LIBS/"
 echo "QCC SDK support files staged in $target"

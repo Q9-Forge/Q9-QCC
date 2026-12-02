@@ -1,0 +1,18 @@
+# Q9-QCLIB/common – shared C code
+
+German version: [README_de.md](README_de.md)
+
+C functions that are the same on every target CPU. Rules for the files here:
+
+- ordinary C prototypes (for example `int atoi(const char *s)`), no argument frames;
+- no CPU switches (`#ifdef __Q9_X86__` and the like); what differs belongs in the CPU
+  directory or behind a type of `Q9-DEFS/include`;
+- the QCC language subset, because the 68k library is built with QCC;
+- the usual file header with edition history.
+
+On 68k each public function gets a register-ABI adapter; on x86 the functions are called
+directly. The directory is empty until the first group moves here.
+
+---
+
+This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.

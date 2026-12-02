@@ -4,7 +4,7 @@
 # Description: qmake build of qclib with the Q9-QCC IR pipeline (qcpp, qcir, qir68k, qr68k); the
 #              library member order below is ABI-significant.
 # Owner:       afoe / cla
-# Version:     0.22
+# Version:     0.23
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -16,6 +16,7 @@
 # 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
 # 26-12-02| 0.21| Library block regenerated: bstring, dir, moddir, unlinkx                  | cla
 # 26-12-02| 0.22| extra_abort.a removed (abort is in iob.a)                                | cla
+# 26-12-02| 0.23| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 [global]
 TOOLCHAIN_FILE = ../../Q9-Make/toolchains/qmake.conf
@@ -52,10 +53,10 @@ $(HOST_OUTPUT_DIR)/qcpp: check-sdk ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -o "$(HOST_OUTPUT_DIR)/qcpp" ../../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c
 $(HOST_OUTPUT_DIR)/qcir: check-sdk ../../Q9-FRONTEND-C/q9-qcir/data/qcc_p.c
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qcir" ../../Q9-FRONTEND-C/q9-qcir/data/qcc_p.c
-$(HOST_OUTPUT_DIR)/qir68k: check-sdk ../q9-qir68k/src/qcc_backend_c.cpp ../q9-qir68k/src/qcc_backend_peephole.c
-	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -x c -std=c11 -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qir68k" ../q9-qir68k/src/qcc_backend_c.cpp
-$(HOST_OUTPUT_DIR)/qr68k: check-sdk ../q9-qr68k/src/qr68.c
-	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qr68k" ../q9-qr68k/src/qr68.c
+$(HOST_OUTPUT_DIR)/qir68k: check-sdk ../../Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_c.cpp ../../Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_peephole.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -x c -std=c11 -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qir68k" ../../Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_c.cpp
+$(HOST_OUTPUT_DIR)/qr68k: check-sdk ../../Q9-BACKEND-68K/q9-qr68k/src/qr68.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Wno-builtin-requires-header -O2 -Wall -Wextra -o "$(HOST_OUTPUT_DIR)/qr68k" ../../Q9-BACKEND-68K/q9-qr68k/src/qr68.c
 
 $(BUILD_DIR)/rof-a.stamp: $(BUILD_DIR)/extra_abs.r $(BUILD_DIR)/extra_atexit.r $(BUILD_DIR)/extra_atoi.r $(BUILD_DIR)/extra_bsearch.r $(BUILD_DIR)/extra_bstring.r $(BUILD_DIR)/extra_chgdir.r $(BUILD_DIR)/extra_chmod.r $(BUILD_DIR)/extra_chown.r $(BUILD_DIR)/extra_ctime.r $(BUILD_DIR)/extra_difftime.r $(BUILD_DIR)/extra_dir.r $(BUILD_DIR)/extra_env.r $(BUILD_DIR)/extra_fabs.r $(BUILD_DIR)/extra_file.r
 	mkdir -p "$(BUILD_DIR)" && touch "$(BUILD_DIR)/rof-a.stamp"

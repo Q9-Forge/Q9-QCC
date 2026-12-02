@@ -7,7 +7,7 @@
 #              C library integration, --syscalls: service wrappers against a mock. Checks
 #              generated code only, not a target system.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -17,6 +17,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-11-26| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+# 26-12-02| 0.21| Library path Q9-QCLIB/x86 (moved from Q9-BACKEND-x86/q9-qclib)           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 """Run QIRX86/QRX86/QLX86 output under QEMU (code generation check only)."""
 from pathlib import Path
@@ -58,8 +59,8 @@ with tempfile.TemporaryDirectory(prefix="q9-x86-semantics-") as directory:
     assert entry is not None
     if SYS:
         for name in ("path_native", "syscalls_native", "process_native", "time_native", "fd_native"):
-            obj += (ROOT / "Q9-BACKEND-x86/q9-qclib/build" / (name + ".r")).read_bytes()
-    (work / "all.r").write_bytes(obj + ((ROOT / "Q9-BACKEND-x86/q9-qclib/build/qclib.r").read_bytes() if CLIB else (work / "external.r").read_bytes()))
+            obj += (ROOT / "Q9-QCLIB/x86/build" / (name + ".r")).read_bytes()
+    (work / "all.r").write_bytes(obj + ((ROOT / "Q9-QCLIB/x86/build/qclib.r").read_bytes() if CLIB else (work / "external.r").read_bytes()))
     run(ROOT / "Q9-BACKEND-x86/q9-qlx86/build/qlx86", "--emit-prototype", work / "all.r",
         "-O=" + str(work / "all.qmod"))
     linked = (work / "all.qmod").read_bytes()

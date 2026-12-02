@@ -1,0 +1,18 @@
+# Q9-QCLIB/common – gemeinsamer C-Code
+
+Englische Fassung: [README.md](README.md)
+
+C-Funktionen, die auf jeder Ziel-CPU gleich sind. Regeln für die Dateien hier:
+
+- normale C-Prototypen (zum Beispiel `int atoi(const char *s)`), keine Argumentrahmen;
+- keine CPU-Schalter (`#ifdef __Q9_X86__` und ähnliche); was sich unterscheidet, gehört in das
+  CPU-Verzeichnis oder hinter einen Typ aus `Q9-DEFS/include`;
+- der QCC-Sprachumfang, weil die 68k-Bibliothek mit QCC gebaut wird;
+- der übliche Dateikopf mit Edition History.
+
+Auf 68k bekommt jede öffentliche Funktion einen Register-ABI-Adapter; auf x86 werden die
+Funktionen direkt aufgerufen. Das Verzeichnis bleibt leer, bis die erste Gruppe hierher zieht.
+
+---
+
+This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.

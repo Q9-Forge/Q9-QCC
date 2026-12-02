@@ -8,7 +8,7 @@
 #              module size equal to the file size).
 #              Usage: tools/build_native.sh [output directory]; STACK_KB sets the stack size.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -19,6 +19,7 @@
 # 26-11-30| 0.10| Initial version                                                          | cla
 # 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
 #         |     | linker and library                                                       |
+# 26-12-02| 0.21| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -30,7 +31,7 @@ QCPP="$ROOT/Q9-FRONTEND-C/q9-qcpp/build/qcpp"
 QCIR="$ROOT/Q9-FRONTEND-C/q9-qcir/build/qcir"
 QIR="$ROOT/Q9-BACKEND-68K/q9-qir68k/build/qir68k"
 QL="$ROOT/Q9-BACKEND-68K/q9-ql68k/build/ql68k"
-LIB="$ROOT/Q9-BACKEND-68K/q9-qclib/build"
+LIB="$ROOT/Q9-QCLIB/68k/build"
 
 die() { echo "ERROR: $*" >&2; exit 2; }
 

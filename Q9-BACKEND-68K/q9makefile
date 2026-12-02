@@ -1,10 +1,10 @@
 #-------------------------------------------------------------------------------------------------
 # File:        q9makefile
 #
-# Description: q9make aggregator for the 68k back end, optimizer, assembler, linker and C library;
-#              the parent walks each independent project.
+# Description: q9make aggregator for the 68k back end, optimizer, assembler and linker; the
+#              parent walks each independent project. The C library is in Q9-QCLIB/68k.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -14,10 +14,11 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-10-02| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| File header added, vendor compiler targets removed                       | cla
+# 26-12-02| 0.21| C library moved to Q9-QCLIB/68k                                           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 [global]
 TOOLCHAIN_FILE = ../Q9-Make/toolchains/qmake.conf
-SUBDIRS = q9-qir68k q9-qo68k q9-qr68k q9-ql68k q9-qclib
+SUBDIRS = q9-qir68k q9-qo68k q9-qr68k q9-ql68k
 
 [ACA]
 all:

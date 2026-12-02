@@ -20,7 +20,7 @@
 #              STACK_KB (environment, default 1024) sets the module stack in KB.
 #              Exit code: 0 fixed point reached, 1 different/failed, 2 setup error, 77 skipped.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -30,6 +30,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-09-01| 0.10| Initial version                                                          | afoe
 # 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+# 26-12-02| 0.21| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -46,7 +47,7 @@ QCIR="$REPO/Q9-FRONTEND-C/q9-qcir/build/qcir"
 QIR68K="$REPO/Q9-BACKEND-68K/q9-qir68k/build/qir68k"
 QR68K="$REPO/Q9-BACKEND-68K/q9-qr68k/build/qr68k"
 QL68K="$REPO/Q9-BACKEND-68K/q9-ql68k/build/ql68k"
-LIBB="$REPO/Q9-BACKEND-68K/q9-qclib/build"
+LIBB="$REPO/Q9-QCLIB/68k/build"
 PARSER="$REPO/Q9-FRONTEND-C/q9-qcir/data/qcc_p.c"
 PROBE="$REPO/test/bootstrap_probe.c"
 EXP="$REPO/test/expect/selfhost_68k.exp"

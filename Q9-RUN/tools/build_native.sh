@@ -9,7 +9,7 @@
 #               Usage: tools/build_native.sh [output directory]   (default: build/native)
 #               STACK_KB sets the stack size (default 64).
 # Owner:        afoe / cla
-# Version:      0.10
+# Version:      0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -18,6 +18,7 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-01| 0.10| Initial version                                                          | cla
+# 26-12-02| 0.11| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,7 +30,7 @@ QCIR="$ROOT/Q9-FRONTEND-C/q9-qcir/build/qcir"
 QIR="$ROOT/Q9-BACKEND-68K/q9-qir68k/build/qir68k"
 QR="$ROOT/Q9-BACKEND-68K/q9-qr68k/build/qr68k"
 QL="$ROOT/Q9-BACKEND-68K/q9-ql68k/build/ql68k"
-LIB="$ROOT/Q9-BACKEND-68K/q9-qclib/build"
+LIB="$ROOT/Q9-QCLIB/68k/build"
 die() { echo "ERROR: $*" >&2; exit 2; }
 for t in "$QCPP" "$QCIR" "$QIR" "$QR" "$QL" "$LIB/qclib.l" "$LIB/q9_start.r"; do
 	[ -e "$t" ] || die "missing: $t (build the tool chain first)"

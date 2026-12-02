@@ -104,10 +104,11 @@ Q9-QCC/
 ├── Q9-RUN/                 Stack-IR-Interpreter: qrun
 ├── Q9-FRONTEND-C/          qcpp und qcir
 ├── Q9-OPTIMIZER/           backend-neutraler Stack-IR-Optimizer: qost
-├── Q9-BACKEND-68K/         qir68k, qo68k, q9-qclib, q9-devs
+├── Q9-BACKEND-68K/         qir68k, qo68k, qr68k, ql68k, q9-devs
 ├── Q9-BACKEND-x86/         x86-Werkzeugkette
 ├── Q9-BACKEND-ARM64/       ARM64-Werkzeugkette
-└── Q9-BACKEND-riscv/       RISC-V-Werkzeugkette
+├── Q9-BACKEND-riscv/       RISC-V-Werkzeugkette
+└── Q9-QCLIB/               C-Bibliotheken: common/ gemeinsamer C-Code, 68k/, x86/, arm64/
 ```
 
 Der erste backend-neutrale IR-Optimizer `qost` liegt unter

@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.42
+# Version:     0.43
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -24,6 +24,7 @@
 # 26-12-02| 0.41| Review cases: 0U null pointer, static pointer init, one-row 2D sizeof,   | cla
 #         |     | unsigned and lazy array-size evaluation                                  |
 # 26-12-02| 0.42| Struct pointer arithmetic scaled by the struct size                      | cla
+# 26-12-02| 0.43| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -3372,7 +3373,7 @@ else
 fi
 
 # 16c) double on the ARM64 backend (2026-09-16; see also
-#     Q9-BACKEND-68K/q9-qclib/tests/double68k.sh for the 68k counterpart on real
+#     Q9-QCLIB/68k/tests/double68k.sh for the 68k counterpart on real
 #     hardware). The same program, the same twelve expected values -- one IR, two
 #     targets, one result. On ARM64 a double is a 64-bit bit pattern that goes into a d
 #     register only for arithmetic; on the 68030 a trap handler computes. 7.0/2.0 must
