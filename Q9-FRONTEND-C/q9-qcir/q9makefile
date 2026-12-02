@@ -155,7 +155,7 @@ $(HOST_OUTPUT_DIR)\qcc.exe: ../../Q9-QCC/src/qcc.c
 clean:
 	if exist "$(TARGET_OUTPUT_DIR)\qcir" del "$(TARGET_OUTPUT_DIR)\qcir"
 
-[R32]
+[HGH]
 all: raspberry32
 raspberry32: $(HOST_OUTPUT_DIR)/qcir
 $(HOST_OUTPUT_DIR)/qcir: check-sdk data/qcc_p.c

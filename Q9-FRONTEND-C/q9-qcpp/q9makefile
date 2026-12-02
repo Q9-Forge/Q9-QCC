@@ -149,7 +149,7 @@ $(HOST_OUTPUT_DIR)\qcc.exe: ../../Q9-QCC/src/qcc.c
 clean:
 	if exist "$(TARGET_OUTPUT_DIR)\qcpp" del "$(TARGET_OUTPUT_DIR)\qcpp"
 
-[R32]
+[HGH]
 all: raspberry32
 raspberry32: $(HOST_OUTPUT_DIR)/qcpp
 $(HOST_OUTPUT_DIR)/qcpp: src/qcpp.c

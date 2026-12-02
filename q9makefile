@@ -119,13 +119,13 @@ all: raspberry64
 raspberry64:
 clean:
 
-[R32]
+[HGH]
 SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-OPTIMIZER Q9-QCC
 all: raspberry32
 raspberry32:
 clean:
 
-[LVR]
+[LQV]
 SUBDIRS = Q9-BACKEND-riscv
 all: riscv32
 riscv32:

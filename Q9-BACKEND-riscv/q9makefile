@@ -18,7 +18,7 @@
 [global]
 TOOLCHAIN_FILE = ../Q9-Make/toolchains/qmake.conf
 
-[LVR]
+[LQV]
 all: riscv32
 riscv32: $(HOST_OUTPUT_DIR)/qirv32 $(HOST_OUTPUT_DIR)/qov32 $(HOST_OUTPUT_DIR)/qlv32
 

@@ -59,7 +59,7 @@ all: windowsQCC
 windowsQCC:
 clean:
 
-[R32]
+[HGH]
 all: raspberry32
 raspberry32:
 clean:
