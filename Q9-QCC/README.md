@@ -43,7 +43,7 @@ The host driver runs qcpp, qcir, qir68k, qo68k, qr68k and ql68k. Host
 binaries are installed per architecture under `$Q9SDK/DEVTOOLS/MACOS_ARM64/BIN` or
 `$Q9SDK/DEVTOOLS/MACOS_X86_64/BIN`; 68k modules built by QCC go to
 `Q9/68k/CMDS_QCC`. Headers, `q9_start.r` and `qclib.l` are installed in
-`Q9/68k/DEFS` and `Q9/68k/LIBS`.
+`Q9/68k/DEFS/QCC` and `Q9/68k/LIBS`.
 
 From the repository root qmake builds and stages the host tools and the Q9
 modules that QCC can currently build itself:

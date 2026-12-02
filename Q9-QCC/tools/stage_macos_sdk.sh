@@ -27,7 +27,7 @@ mkdir -p "$sdk/macOS/ARM64/SYS" "$sdk/DEVTOOLS/MACOS_ARM64/BIN" \
 	"$sdk/macOS/x86_64/SYS" "$sdk/DEVTOOLS/MACOS_X86_64/BIN" \
 	"$sdk/Linux/SYS" "$sdk/DEVTOOLS/LINUX_X86_64/BIN" \
 	"$sdk/Windows/SYS" "$sdk/DEVTOOLS/WINDOWS_X86_64/BIN" "$target/SYS" \
-	"$target/DEFS" "$target/LIBS" "$target/CMDS" "$target/CMDS_QCC"
+	"$target/DEFS/QCC" "$target/LIBS" "$target/CMDS" "$target/CMDS_QCC"
 
 #--- host profiles -------------------------------------------------------------------------------
 # qcc.conf and qmake.conf do not differ by host platform. They are staged
@@ -41,7 +41,7 @@ done
 cp "$repo/Q9-QCC/config/qcc-macos-sdk.conf" "$target/SYS/qcc.conf"
 
 #--- target headers and libraries --------------------------------------------------------------
-cp "$repo/Q9-FRONTEND-C/q9-qcpp/include/"*.h "$target/DEFS/"
+cp "$repo/Q9-FRONTEND-C/q9-qcpp/include/"*.h "$target/DEFS/QCC/"
 # q9-qclib builds per host configuration under build/<config>/. The 68k
 # output is identical regardless of which host built it, so any one
 # configuration's build directory is a valid source.
