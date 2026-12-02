@@ -5,7 +5,7 @@
  *              _os_* system call wrappers of qclib and forks recipe commands directly instead of
  *              using system().
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.21
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -15,6 +15,7 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-10-02| 0.10| Initial version for the qmake Q9/68k port                                | afoe
  * 26-11-29| 0.20| Header layout as in all files, function headers, comments rewritten      | cla
+ * 26-12-02| 0.21| _os_open stores a 16-bit path number                                     | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -26,7 +27,7 @@ extern int _os_unlink(void *module);
 extern int _os_fork(int typelang, long addmem, long paramsize, int numpaths,
 		    int priority, char *name, char *params);
 extern int _os_wait(int *status);
-extern int _os_open(char *name, int mode, int *path);
+extern int _os_open(char *name, int mode, unsigned short *path);
 extern int _os_close(int path);
 extern int _os_gs_fd(int path, int size, char *fdbuf);
 extern int _os_chgdir(char *path, int mode);
@@ -114,7 +115,7 @@ int qmake_change_directory(const char *path)
  *-------------------------------------------------------------------------------------------------*/
 int qmake_file_info(const char *path, long *modified)
 {
-	int p;
+	unsigned short p;                /* path number as _os_open stores it (16 bits) */
 	char fdbuf[8];
 	long value;
 

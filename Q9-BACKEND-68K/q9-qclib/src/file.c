@@ -19,6 +19,8 @@
  *                    and pushback are dropped on a seek); tmpnam, tmpfile
  *                    (removed on fclose). Built with -remotedata, so the
  *                    tables are per process.
+ *   2026-12-02  cla  qf_open receives the path number as a 16-bit value, as
+ *                    _os_open/_os_create now store it (path_id).
  */
 /*
  * The public FILE handle is the address of a Q9 path-table entry. The entry
@@ -30,8 +32,8 @@
  * access through pointer fields and no static local variables.
  */
 
-extern int _os_open(char *name, int mode, int *path);
-extern int _os_create(char *name, int mode, int *path, int perms);
+extern int _os_open(char *name, int mode, unsigned short *path);
+extern int _os_create(char *name, int mode, unsigned short *path, int perms);
 extern int _os_delete(char *name, int mode);
 extern int _os_close(int path);
 extern int _os_read(int path, char *buf, int *count);
@@ -322,6 +324,7 @@ char *qf_open(int *a)
 	int i;
 	int frei;
 	int p;
+	unsigned short pn;              /* path number as the open calls store it (16 bits) */
 	int rc;
 	int m;
 	char fullName[256];
@@ -347,19 +350,19 @@ char *qf_open(int *a)
 			plus = 1;
 	}
 	am = (plus != 0) ? QF_UPDATE : ((m == 'r') ? QF_READ : QF_WRITE);
-	p = 0;
+	pn = 0;
 	if (m == 'r') {
-		rc = _os_open(name, am, &p);
+		rc = _os_open(name, am, &pn);
 	} else if (m == 'w' || m == 'a') {
 		rc = 216;
 		if (m == 'a')
-			rc = _os_open(name, am, &p);
+			rc = _os_open(name, am, &pn);
 		if (rc != 0) {
 			/* I$Create rejects an existing file. C fopen("w") must
 			 * truncate, so remove the old directory entry first. */
 			if (m == 'w')
 				_os_delete(name, QF_WRITE);
-			rc = _os_create(name, am, &p, 0x03);
+			rc = _os_create(name, am, &pn, 0x03);
 		}
 		/* Some some file managers do not resolve relative I$Create paths
 		 * even when the process has a current data directory. Retry in
@@ -377,8 +380,9 @@ char *qf_open(int *a)
 			fullName[j + 4] = 0;
 			if (m == 'w')
 				_os_delete(fullName, QF_WRITE);
-			rc = _os_create(fullName, am, &p, 0x03);
+			rc = _os_create(fullName, am, &pn, 0x03);
 		}
+		p = pn;
 		/* "a": start at the end (every write then extends the file as
 		 * long as the program does not seek) */
 		if (rc == 0 && m == 'a') {
@@ -390,6 +394,7 @@ char *qf_open(int *a)
 		/* Unsupported modes fail explicitly instead of opening incorrectly. */
 		return 0;
 	}
+	p = pn;
 	if (rc != 0) {
 		_q9_seterrno(rc);
 		return 0;

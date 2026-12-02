@@ -5,7 +5,7 @@
  *              its parameter block, forks it, waits for it and optionally redirects its standard
  *              output into a file. Uses only the _os_* system call interface of qclib.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.31
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,6 +17,7 @@
  * 26-11-25| 0.20| Normalized source header                                                   | afoe
  * 26-11-29| 0.30| Header layout as in all files, function headers, English comments,       | cla
  *         |     | renamed to qcc_native_bridge_q9.c, entry points to q9_exec_module*       |
+ * 26-12-02| 0.31| _os_create stores a 16-bit path number                                   | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 extern int _os_load(char *name, int mode, int color, void **module);
@@ -24,7 +25,7 @@ extern int _os_unlink(void *module);
 extern int _os_fork(int typelang, long addmem, long paramsize, int numpaths,
 		    int priority, char *name, char *params);
 extern int _os_wait(int *status);
-extern int _os_create(char *name, int mode, int *path, int perms);
+extern int _os_create(char *name, int mode, unsigned short *path, int perms);
 extern int _os_close(int path);
 extern int _os_dup(int path);
 
@@ -204,6 +205,7 @@ int q9_exec_module_stdout(const char *module, char **argv, char **environment,
 		      const char *path)
 {
 	int saved_stdout;
+	unsigned short created;          /* path number as _os_create stores it (16 bits) */
 	int output_path;
 	int installed;
 	int result;
@@ -211,11 +213,12 @@ int q9_exec_module_stdout(const char *module, char **argv, char **environment,
 	if (path == 0) return -1;
 	saved_stdout = _os_dup(1);
 	if (saved_stdout < 0) return -1;
-	output_path = 0;
-	if (_os_create((char *)path, 2, &output_path, 0x03) != 0 || output_path == 0) {
+	created = 0;
+	if (_os_create((char *)path, 2, &created, 0x03) != 0 || created == 0) {
 		_os_close(saved_stdout);
 		return -1;
 	}
+	output_path = created;
 	if (_os_close(1) != 0) {
 		_os_close(output_path);
 		_os_dup(saved_stdout);
