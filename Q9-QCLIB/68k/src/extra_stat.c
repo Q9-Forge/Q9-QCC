@@ -3,7 +3,7 @@
  * Description: stat(2) for RBF files: fills struct stat (UNIX/stat.h) from
  *              the file descriptor sector (I$GetStt SS_FD).
  * Owner:       afoe, cla
- * Version:     1.1
+ * Version:     1.2
  * Date:        2026-11-15
  *
  * Edition History:
@@ -12,13 +12,15 @@
  *                         until qclib converts FD dates (plan K2).
  *   2   2026-11-15  cla   st_mtime/st_atime from FD_DAT, st_ctime from
  *                         FD_CREAT (qt_days, extra_ctime.c).
+ *   3   2026-12-02  cla   The day number comes from q9_time_days in
+ *                         ../../common/time.c.
  *****************************************************************************/
 #include <types.h>
 #include <modes.h>
 #include <rbf.h>
 #include <UNIX/stat.h>
 
-long qt_days(long y, long m, long d);      /* extra_ctime.c */
+long q9_time_days(long y, long m, long d);  /* ../../common/time.c */
 
 /* Function: qf_fdtime
  * time_t of an FD date: year since 1900, month, day, hour, minute.
@@ -28,7 +30,7 @@ long qf_fdtime(int y, int m, int d, int h, int mi)
 {
     if (m < 1 || m > 12 || d < 1)
         return 0;
-    return (qt_days(y + 1900, m, d) * 86400) + h * 3600L + mi * 60L;
+    return (q9_time_days(y + 1900, m, d) * 86400) + h * 3600L + mi * 60L;
 }
 
 /* Function: qf_stat

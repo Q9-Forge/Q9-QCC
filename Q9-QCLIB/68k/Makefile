@@ -4,7 +4,7 @@
 # Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
 #              q9_start.r.
 # Owner:       afoe / cla
-# Version:     0.27
+# Version:     0.28
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -21,6 +21,7 @@
 # 26-12-02| 0.25| string functions from ../common/string.c (str.a/str.c removed)           | cla
 # 26-12-02| 0.26| inet functions from ../common/inet.c (new on 68k)                        | cla
 # 26-12-02| 0.27| XDR memory streams from ../common/xdr.c (new on 68k)                     | cla
+# 26-12-02| 0.28| time conversions from ../common/time.c                                   | cla
 #---------+-----+--------------------------------------------------------------------------+------
 #
 #   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
@@ -46,6 +47,7 @@ ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a)
        build/adp_string.r \
        build/adp_inet.r \
        build/adp_xdr.r \
+       build/adp_time.r \
        build/extra_file_c.r \
        build/extra_chown_c.r \
        build/extra_chmod_c.r \
@@ -63,6 +65,7 @@ ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a)
        build/common_string.r \
        build/common_inet.r \
        build/common_xdr.r \
+       build/common_time.r \
        build/printf.r build/printf_c.r build/file.r build/file_c.r \
               build/mem.r build/mem_c.r \
        build/iob.r build/q9call.r

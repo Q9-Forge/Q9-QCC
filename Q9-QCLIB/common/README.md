@@ -14,7 +14,7 @@ On 68k each public function gets a register-ABI adapter; on x86 the functions ar
 directly. Files: `search.c` (`qsort`, `bsearch`), `ctype.c` (classification, `tolower`, `toupper`),
 `stdlib.c` (`strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs`), `string.c` (12 string and
 memory functions), `string_more.c` (the string functions that 68k has in assembler; x86 only),
-`inet.c` (byte order, `inet_addr`, `inet_ntoa`), `xdr.c` (XDR memory streams).
+`inet.c` (byte order, `inet_addr`, `inet_ntoa`), `xdr.c` (XDR memory streams), `time.c` (time conversions).
 
 ---
 
