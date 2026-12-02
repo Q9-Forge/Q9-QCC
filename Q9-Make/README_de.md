@@ -105,7 +105,7 @@ Abschnitt angelegt, z. B. `[ACA]`, `[ACI]`,
 `[AQQ]` oder `[QQQ]`.
 Gemeinsame Toolchainwerte stehen in `[global]`; jeder Konfigurationsabschnitt
 enthaelt seine eigenen Compiler-/Target-Werte. Das Projekt-`q9makefile` hat
-dieselben Abschnittsnamen fuer seine Regeln. Die gemeinsame Datei des Q9-SDK
+dieselben Abschnittsnamen fuer seine Regeln. Die gemeinsame Datei des Q9SDK
 ist `$Q9SDK/Q9/SYS/qmake.conf`, eine Datei für alle Entwicklungssysteme. Ist
 `Q9SDK` gesetzt, lädt qmake auf macOS, Linux und Windows zuerst diese Datei;
 auf Q9 selbst lädt es `/dd/SYS/qmake.conf`, wohin der Image-Bau dieselbe Datei
