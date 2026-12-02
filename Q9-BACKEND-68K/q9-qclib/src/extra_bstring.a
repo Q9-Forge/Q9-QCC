@@ -1,0 +1,53 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_bstring.a
+*
+* Description: The BSD byte string functions bzero, bcopy and bcmp. bcopy and bcmp jump to
+*              memmove and memcmp, whose arguments are in the same places.
+* Owner:       afoe / cla
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-12-02| 0.10| Initial version                                                          | cla
+*---------+-----+--------------------------------------------------------------------------+------
+         psect qbstring,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    bzero
+* Description: Set a memory area to zero.
+* Parameter:   d0: area; d1: byte count
+* Return:      none
+*-------------------------------------------------------------------------------------------------
+bzero:
+         movea.l d0,a0
+         tst.l   d1
+         beq.s   bz_done
+bz_loop
+         clr.b   (a0)+
+         subq.l  #1,d1
+         bne.s   bz_loop
+bz_done
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    bcopy
+* Description: Copy a memory area, overlapping areas allowed; source comes first.
+* Parameter:   d0: source; d1: destination; 4(sp): byte count
+* Return:      none
+*-------------------------------------------------------------------------------------------------
+bcopy:
+         exg     d0,d1                          * memmove takes the destination first
+         bra     memmove
+
+*-------------------------------------------------------------------------------------------------
+* Function:    bcmp
+* Description: Compare two memory areas.
+* Parameter:   d0: first area; d1: second area; 4(sp): byte count
+* Return:      d0: 0 if equal, otherwise not 0
+*-------------------------------------------------------------------------------------------------
+bcmp:
+         bra     memcmp
+         ends
