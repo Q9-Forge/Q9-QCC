@@ -49,8 +49,8 @@ From the repository root qmake builds and stages the host tools and the Q9
 modules that QCC can currently build itself:
 
 ```sh
-Q9-SDK/macOS/ARM64/CMDS/qmake -P ACA -DQ9SDK=<sdk-root> all
-Q9-SDK/macOS/ARM64/CMDS/qmake -P ACA -DQ9SDK=<sdk-root> all-qcc
+Q9SDK/macOS/ARM64/CMDS/qmake -P ACA -DQ9SDK=<sdk-root> all
+Q9SDK/macOS/ARM64/CMDS/qmake -P ACA -DQ9SDK=<sdk-root> all-qcc
 ```
 
 `all` builds qmake, qcc, qcpp, qcir, qir68k, qo68k, qost, qr68k and ql68k as
