@@ -5,7 +5,7 @@
  *              optimizer, the assembler and the linker as one configurable pipeline, either on a
  *              development host or natively on Q9.
  * Owner:       afoe / cla
- * Version:     0.31
+ * Version:     0.32
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -24,6 +24,8 @@
  * 26-11-29| 0.30| Header layout as in all files, comments and messages in English, one      | cla
  *         |     | native-build switch, neutral target names                                |
  * 26-12-02| 0.31| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
+ * 26-12-04| 0.32| Native Q9-ARM64 stages (qirarm64/qrarm64/qlarm64 arguments), child       | ada
+ *         |     | environment renamed (stdlib.h defines _environ), bridge file copy        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -167,7 +169,7 @@ extern int q9_exec_module_stdout(const char *module, char **argv,
 #endif
 static char *q9_child_path_env[2];
 static char q9_child_path[] = "PATH=/dd/CMDS_QCC";
-static char **_environ;
+static char **q9_child_environ;
 
 /* The native driver currently supplies only PATH to child modules.  Until
  * environment import is implemented, its configuration and SDK locations
@@ -184,7 +186,7 @@ static char **_environ;
  *-------------------------------------------------------------------------------------------------*/
 static int q9_exec_argv(const char *module, char **argv)
 {
-	return q9_exec_module(module, argv, _environ);
+	return q9_exec_module(module, argv, q9_child_environ);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -199,7 +201,7 @@ static int q9_exec_argv(const char *module, char **argv)
  *-------------------------------------------------------------------------------------------------*/
 static int q9_exec_stdout(const char *module, char **argv, const char *path)
 {
-	return q9_exec_module_stdout(module, argv, _environ, path);
+	return q9_exec_module_stdout(module, argv, q9_child_environ, path);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -238,12 +240,16 @@ static void q9_remove_files(const char *f1, const char *f2, const char *f3, cons
  *-------------------------------------------------------------------------------------------------*/
 static int q9_copy_file(const char *source, const char *destination)
 {
+#if defined(QCC_NATIVE_FILE_COPY)
+	return q9_native_copy(source, destination);
+#else
 	char *copy_argv[4];
 	copy_argv[0] = "copy";
 	copy_argv[1] = (char *)source;
 	copy_argv[2] = (char *)destination;
 	copy_argv[3] = NULL;
 	return q9_exec_argv("copy", copy_argv);
+#endif
 }
 #else
 /*-------------------------------------------------------------------------------------------------
@@ -526,7 +532,7 @@ int main(int argc, char **argv)
 	#if defined(QCC_NATIVE)
 	q9_child_path_env[0] = q9_child_path;
 	q9_child_path_env[1] = NULL;
-	_environ = q9_child_path_env;
+	q9_child_environ = q9_child_path_env;
 	#endif
 	/* Select the target before reading configuration: the target block is
 	 * applied while the file is parsed.  The normal option loop below still
@@ -670,6 +676,7 @@ int main(int argc, char **argv)
 			cpp_n = 2;
 			if (source_debug) qcpp_argv[cpp_n++] = "-lines";
 			qcpp_argv[cpp_n++] = qcpp_include;
+			if (strcmp(target, "Q9-ARM64") == 0) qcpp_argv[cpp_n++] = "-D__Q9_ARM64__=1";
             for (cpp_i = 0; cpp_i < cpp_count; cpp_i++) qcpp_argv[cpp_n++] = cpp_options[cpp_i];
             qcpp_argv[cpp_n++] = (char *)input;
             qcpp_argv[cpp_n++] = qcpp_output;
@@ -791,14 +798,19 @@ int main(int argc, char **argv)
 			#if defined(QCC_NATIVE)
 			{
 				char *stage_argv[7];
-				char stage_in[TEXT]; char stage_out[TEXT];
+				char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
 				int sa;
 				sprintf(stage_in, "%s/output.ir", tmpdir);
 				sprintf(stage_out, "%s/output.s68k", tmpdir);
 				stage_argv[0] = (char *)backend; stage_argv[1] = stage_in;
 				stage_argv[2] = stage_out; stage_argv[3] = "-native";
 				sa = 4;
-				if (large_data) {
+				if (strcmp(target, "Q9-ARM64") == 0) {
+					sprintf(cpu_arg, "-mcpu=%s", cpu);
+					stage_argv[3] = "-target=q9";
+					stage_argv[sa++] = cpu_arg;
+					stage_argv[sa++] = "-part";
+				} else if (large_data) {
 					stage_argv[sa++] = "-largedata";
 					stage_argv[sa++] = "-remotedata";
 				}
@@ -831,13 +843,18 @@ int main(int argc, char **argv)
 			if (object_only) {
 				#if defined(QCC_NATIVE)
 				{
-					char *stage_argv[4];
-					char stage_in[TEXT]; char stage_out[TEXT];
+					char *stage_argv[5];
+					char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
 					int stage_status;
 					sprintf(stage_in, "%s/%s", tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k");
 					sprintf(stage_out, "%s/output.r", tmpdir);
 					stage_argv[0] = (char *)assembler; stage_argv[1] = stage_in;
 					stage_argv[2] = stage_out; stage_argv[3] = NULL;
+					if (strcmp(target, "Q9-ARM64") == 0) {
+						sprintf(cpu_arg, "-mcpu=%s", cpu);
+						stage_argv[3] = cpu_arg;
+						stage_argv[4] = NULL;
+					}
 					stage_status = q9_exec_argv(assembler, stage_argv);
 					if (stage_status != 0) {
 						if (stage_status < 0)
@@ -885,12 +902,16 @@ int main(int argc, char **argv)
 		/*--- stage 3: backend ---------------------------------------------------------------*/
 		#if defined(QCC_NATIVE)
 		{
-			char *stage_argv[7]; char stage_in[TEXT]; char stage_out[TEXT];
+			char *stage_argv[7]; char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
 			int sa;
 			sprintf(stage_in, "%s/output.ir", tmpdir); sprintf(stage_out, "%s/output.s68k", tmpdir);
 			stage_argv[0] = (char *)backend; stage_argv[1] = stage_in; stage_argv[2] = stage_out; stage_argv[3] = "-native";
 			sa = 4;
-			if (large_data) {
+			if (strcmp(target, "Q9-ARM64") == 0) {
+				sprintf(cpu_arg, "-mcpu=%s", cpu);
+				stage_argv[3] = "-target=q9";
+				stage_argv[sa++] = cpu_arg;
+			} else if (large_data) {
 				stage_argv[sa++] = "-largedata";
 				stage_argv[sa++] = "-remotedata";
 			}
@@ -921,9 +942,14 @@ int main(int argc, char **argv)
 		/*--- stage 5: assembler -------------------------------------------------------------*/
 		#if defined(QCC_NATIVE)
 		{
-			char *stage_argv[4]; char stage_in[TEXT]; char stage_out[TEXT];
+			char *stage_argv[5]; char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
 			sprintf(stage_in, "%s/%s", tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k"); sprintf(stage_out, "%s/output.r", tmpdir);
 			stage_argv[0] = (char *)assembler; stage_argv[1] = stage_in; stage_argv[2] = stage_out; stage_argv[3] = NULL;
+			if (strcmp(target, "Q9-ARM64") == 0) {
+				sprintf(cpu_arg, "-mcpu=%s", cpu);
+				stage_argv[3] = cpu_arg;
+				stage_argv[4] = NULL;
+			}
 			if (q9_exec_argv(assembler, stage_argv) != 0) { fprintf(stderr, "qcc: qr68k failed\n"); return 4; }
 		}
 		#else
@@ -952,6 +978,26 @@ int main(int argc, char **argv)
 			sprintf(qclib_arg, "-l=%s/qclib.l", libdir);
 			sprintf(stage_in, "%s/output.r", tmpdir);
 			sprintf(stage_out, "-O=%s", output[0] != '\0' ? output : "output.mod");
+			if (strcmp(target, "Q9-ARM64") == 0) {
+				/* qlarm64 [-s stack] -o out [q9_start.r] output.r -l qclib.l */
+				sprintf(qclib_arg, "%s/qclib.l", libdir);
+				stage_argv[sidx++] = (char *)linker;
+				if (stack_size[0] != '\0') {
+					stage_argv[sidx++] = "-s";
+					stage_argv[sidx++] = stack_size;
+				}
+				stage_argv[sidx++] = "-o";
+				stage_argv[sidx++] = output[0] != '\0' ? output : "output.mod";
+				if (!standalone) stage_argv[sidx++] = cstart_path;
+				stage_argv[sidx++] = stage_in;
+				stage_argv[sidx++] = "-l";
+				stage_argv[sidx++] = qclib_arg;
+				stage_argv[sidx] = NULL;
+				if (q9_exec_argv(linker, stage_argv) != 0) {
+					fprintf(stderr, "qcc: qlarm64 failed\n");
+					return 4;
+				}
+			} else {
 			stage_argv[sidx++] = (char *)linker;
 			if (!standalone) stage_argv[sidx++] = cstart_path;
 			stage_argv[sidx++] = stage_in;
@@ -971,6 +1017,7 @@ int main(int argc, char **argv)
 			if (q9_exec_argv(linker, stage_argv) != 0) {
 				fprintf(stderr, "qcc: ql68k failed\n");
 				return 4;
+			}
 			}
 		}
 		#else
