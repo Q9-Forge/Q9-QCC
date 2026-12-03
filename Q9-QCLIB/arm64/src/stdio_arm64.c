@@ -6,7 +6,7 @@
  *              Q9-OS ARM64 I/O system calls (Q9A_I_OPEN, Q9A_I_CREATE, Q9A_I_READ, Q9A_I_WRITE,
  *              Q9A_I_SEEK, Q9A_I_CLOSE).
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -15,6 +15,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-03| 0.10| Initial ARM64 stdio runtime                                              | agy
+ * 26-12-03| 0.11| fread/fwrite split blocks into calls of at most Q9A_IO_MAX bytes        | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
@@ -38,6 +39,7 @@ extern int q9a_svc3_ipi(int code, int a, const void *b, int c);
 #define Q9A_PERM_DEFAULT 0x113
 
 #define Q9A_MAX_FILES    16
+#define Q9A_IO_MAX       4096  /* the kernel rejects a larger read or write (E$Param) */
 
 struct q9a_file {
 	int used;
@@ -150,14 +152,16 @@ size_t fread(void *buf, size_t size, size_t count, FILE *fp) {
 		done = 1;
 		f->pos++;
 	}
-	if (done < total) {
-		n = q9a_svc3_ipi(Q9A_I_READ, f->path, dst + done, (int)(total - done));
+	while (done < total) {
+		size_t part = total - done > Q9A_IO_MAX ? Q9A_IO_MAX : total - done;
+		n = q9a_svc3_ipi(Q9A_I_READ, f->path, dst + done, (int)part);
 		if (n <= 0) {
 			f->eof = 1;
-		} else {
-			done += (size_t)n;
-			f->pos += (long)n;
+			break;
 		}
+		done += (size_t)n;
+		f->pos += (long)n;
+		if ((size_t)n < part) break;   /* short read: no more data available now */
 	}
 	return size > 0 ? (done / size) : 0;
 }
@@ -165,15 +169,22 @@ size_t fread(void *buf, size_t size, size_t count, FILE *fp) {
 size_t fwrite(const void *buf, size_t size, size_t count, FILE *fp) {
 	struct q9a_file *f = (struct q9a_file *)fp;
 	size_t total = size * count;
+	const char *src = (const char *)buf;
+	size_t done = 0;
 	int n;
 	if (f == NULL || !f->used || total == 0) return 0;
-	n = q9a_svc3_ipi(Q9A_I_WRITE, f->path, buf, (int)total);
-	if (n < 0) {
-		f->err = 1;
-		return 0;
+	while (done < total) {
+		size_t part = total - done > Q9A_IO_MAX ? Q9A_IO_MAX : total - done;
+		n = q9a_svc3_ipi(Q9A_I_WRITE, f->path, src + done, (int)part);
+		if (n < 0) {
+			f->err = 1;
+			break;
+		}
+		done += (size_t)n;
+		f->pos += (long)n;
+		if ((size_t)n < part) break;
 	}
-	f->pos += (long)n;
-	return size > 0 ? ((size_t)n / size) : 0;
+	return size > 0 ? (done / size) : 0;
 }
 
 int fgetc(FILE *fp) {
