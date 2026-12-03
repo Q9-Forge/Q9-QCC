@@ -8492,7 +8492,10 @@ void tc_call(const char* start, const char* end) {
 	} else if (tcEq(tcCallName[frame], "putuint")) {
 		printf("PRINTU\n");
 		tcLastWasPrint = 1;
-	} else if (tcEq(tcCallName[frame], "putchar")) {
+	} else if (tcEq(tcCallName[frame], "putchar") && tcLookupFunction("putchar") < 0) {
+		/* Built-in output only without a declaration: a program that declares putchar
+		   (stdio.h) calls the library, which turns a line end into CR LF on a terminal
+		   and follows a reopened stdout; the built-in writes the byte to path 1 as is. */
 		printf("PRINTC\n");
 		tcLastWasPrint = 1;
 	} else {
