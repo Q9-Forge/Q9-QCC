@@ -33,7 +33,23 @@ Speicher. Ursache sind überall feste Felder für den schlimmsten Fall.
 | 4 | ql68k | Ein- und Ausgabepuffer in der tatsächlichen Größe der Dateien | Summe der Eingaben plus Modul |
 | 5 | qcpp | Quelltext-Arena wächst bei Bedarf | Größe des Quelltexts |
 
-## 3. Prüfung
+## 3. Methode
+
+- **realloc mit Verdoppeln** für Puffer, die nur über Positionen angesprochen werden: Code- und
+  Datenpuffer von qr68k, Ein- und Ausgabepuffer von ql68k, der Quelltext von qcpp. Klein anfangen,
+  bei Bedarf verdoppeln.
+- **Arena aus festen Blöcken**, wo Zeiger in den Speicher zeigen (die IR-Befehle von qir68k halten
+  Zeiger auf ihre Argumenttexte): Ein voller Block bekommt einen Nachfolger, nichts wird verschoben,
+  die Zeiger bleiben gültig. realloc würde den Puffer verschieben und die alten Zeiger ins Leere
+  zeigen lassen.
+- **Streaming je Funktion** zusätzlich in qir68k: Verdoppeln braucht kurz alten und neuen Block
+  gleichzeitig (ein wachsender 8-MB-Puffer kurz 24 MB, und zusammenhängend); das scheitert bei
+  16 MB und zersplittertem Speicher früh.
+- **Der Stack bleibt fest:** Seine Größe steht beim Linken im Modulkopf (`-M=`) und kann nicht
+  wachsen; passend wählen, messen (qcir hat wegen des rekursiven Parsers 1 MB) und einen Überlauf
+  melden statt abzustürzen.
+
+## 4. Prüfung
 
 - Ausgaben byte-gleich zu vorher: `qcpp_68k.sh`, `ql68_68k.sh`, `qccb_68k.sh`, Selbstübersetzung,
   `Q9-PARSEC/runtests.sh`, Golden der Bibliothek.
@@ -41,7 +57,7 @@ Speicher. Ursache sind überall feste Felder für den schlimmsten Fall.
   (`/usr/bin/time -l`) mit einer großen Eingabe (`qcc_p.c`, rund 162 000 IR-Zeilen).
 - Auf dem Ziel: `qr68k` läuft auf dem Q9; die ganze Kette übersetzt eine große Datei.
 
-## 4. Verhältnis zum Plan der Aufrufkonvention
+## 5. Verhältnis zum Plan der Aufrufkonvention
 
 Die beiden Vorhaben sind unabhängig (dieser Plan ändert die Werkzeuge, der andere die
 Codeerzeugung). Vorschlag: diesen Plan zuerst, weil er klein ist, sofort auf dem Ziel wirkt und die

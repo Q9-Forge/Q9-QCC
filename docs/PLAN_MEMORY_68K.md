@@ -33,7 +33,21 @@ cause is the same everywhere: fixed arrays for the worst case.
 | 4 | ql68k | input and output buffers in the actual size of the files | sum of the inputs plus the module |
 | 5 | qcpp | the source arena grows when needed | size of the source |
 
-## 3. Checks
+## 3. Method
+
+- **realloc with doubling** for buffers that are only addressed by offsets: code and data buffers
+  of qr68k, input and output buffers of ql68k, the source of qcpp. Start small, double when full.
+- **Arena of fixed blocks** where pointers point into the memory (the IR instructions of qir68k
+  keep pointers to their argument texts): a full block gets a successor, nothing moves, so the
+  pointers stay valid. realloc would move the buffer and leave the old pointers dangling.
+- **Streaming per function** in qir68k on top: doubling briefly needs the old and the new block
+  at the same time (a growing 8 MB buffer needs 24 MB for a moment, and contiguous), which fails
+  early on 16 MB with fragmented memory.
+- **The stack stays fixed:** its size is set at link time (`-M=`, module header) and cannot
+  grow; choose it to fit, measure it (qcir has 1 MB because of its recursive parser) and report
+  an overflow instead of crashing.
+
+## 4. Checks
 
 - Output byte-identical to before: `qcpp_68k.sh`, `ql68_68k.sh`, `qccb_68k.sh`, self-translation,
   `Q9-PARSEC/runtests.sh`, golden files of the library.
@@ -41,7 +55,7 @@ cause is the same everywhere: fixed arrays for the worst case.
   (`/usr/bin/time -l`) with a large input (`qcc_p.c`, about 162 000 IR lines).
 - On the target: `qr68k` runs on the Q9; the whole chain translates a large file.
 
-## 4. Relation to the calling-convention plan
+## 5. Relation to the calling-convention plan
 
 The two projects are independent (this plan changes the tools, the other one the code
 generation). Proposal: this plan first, because it is small, has an immediate effect on the target
