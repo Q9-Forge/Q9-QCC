@@ -20,10 +20,13 @@ TOOLCHAIN_FILE = ../Q9-Make/toolchains/qmake.conf
 
 [ACA]
 all: mac
-mac: $(HOST_OUTPUT_DIR)/qirarm64 $(HOST_OUTPUT_DIR)/qrarm64 $(HOST_OUTPUT_DIR)/qlarm64
+mac: $(HOST_OUTPUT_DIR)/qirarm64 $(HOST_OUTPUT_DIR)/qoarm64 $(HOST_OUTPUT_DIR)/qrarm64 $(HOST_OUTPUT_DIR)/qlarm64
 
 $(HOST_OUTPUT_DIR)/qirarm64: q9-qirarm64/src/qcc_arm64_backend_c.cpp
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) -x c $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$@" "$<"
+
+$(HOST_OUTPUT_DIR)/qoarm64: q9-qoarm64/src/qoarm64.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) -std=c11 -O2 -Wall -Wextra -o "$@" "$<"
 
 $(HOST_OUTPUT_DIR)/qrarm64: q9-qrarm64/src/qrarm64.c include/q9_rof64.h
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) -std=c11 -O2 -Wall -Wextra -Iinclude -o "$@" q9-qrarm64/src/qrarm64.c
@@ -32,14 +35,17 @@ $(HOST_OUTPUT_DIR)/qlarm64: q9-qlarm64/src/qlarm64.c include/q9_rof64.h
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) -std=c11 -O2 -Wall -Wextra -Iinclude -o "$@" q9-qlarm64/src/qlarm64.c
 
 clean:
-	rm -f "$(HOST_OUTPUT_DIR)/qirarm64" "$(HOST_OUTPUT_DIR)/qrarm64" "$(HOST_OUTPUT_DIR)/qlarm64"
+	rm -f "$(HOST_OUTPUT_DIR)/qirarm64" "$(HOST_OUTPUT_DIR)/qoarm64" "$(HOST_OUTPUT_DIR)/qrarm64" "$(HOST_OUTPUT_DIR)/qlarm64"
 
 [RGR]
 all: raspberry64
-raspberry64: $(HOST_OUTPUT_DIR)/qirarm64 $(HOST_OUTPUT_DIR)/qrarm64 $(HOST_OUTPUT_DIR)/qlarm64
+raspberry64: $(HOST_OUTPUT_DIR)/qirarm64 $(HOST_OUTPUT_DIR)/qoarm64 $(HOST_OUTPUT_DIR)/qrarm64 $(HOST_OUTPUT_DIR)/qlarm64
 
 $(HOST_OUTPUT_DIR)/qirarm64: q9-qirarm64/src/qcc_arm64_backend_c.cpp
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) -x c $(HOST_CFLAGS) -O2 -Wall -Wextra -o "$@" "$<"
+
+$(HOST_OUTPUT_DIR)/qoarm64: q9-qoarm64/src/qoarm64.c
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) -std=c11 -O2 -Wall -Wextra -o "$@" "$<"
 
 $(HOST_OUTPUT_DIR)/qrarm64: q9-qrarm64/src/qrarm64.c include/q9_rof64.h
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) -std=c11 -O2 -Wall -Wextra -Iinclude -o "$@" q9-qrarm64/src/qrarm64.c
@@ -48,4 +54,4 @@ $(HOST_OUTPUT_DIR)/qlarm64: q9-qlarm64/src/qlarm64.c include/q9_rof64.h
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) -std=c11 -O2 -Wall -Wextra -Iinclude -o "$@" q9-qlarm64/src/qlarm64.c
 
 clean:
-	rm -f "$(HOST_OUTPUT_DIR)/qirarm64" "$(HOST_OUTPUT_DIR)/qrarm64" "$(HOST_OUTPUT_DIR)/qlarm64"
+	rm -f "$(HOST_OUTPUT_DIR)/qirarm64" "$(HOST_OUTPUT_DIR)/qoarm64" "$(HOST_OUTPUT_DIR)/qrarm64" "$(HOST_OUTPUT_DIR)/qlarm64"
