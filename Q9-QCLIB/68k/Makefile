@@ -22,6 +22,7 @@
 # 26-12-02| 0.26| inet functions from ../common/inet.c (new on 68k)                        | cla
 # 26-12-02| 0.27| XDR memory streams from ../common/xdr.c (new on 68k)                     | cla
 # 26-12-02| 0.28| time conversions from ../common/time.c                                   | cla
+# 26-12-03| 0.29| _os_getstat/_os_setstat (extra_getstat.a, picked up by the wildcard)     | cla
 # 26-12-03| 0.29| Target test tests/callback.c: library calls inside qsort/bsearch callbacks| ada
 #---------+-----+--------------------------------------------------------------------------+------
 #
