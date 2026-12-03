@@ -19,7 +19,7 @@
 #include <string.h>
 
 extern int q9a_svc1(int code, int a);
-extern void *q9a_svc1_retp(int code, int a);
+extern void *q9a_svc2_retp(int code, int a, int b);
 extern int q9a_svc2_pi(int code, const void *a, int b);
 
 #define Q9A_EXIT   17
@@ -37,14 +37,14 @@ void abort(void) {
 	exit(134);
 }
 
-/* Simple header-tagged allocator backed by Q9A_SRQMEM/Q9A_SRTMEM. */
+/* Simple header-tagged allocator backed by Q9A_SRQMEM(size, color=0) / Q9A_SRTMEM. */
 void *malloc(size_t size) {
 	size_t total;
 	void *res;
 	size_t *hdr;
 	if (size == 0) size = 1;
 	total = (size + 16 + 15) & ~(size_t)15;
-	res = q9a_svc1_retp(Q9A_SRQMEM, (int)total);
+	res = q9a_svc2_retp(Q9A_SRQMEM, (int)total, 0);
 	if (res == NULL) return NULL;
 	hdr = (size_t *)res;
 	hdr[0] = total;

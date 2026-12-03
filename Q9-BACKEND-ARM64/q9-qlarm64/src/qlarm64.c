@@ -749,12 +749,14 @@ static void linkAndEmit(const char* outPath, const char* modName, const char* en
 	bufAppend(&mod, modName, strlen(modName) + 1);
 	if (mod.len & 3u) bufAppendZero(&mod, 4u - (mod.len & 3u));
 
-	/* 7. Append m_idata table */
+	/* 7. Append m_idata table (pad dataAll to 4-byte multiple so count == idrefOff - idataOff - 8
+	   and idrefOff stays aligned as required by Q9-OS kernel_arm64/process_data.h). */
+	if (dataAll.len & 3u) bufAppendZero(&dataAll, 4u - (dataAll.len & 3u));
+	if (dataAll.len > totalDataSize) totalDataSize = ((uint32_t)dataAll.len + 15u) & ~15u;
 	idataOff = (uint32_t)mod.len;
 	bufPutLE32(&mod, 0);
 	bufPutLE32(&mod, (uint32_t)dataAll.len);
 	bufAppend(&mod, dataAll.data, dataAll.len);
-	if (mod.len & 3u) bufAppendZero(&mod, 4u - (mod.len & 3u));
 
 	/* 8. Append m_idref table (code_refs list + data_refs list) */
 	idrefOff = (uint32_t)mod.len;
@@ -830,7 +832,8 @@ static void linkAndEmit(const char* outPath, const char* modName, const char* en
 
 int main(int argc, char* argv[]) {
 	const char* outPath = "a.mod";
-	const char* modName = "prog";
+	const char* modName = NULL;
+	char derivedName[128];
 	const char* entryOverride = NULL;
 	uint32_t stackOverride = 0;
 	int showStats = 0;
@@ -873,6 +876,22 @@ int main(int argc, char* argv[]) {
 	}
 
 	if (inputs == 0) fatal("no input ROF64 object files");
+
+	if (modName == NULL) {
+		const char* base = strrchr(outPath, '/');
+		const char* dot;
+		size_t n;
+		base = base ? (base + 1) : outPath;
+		dot = strrchr(base, '.');
+		n = (dot != NULL && dot > base) ? (size_t)(dot - base) : strlen(base);
+		if (n == 0) { strcpy(derivedName, "prog"); }
+		else {
+			if (n >= sizeof(derivedName)) n = sizeof(derivedName) - 1;
+			memcpy(derivedName, base, n);
+			derivedName[n] = '\0';
+		}
+		modName = derivedName;
+	}
 
 	resolveLibraries();
 	linkAndEmit(outPath, modName, entryOverride, stackOverride, showStats);

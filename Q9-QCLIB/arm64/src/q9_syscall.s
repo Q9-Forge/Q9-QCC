@@ -42,6 +42,16 @@ q9a_svc2_pi:
 	svc	#0
 	ret
 
+	.globl q9a_svc2_retp
+q9a_svc2_retp:
+	mov	x8,x0
+	mov	x0,x1
+	mov	x1,x2
+	svc	#0
+	cmp	x0,#0
+	csel	x0,xzr,x0,lt
+	ret
+
 	.globl q9a_svc3
 	.globl q9a_svc3_pii
 	.globl q9a_svc3_ipi

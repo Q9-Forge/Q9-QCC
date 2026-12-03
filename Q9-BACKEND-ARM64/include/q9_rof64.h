@@ -58,7 +58,7 @@
 
 /* Default Q9 ARM64 module header attributes (matching Q9-OS kernel_arm64/MODULE_FORMAT.md) */
 #define ROF64_DEFAULT_TYLAN   0x0101u /* Program / Object */
-#define ROF64_DEFAULT_ATTREV  0xA000u /* Reentrant, rev 0 */
-#define ROF64_DEFAULT_STACK   4096u
+#define ROF64_DEFAULT_ATTREV  0x8000u /* Reentrant, user-state, rev 0 */
+#define ROF64_DEFAULT_STACK   8192u
 
 #endif /* Q9_ROF64_H */

@@ -817,7 +817,7 @@ static void emitFpOffsetAddr(FILE* o, const char* xdst, int off) {
 }
 
 static int paramSaveBytes(const Function* f) {
-	if (f->isVariadic) return 64; /* GR save area: x0..x7 at [x29,#-64..-8] */
+	if (f->isVariadic) return 0; /* x0..x7 saved contiguously above [x29,#16] */
 	{
 		int savedRegs = f->nargs < 8 ? f->nargs : 8;
 		return savedRegs * 16;
@@ -832,10 +832,12 @@ static int slotByteOffset(int n, const Function* f, int line) {
 	}
 	if (n < f->nargs) {
 		/* Standard AAPCS64 (aarch64-none-elf):
-		   args 0..7 arrive in x0..x7 and are saved below x29 in the prologue;
-		   args >= 8 arrive on the caller stack at [x29, #16 + 8*(n-8)]. */
+		   - Variadic functions save x0..x7 contiguously right below caller stack args,
+		     so every parameter n (0..infinity) lies at [x29, #16 + 8*n].
+		   - Non-variadic functions save x0..x(min(nargs,8)-1) below x29 and read
+		     args >= 8 from [x29, #16 + 8*(n-8)]. */
+		if (f->isVariadic) return 16 + 8 * n;
 		if (n >= 8) return 16 + 8 * (n - 8);
-		if (f->isVariadic) return -64 + 8 * n;
 		return -16 * (n + 1);
 	}
 	return -(paramSaveBytes(f) + 16 * (n - f->nargs + 1));
@@ -899,21 +901,11 @@ static void emitGlobalAddr(FILE* o, const char* xreg, int gi) {
 		fprintf(o, "\tadrp\t%s,%s@PAGE\n\tadd\t%s,%s,%s@PAGEOFF\n",
 			xreg, gsym, xreg, xreg, gsym);
 	} else {
-		/* Q9-OS ARM64 ABI: x28 holds the process private data base. */
-		if (!g->declOnly) {
-			int off = g->q9DataOff;
-			if (off == 0) {
-				fprintf(o, "\tmov\t%s,x28\n", xreg);
-			} else if (off <= 4095) {
-				fprintf(o, "\tadd\t%s,x28,#%d\n", xreg, off);
-			} else {
-				emitMovImm32(o, "w10", (unsigned int)off);
-				fprintf(o, "\tadd\t%s,x28,x10\n", xreg);
-			}
-		} else {
-			/* External global resolved by linker relative to x28. */
-			fprintf(o, "\tadd\t%s,x28,:lo12:%s\n", xreg, gsym);
-		}
+		/* Q9-OS ARM64 ABI: emit ADRP + ADD :lo12: for ALL globals (local and external)
+		   so the linker (qlarm64) resolves the true merged x28-relative page & offset
+		   across all object files and libraries (rewriting ADRP to ADD Xd,X28,#page,LSL #12). */
+		fprintf(o, "\tadrp\t%s,%s\n\tadd\t%s,%s,:lo12:%s\n",
+			xreg, gsym, xreg, xreg, gsym);
 	}
 }
 
@@ -1062,13 +1054,16 @@ static void emitFunction(FILE* o, Function* f) {
 	if (!f->isStatic) fprintf(o, "\t.globl\t%s%s\n", fpfx, f->name);
 	fprintf(o, "%s%s:\n", fpfx, f->name);
 	if (f->conv != FUNC_ATTR_CONV_NAKED) {
+		if (f->isVariadic) {
+			/* Save x0..x7 contiguously right below caller stack args so va_list is a
+			   simple 64-bit pointer usable across helper functions (vfprintf/vsprintf). */
+			fputs("\tsub\tsp,sp,#64\n"
+			      "\tstp\tx0,x1,[sp,#0]\n\tstp\tx2,x3,[sp,#16]\n"
+			      "\tstp\tx4,x5,[sp,#32]\n\tstp\tx6,x7,[sp,#48]\n", o);
+		}
 		fputs("\tstp\tx29,x30,[sp,#-16]!\n\tmov\tx29,sp\n", o);
 		emitSubSp(o, f->frameBytes);
-		/* Save incoming AAPCS64 register arguments x0..x7 into the frame. */
-		if (f->isVariadic) {
-			fputs("\tstp\tx0,x1,[x29,#-64]\n\tstp\tx2,x3,[x29,#-48]\n"
-			      "\tstp\tx4,x5,[x29,#-32]\n\tstp\tx6,x7,[x29,#-16]\n", o);
-		} else {
+		if (!f->isVariadic) {
 			int ai;
 			int savedRegs = f->nargs < 8 ? f->nargs : 8;
 			for (ai = 0; ai < savedRegs; ai++) {
@@ -1134,21 +1129,19 @@ static void emitFunction(FILE* o, Function* f) {
 			/* Standard AAPCS64 passes variadic arguments in source order (x0..x7, then
 			   ascending 8-byte stack slots). No stack reversal is needed. */
 		} else if (strcmp(op, "VASTART") == 0 && x->argc == 2) {
+			/* Store real 64-bit pointer to the first variadic argument slot [x29,#16+8*(last+1)]. */
 			int apOff = slotByteOffset(number(x->args[0], x->line), f, x->line);
 			int lastSlot = number(x->args[1], x->line);
-			emitMovImm32(o, "w0", (unsigned int)(lastSlot + 1));
-			emitStoreFpSlot(o, "", "w0", apOff);
+			emitFpOffsetAddr(o, "x0", 16 + 8 * (lastSlot + 1));
+			emitStoreFpSlot(o, "", "x0", apOff);
 		} else if (strcmp(op, "VAARG") == 0 && x->argc == 2) {
-			/* Standard AAPCS64 (aarch64-none-elf):
-			   idx < 8  => GR save area at [x29, #-64 + 8*idx]
-			   idx >= 8 => caller stack at [x29, #16 + 8*(idx-8)] == [x29, #-48 + 8*idx]. */
+			/* Load 64-bit va_list cursor pointer, advance by 8 bytes, dereference.
+			   Works both directly in variadic functions and in helpers like vfprintf(ap). */
 			int apOff = slotByteOffset(number(x->args[0], x->line), f, x->line);
 			const char* tag = x->args[1];
-			emitLoadFpSlot(o, "", "w0", apOff);
-			fputs("\tsub\tx9,x29,#64\n\tsub\tx10,x29,#48\n\tcmp\tw0,#8\n\tcsel\tx9,x9,x10,lt\n"
-			      "\tadd\tx9,x9,w0,sxtw #3\n", o);
-			fputs("\tadd\tw1,w0,#1\n", o);
-			emitStoreFpSlot(o, "", "w1", apOff);
+			emitLoadFpSlot(o, "", "x9", apOff);
+			fputs("\tadd\tx10,x9,#8\n", o);
+			emitStoreFpSlot(o, "", "x10", apOff);
 			if (strcmp(tag, "d") == 0 || strcmp(tag, "q") == 0) {
 				fputs("\tldr\tx9,[x9]\n\tldr\tx0,[x9]\n", o);
 				push(o, "x0");
@@ -1550,6 +1543,8 @@ static void emitFunction(FILE* o, Function* f) {
 			if (strcmp(op, "RETP") == 0) pop(o, "x0"); else pop(o, "w0");
 			if (f->conv == FUNC_ATTR_CONV_NAKED) {
 				fputs("\tret\n", o);
+			} else if (f->isVariadic) {
+				fputs("\tmov\tsp,x29\n\tldp\tx29,x30,[sp],#16\n\tadd\tsp,sp,#64\n\tret\n", o);
 			} else {
 				fputs("\tmov\tsp,x29\n\tldp\tx29,x30,[sp],#16\n\tret\n", o);
 			}
