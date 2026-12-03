@@ -5,7 +5,7 @@
  *              (found and not found). The output lines start with "CASE" so that
  *              tests/libc68k.sh can compare them with the host libc.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -14,6 +14,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-02| 0.10| Initial version                                                          | cla
+ * 26-12-03| 0.11| by_text calls strcmp again (KNOWN_BUGS 14 fixed)                         | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -63,24 +64,14 @@ int by_key(const void *a, const void *b)
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    by_text
- * Description: Compare two string pointers (without strcmp, see below).
+ * Description: Compare two string pointers with strcmp.
  * Parameter:   const void *a, const void *b          elements (char *)
  * Return:      int                                   < 0, 0 or > 0
  *-------------------------------------------------------------------------------------------------*/
 int by_text(const void *a, const void *b)
 {
-    const char *x;
-    const char *y;
-
-    /* compared by hand: tests/libc68k.sh builds with -largedata, and there a library call
-       inside the callback ends the program (docs/KNOWN_BUGS.md, entry 14) */
-    x = *(char * const *) a;
-    y = *(char * const *) b;
-    while (*x != 0 && *x == *y) {
-        x++;
-        y++;
-    }
-    return (*x & 255) - (*y & 255);
+    /* strcmp inside the callback: works since the fix of docs/KNOWN_BUGS.md, entry 14 */
+    return strcmp(*(char * const *) a, *(char * const *) b);
 }
 
 /*-------------------------------------------------------------------------------------------------
