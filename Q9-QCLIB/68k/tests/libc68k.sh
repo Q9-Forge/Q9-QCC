@@ -15,7 +15,7 @@
 #              Exit code: 0 identical output, 1 difference or run error, 2 setup error,
 #              77 skipped.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -25,6 +25,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-09-18| 0.10| Initial version                                                          | afoe
 # 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+# 26-12-03| 0.21| Start the network for tests with the marker QCLIB_NEEDS_NET              | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 SOURCE="${1:-}"
@@ -107,8 +108,20 @@ echo "  ok ($(wc -c < "$WORK/q9_libctest" | tr -d ' ') bytes)"
 echo "== 3/4 run it in the emulator =="
 q9_image_copy "$WORK/img.hda" || die "image copy failed"
 q9_image_put "$WORK/img.hda" "$WORK/q9_libctest" /CMDS/q9_libctest || die "ToolShed copy failed"
+# A test that uses the network (marker QCLIB_NEEDS_NET in the source) first starts the network
+# stack of the image: interface database, network modules, buffers, interfaces.
+: > "$WORK/body.exp"
+if grep -q QCLIB_NEEDS_NET "$SOURCE"; then
+	cat > "$WORK/body.exp" <<'EOF'
+send -s "/dd/SYS/loadidb; load /dd/netmods; mbinstall; ipstart; echo NET_UP\r"
+expect {
+	-re {[\r\n]NET_UP}         { }
+	timeout                   { send_log "\nTEST: NETWORK START TIMEOUT\n" }
+}
+EOF
+fi
 # Wait for the program's own last line, not for the prompt (still in the buffer after the login).
-cat > "$WORK/body.exp" <<'EOF'
+cat >> "$WORK/body.exp" <<'EOF'
 send -s "/dd/CMDS/q9_libctest\r"
 expect {
 	-re {CASE done}            { }
