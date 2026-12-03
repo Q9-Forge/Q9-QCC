@@ -33,7 +33,9 @@ sind am dringendsten.
 | 27 | ARM64: `long` und `long long` anders als bei clang | `sizeof(long)`; ein `long long`-Argument oder -Ergebnis | `long` hat 4 Byte (clang auf ARM64: 8); `long long` geht als Zeiger hinein und kommt über die globale Variable `__llRet` zurück statt in `x0`: Strukturen mit `long`, `printf("%ld")` und Aufrufe mit `long long` zwischen QCC- und clang-Code passen nicht zusammen | **still** |
 | 28 | Ganzzahl-Suffix `LL`/`ULL` | `long long v = 5LL;` | `FAIL`; ohne Suffix (`(long long)5`) geht es | **still** |
 | 29 | Member eines indizierten Members über einen Zeiger | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | Meldung „chained member access is not supported in this form“; `&a[i].m[k]` endet mit `FAIL` | gemeldet |
-| 30 | ARM64-`printf`: kein `%l` und keine Gleitkommazahlen | `printf("%ld %.1f", n, x)` | der Formatierer nimmt die falschen Argumente, der Prozess stürzt ab (`qoarm64 --stats`) | **still** |
+| 31 | Zeiger-Cast nach `long long` | `(long long)p` | Meldung „cannot cast a pointer to long long“; Umgehung `memcpy(&v, &p, sizeof(p))` | gemeldet |
+| 32 | `long long`- und `double`-Parameter und -Ergebnisse laufen über globale Variablen | `static int f(long long v)` in zwei Objektdateien eines Programms | `qlarm64: duplicate global symbol: __llArg_0` (auch `__dblArg_N`, `__llRet`); die globalen Variablen machen solche Funktionen außerdem nicht wiedereintrittsfähig. Umgehung: einen Zeiger übergeben | gemeldet |
+| 33 | ARM64: variadisches `long long`/`double` in zwei Konventionen | `printf("%lld", x)` | ein externer Aufruf (`CALLEXT`) übergibt den Wert in seinem 8-Byte-Platz (ein `double` in einem Allzweckregister, AAPCS64 will `v0`), `va_arg(ap, long long)` erwartet aber QCCs internen Zeiger und dereferenziert den Wert | **still** |
 
 ## Hinweise
 
@@ -82,6 +84,15 @@ des Namens.
 
 ## Behoben
 
+- **30 ARM64-`printf`: kein `%l` und keine Gleitkommazahlen** (2026-12-04): zwei Ursachen.
+  Der ARM64-Kernel von Q9-OS hatte FP/SIMD für EL0 nicht freigeschaltet (`CPACR_EL1.FPEN`),
+  jeder `double`-Befehl beendete den Prozess (ESR-Klasse 0x7); jetzt ist es freigeschaltet, und
+  `fpcr`, `fpsr` und `q0`–`q31` liegen im Frame jedes Prozesses (Q9-OS). Der Formatierer in
+  `Q9-QCLIB/arm64/src/stdio_arm64.c` 0.12 kann jetzt die Kennzeichen `- + Leerzeichen 0 #`,
+  Breite und Genauigkeit (auch `*`), `hh h l ll L` und `d i u o x X p c s n % e E f F g G`, mit
+  64-Bit-Ziffern und Rundung zur geraden Ziffer bei exaktem Gleichstand. `long long`/`double`
+  liest er aus dem rohen Argumentplatz (33), intern übergibt er sie per Zeiger (32). Geprüft:
+  16 printf-Fälle gleich mit der Host-libc, `qoarm64 --stats` gleich mit dem Host.
 - **25 ARM64: 32-Bit-Wert auf dem Stack als Zeiger gelesen** (2026-12-03): `qirarm64` legte
   einen 32-Bit-Wert mit `str w0` ab, ein Zeigervergleich holte ihn mit `ldr x1`; die obere
   Hälfte war alter Stack-Inhalt, `buf != NULL` in `printf` war für einen Nullzeiger wahr (Data

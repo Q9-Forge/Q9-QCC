@@ -33,7 +33,9 @@ these are the most urgent.
 | 27 | ARM64: `long` and `long long` differ from clang | `sizeof(long)`; a `long long` argument or result | `long` is 4 bytes (clang on ARM64: 8); `long long` goes by pointer and comes back through the global `__llRet` instead of in `x0`: structures with `long`, `printf("%ld")` and calls with `long long` between QCC and clang code do not match | **silent** |
 | 28 | Integer suffix `LL`/`ULL` | `long long v = 5LL;` | `FAIL`; without the suffix (`(long long)5`) it works | **silent** |
 | 29 | Member of an indexed member through a pointer | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | message "chained member access is not supported in this form"; `&a[i].m[k]` ends with `FAIL` | reported |
-| 30 | ARM64 `printf`: no `%l` and no floating point | `printf("%ld %.1f", n, x)` | the formatter takes the wrong arguments and the process faults (`qoarm64 --stats`) | **silent** |
+| 31 | Pointer cast to `long long` | `(long long)p` | message "cannot cast a pointer to long long"; workaround `memcpy(&v, &p, sizeof(p))` | reported |
+| 32 | `long long` and `double` parameters and results go through globals | `static int f(long long v)` in two object files of one program | `qlarm64: duplicate global symbol: __llArg_0` (also `__dblArg_N`, `__llRet`); the globals also make such functions non-reentrant. Workaround: pass a pointer | reported |
+| 33 | ARM64: variadic `long long`/`double` in two conventions | `printf("%lld", x)` | an external call (`CALLEXT`) passes the value in its 8-byte slot (a `double` in a general register, AAPCS64 wants `v0`), but `va_arg(ap, long long)` expects QCC's internal pointer and dereferences the value | **silent** |
 
 ## Notes
 
@@ -80,6 +82,15 @@ the name.
 
 ## Fixed
 
+- **30 ARM64 `printf`: no `%l` and no floating point** (2026-12-04): two causes. The Q9-OS
+  ARM64 kernel did not enable FP/SIMD for EL0 (`CPACR_EL1.FPEN`), so every `double` instruction
+  ended the process (ESR class 0x7); it now enables it and keeps `fpcr`, `fpsr` and `q0`–`q31`
+  in each process frame (Q9-OS). The formatter in `Q9-QCLIB/arm64/src/stdio_arm64.c` 0.12 now
+  handles flags `- + space 0 #`, width and precision (also `*`), `hh h l ll L`, and
+  `d i u o x X p c s n % e E f F g G`, with 64-bit digits and round half to even on exact
+  ties. It reads `long long`/`double` arguments from their raw slot (33) and passes values by
+  pointer internally (32). Checked: 16 printf cases identical to the host libc,
+  `qoarm64 --stats` identical to the host.
 - **25 ARM64: 32-bit stack value read as a pointer** (2026-12-03): `qirarm64` pushed a
   32-bit value with `str w0` and a pointer compare popped it with `ldr x1`; the upper half was
   stale stack, so `buf != NULL` in `printf` was true for a null pointer (data abort at
