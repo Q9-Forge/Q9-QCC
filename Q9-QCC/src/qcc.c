@@ -338,6 +338,7 @@ static void usage(const char *name)
 	printf("Usage: %s [options] input...\n", name);
 	printf("  --target NAME    target profile\n  --frontend NAME  frontend (default: c)\n");
 	printf("  --cpu TYPE       pass the CPU type to the matching tools\n");
+	printf("  -mcpu=TYPE       alias for --cpu TYPE (e.g. cortex-a72, apple-silicon)\n");
 	printf("  --dry-run        show the pipeline only\n  --print-config   show the configuration\n");
 	printf("  --emit-ir        stop after Q9 stack IR\n  --tmpdir DIR     intermediate directory\n");
 	printf("  -g               emit source line information\n");
@@ -576,6 +577,10 @@ int main(int argc, char **argv)
 			else { copy_text(output, argv[++i]); fwd_slashes(output); }
 			continue;
 		}
+		if (strncmp(argv[i], "-mcpu=", 6) == 0) {
+			copy_text(cpu, argv[i] + 6);
+			continue;
+		}
 		if (strcmp(argv[i], "--target") == 0 || strcmp(argv[i], "--frontend") == 0 || strcmp(argv[i], "--cpu") == 0) {
 			if (i + 1 >= argc) { fprintf(stderr, "qcc: option needs a value\n"); return 2; }
 			if (strcmp(argv[i], "--target") == 0) copy_text(target, argv[++i]);
@@ -690,6 +695,7 @@ int main(int argc, char **argv)
             cpp_argv[cpp_n++] = cpp_include;
             cpp_argv[cpp_n++] = "-I../Q9-DEFS/include";
             if (strcmp(target, "Q9-x86") == 0) cpp_argv[cpp_n++] = "-D__Q9_X86__=1";
+            if (strcmp(target, "Q9-ARM64") == 0) cpp_argv[cpp_n++] = "-D__Q9_ARM64__=1";
             cpp_argv[cpp_n++] = (char *)input;
             cpp_argv[cpp_n++] = cpp_output;
             cpp_argv[cpp_n] = NULL;
@@ -800,7 +806,10 @@ int main(int argc, char **argv)
 				if (q9_exec_argv(backend, stage_argv) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 			}
 			#else
-			sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir, large_data ? " -largedata -remotedata" : "");
+			if (strcmp(target, "Q9-ARM64") == 0)
+				sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s", backend, tmpdir, tmpdir, cpu);
+			else
+				sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir, large_data ? " -largedata -remotedata" : "");
 			if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 			#endif
 			if (optimizer[0] != '\0') {
@@ -839,8 +848,11 @@ int main(int argc, char **argv)
 					}
 				}
 				#else
-				sprintf(command, "%s %s/%s %s/output.r", assembler, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir);
-				if (q9_system(command) != 0) { fprintf(stderr, "qcc: qr68k failed\n"); return 4; }
+				if (strcmp(target, "Q9-ARM64") == 0)
+					sprintf(command, "%s %s/%s %s/output.r -mcpu=%s", assembler, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir, cpu);
+				else
+					sprintf(command, "%s %s/%s %s/output.r", assembler, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir);
+				if (q9_system(command) != 0) { fprintf(stderr, "qcc: assembler failed\n"); return 4; }
 				#endif
 			}
 			if (output[0] != '\0') {
@@ -886,7 +898,10 @@ int main(int argc, char **argv)
 			if (q9_exec_argv(backend, stage_argv) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 		}
 		#else
-		sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir, large_data ? " -largedata -remotedata" : "");
+		if (strcmp(target, "Q9-ARM64") == 0)
+			sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s", backend, tmpdir, tmpdir, cpu);
+		else
+			sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir, large_data ? " -largedata -remotedata" : "");
 		if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 		#endif
 		/*--- stage 4: optimizer (optional) --------------------------------------------------*/
@@ -912,8 +927,11 @@ int main(int argc, char **argv)
 			if (q9_exec_argv(assembler, stage_argv) != 0) { fprintf(stderr, "qcc: qr68k failed\n"); return 4; }
 		}
 		#else
-		sprintf(command, "%s %s/%s %s/output.r", assembler, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir);
-		if (q9_system(command) != 0) { fprintf(stderr, "qcc: qr68k failed\n"); return 4; }
+		if (strcmp(target, "Q9-ARM64") == 0)
+			sprintf(command, "%s %s/%s %s/output.r -mcpu=%s", assembler, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir, cpu);
+		else
+			sprintf(command, "%s %s/%s %s/output.r", assembler, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir);
+		if (q9_system(command) != 0) { fprintf(stderr, "qcc: assembler failed\n"); return 4; }
 		#endif
 		/*--- stage 6: linker ----------------------------------------------------------------*/
 		#if defined(QCC_NATIVE)
@@ -956,7 +974,43 @@ int main(int argc, char **argv)
 			}
 		}
 		#else
-		{
+		if (strcmp(target, "Q9-ARM64") == 0) {
+			const char *libdir;
+			const char *sdk_base;
+			char libdir_default[TEXT * 2];
+			char start_path[TEXT * 2];
+			char lib_path[TEXT * 2];
+			char opt_start[TEXT * 2];
+			char opt_lib[TEXT * 2];
+			char opt_stack[TEXT];
+			FILE *probe;
+			int standalone = is_standalone_module(tmpdir);
+			libdir = qcc_getenv("QCC_LIBDIR");
+			if (libdir == NULL || libdir[0] == '\0') {
+				sdk_base = qcc_getenv("Q9SDK");
+				if (sdk_base != NULL && sdk_base[0] != '\0') {
+					sprintf(libdir_default, "%s/Q9/arm64/LIBS", sdk_base);
+					libdir = libdir_default;
+				} else libdir = "../Q9-QCLIB/arm64/build";
+			}
+			opt_start[0] = '\0';
+			opt_lib[0] = '\0';
+			opt_stack[0] = '\0';
+			if (!standalone) {
+				sprintf(start_path, "%s/q9_start.r", libdir);
+				probe = fopen(start_path, "rb");
+				if (probe != NULL) { fclose(probe); sprintf(opt_start, " %s", start_path); }
+			}
+			sprintf(lib_path, "%s/qclib.l", libdir);
+			probe = fopen(lib_path, "rb");
+			if (probe != NULL) { fclose(probe); sprintf(opt_lib, " -l %s", lib_path); }
+			if (stack_size[0] != '\0') sprintf(opt_stack, " -s %s", stack_size);
+			sprintf(command, "%s%s -o %s%s %s/output.r%s",
+				linker, opt_stack,
+				output[0] != '\0' ? output : "build/qcc-tmp/output.mod",
+				opt_start, tmpdir, opt_lib);
+			if (q9_system(command) != 0) { fprintf(stderr, "qcc: qlarm64 failed\n"); return 4; }
+		} else {
 			const char *libdir;
 			const char *sdk_base;
 			char libdir_default[TEXT * 2];
@@ -980,8 +1034,8 @@ int main(int argc, char **argv)
 				else
 					sprintf(command, "%s %s/q9_start.r %s/output.r -l=%s/qclib.l -a %s -O=%s", linker, libdir, tmpdir, libdir, source_debug ? "-g" : "", output[0] != '\0' ? output : "build/qcc-tmp/output.mod");
 			}
+			if (q9_system(command) != 0) { fprintf(stderr, "qcc: ql68k failed\n"); return 4; }
 		}
-		if (q9_system(command) != 0) { fprintf(stderr, "qcc: ql68k failed\n"); return 4; }
 		#endif
 		/*--- cleanup ------------------------------------------------------------------------*/
 		if (!keep_files) {
