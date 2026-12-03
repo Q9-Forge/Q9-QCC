@@ -854,7 +854,11 @@ int main(int argc, char* argv[]) {
 		} else if (strcmp(argv[i], "-e") == 0 && i + 1 < argc) {
 			entryOverride = argv[++i];
 		} else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
-			stackOverride = (uint32_t)strtoul(argv[++i], NULL, 0);
+			char *end = NULL;
+			unsigned long v = strtoul(argv[++i], &end, 0);
+			if (end != NULL && (*end == 'K' || *end == 'k')) v *= 1024ul;
+			else if (end != NULL && (*end == 'M' || *end == 'm')) v *= 1024ul * 1024ul;
+			stackOverride = (uint32_t)v;
 		} else if (strcmp(argv[i], "-l") == 0 && i + 1 < argc) {
 			loadRofFile(argv[++i], 1);
 		} else if (strcmp(argv[i], "--stats") == 0) {

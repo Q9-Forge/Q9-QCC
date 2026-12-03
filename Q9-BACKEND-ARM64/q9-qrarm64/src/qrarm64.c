@@ -526,6 +526,12 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		emitInsn32(pass, 0xD503201Fu);
 		return;
 	}
+	if (strcmp(mnem, "eret") == 0) { emitInsn32(pass, 0xD69F03E0u); return; }
+	if (strcmp(mnem, "wfe") == 0)  { emitInsn32(pass, 0xD503205Fu); return; }
+	if (strcmp(mnem, "wfi") == 0)  { emitInsn32(pass, 0xD503207Fu); return; }
+	if (strcmp(mnem, "isb") == 0)  { emitInsn32(pass, 0xD5033FDFu); return; }
+	if (strcmp(mnem, "dsb") == 0)  { emitInsn32(pass, 0xD5033F9Fu); return; }
+	if (strcmp(mnem, "dmb") == 0)  { emitInsn32(pass, 0xD5033FBFu); return; }
 	if (strcmp(mnem, "ret") == 0) {
 		int rn = 30;
 		if (nops == 1) {
@@ -574,7 +580,7 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		return;
 	}
 
-	/* --- ADRP --- */
+	/* --- ADRP / ADR --- */
 	if (strcmp(mnem, "adrp") == 0 && nops == 2) {
 		uint32_t symIdx;
 		r0 = parseGpReg(ops[0], &s0, &sp0);
@@ -582,6 +588,26 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		symIdx = getOrAddSym(ops[1]);
 		if (pass == 2) addReloc(ROF64_SEC_TEXT, R_Q9A64_ADR_PREL_PG_HI21, textPos, symIdx, 0);
 		emitInsn32(pass, 0x90000000u | (uint32_t)r0);
+		return;
+	}
+	if (strcmp(mnem, "adr") == 0 && nops == 2) {
+		uint32_t symIdx;
+		r0 = parseGpReg(ops[0], &s0, &sp0);
+		if (r0 < 0 || !s0 || sp0) fatalLine(line, "invalid adr register");
+		symIdx = getOrAddSym(ops[1]);
+		if (pass == 1) {
+			emitInsn32(pass, 0);
+			return;
+		}
+		if (syms[symIdx].section == ROF64_SEC_TEXT) {
+			int64_t diff = (int64_t)syms[symIdx].value - (int64_t)textPos;
+			uint32_t immlo = (uint32_t)diff & 3u;
+			uint32_t immhi = ((uint32_t)diff >> 2) & 0x7FFFFu;
+			if (diff < -(1 << 20) || diff >= (1 << 20)) fatalLine(line, "adr target out of +-1MiB range");
+			emitInsn32(pass, 0x10000000u | (immlo << 29) | (immhi << 5) | (uint32_t)r0);
+		} else {
+			fatalLine(line, "adr requires local .text target");
+		}
 		return;
 	}
 
@@ -646,9 +672,11 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		return;
 	}
 
-	/* --- ADD / SUB --- */
-	if ((strcmp(mnem, "add") == 0 || strcmp(mnem, "sub") == 0) && (nops == 3 || nops == 4)) {
-		uint32_t isSub = strcmp(mnem, "sub") == 0 ? 1u : 0u;
+	/* --- ADD / SUB / ADDS / SUBS --- */
+	if ((strcmp(mnem, "add") == 0 || strcmp(mnem, "sub") == 0 ||
+	     strcmp(mnem, "adds") == 0 || strcmp(mnem, "subs") == 0) && (nops == 3 || nops == 4)) {
+		uint32_t isSub = (mnem[0] == 's') ? 1u : 0u;
+		uint32_t setFlags = (mnem[3] == 's') ? 1u : 0u;
 		r0 = parseGpReg(ops[0], &s0, &sp0);
 		r1 = parseGpReg(ops[1], &s1, &sp1);
 		if (r0 < 0 || r1 < 0 || s0 != s1) fatalLine(line, "invalid add/sub registers");
@@ -657,7 +685,7 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 			uint32_t symIdx = getOrAddSym(ops[2] + 6);
 			uint8_t rtype = (r1 == 28 && !sp1) ? R_Q9A64_X28_LO12 : R_Q9A64_ADD_ABS_LO12_NC;
 			if (pass == 2) addReloc(ROF64_SEC_TEXT, rtype, textPos, symIdx, 0);
-			emitInsn32(pass, ((uint32_t)s0 << 31) | (isSub << 30) | 0x11000000u | ((uint32_t)r1 << 5) | (uint32_t)r0);
+			emitInsn32(pass, ((uint32_t)s0 << 31) | (isSub << 30) | (setFlags << 29) | 0x11000000u | ((uint32_t)r1 << 5) | (uint32_t)r0);
 			return;
 		}
 		/* Immediate form */
@@ -668,7 +696,7 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 				if ((imm & 0xFFF) == 0 && (imm >> 12) <= 4095) { sh = 1; imm >>= 12; }
 				else fatalLine(line, "add/sub immediate out of 12-bit range");
 			}
-			emitInsn32(pass, ((uint32_t)s0 << 31) | (isSub << 30) | 0x11000000u | (sh << 22) | ((uint32_t)imm << 10) | ((uint32_t)r1 << 5) | (uint32_t)r0);
+			emitInsn32(pass, ((uint32_t)s0 << 31) | (isSub << 30) | (setFlags << 29) | 0x11000000u | (sh << 22) | ((uint32_t)imm << 10) | ((uint32_t)r1 << 5) | (uint32_t)r0);
 			return;
 		}
 		/* Register form (plain or extended, e.g., add x9, x9, w1, sxtw #2) */
@@ -692,17 +720,17 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 			}
 			ext = parseExtend(extWord);
 			if (ext < 0) fatalLine(line, "unknown extend specifier");
-			emitInsn32(pass, ((uint32_t)s0 << 31) | (isSub << 30) | 0x0B200000u |
+			emitInsn32(pass, ((uint32_t)s0 << 31) | (isSub << 30) | (setFlags << 29) | 0x0B200000u |
 				((uint32_t)r2 << 16) | ((uint32_t)ext << 13) | ((uint32_t)shAmt << 10) |
 				((uint32_t)r1 << 5) | (uint32_t)r0);
 			return;
 		}
 		if (sp0 || sp1) {
 			/* Extended register form with UXTX (option=3) when SP is involved. */
-			emitInsn32(pass, ((uint32_t)s0 << 31) | (isSub << 30) | 0x0B206000u |
+			emitInsn32(pass, ((uint32_t)s0 << 31) | (isSub << 30) | (setFlags << 29) | 0x0B206000u |
 				((uint32_t)r2 << 16) | ((uint32_t)r1 << 5) | (uint32_t)r0);
 		} else {
-			emitInsn32(pass, ((uint32_t)s0 << 31) | (isSub << 30) | 0x0B000000u |
+			emitInsn32(pass, ((uint32_t)s0 << 31) | (isSub << 30) | (setFlags << 29) | 0x0B000000u |
 				((uint32_t)r2 << 16) | ((uint32_t)r1 << 5) | (uint32_t)r0);
 		}
 		return;
@@ -1111,7 +1139,43 @@ static void runPass(const char* path, int pass) {
 			if (strcmp(mnem, ".text") == 0) { curSection = ROF64_SEC_TEXT; continue; }
 			if (strcmp(mnem, ".data") == 0) { curSection = ROF64_SEC_DATA; continue; }
 			if (strcmp(mnem, ".bss") == 0) { curSection = ROF64_SEC_BSS; continue; }
-			if (strcmp(mnem, ".arch") == 0 || strcmp(mnem, ".cpu") == 0) { continue; }
+			if (strcmp(mnem, ".section") == 0) {
+				if (strncmp(rest, ".text", 5) == 0) curSection = ROF64_SEC_TEXT;
+				else if (strncmp(rest, ".bss", 4) == 0) curSection = ROF64_SEC_BSS;
+				else curSection = ROF64_SEC_DATA;
+				continue;
+			}
+			if (strcmp(mnem, ".arch") == 0 || strcmp(mnem, ".cpu") == 0 || strcmp(mnem, ".type") == 0) { continue; }
+			if (strcmp(mnem, ".balign") == 0) {
+				int64_t ab = 0;
+				if (!parseImm(rest, &ab) || ab <= 0 || ab > 4096) fatalLine(line, "invalid .balign");
+				advanceAlign(pass, (unsigned int)ab);
+				continue;
+			}
+			if (strcmp(mnem, ".asciz") == 0 || strcmp(mnem, ".ascii") == 0 || strcmp(mnem, ".string") == 0) {
+				int addNul = (strcmp(mnem, ".ascii") != 0);
+				char* q = rest;
+				if (*q != '"') fatalLine(line, "expected string literal");
+				q++;
+				while (*q && *q != '"') {
+					unsigned int ch = (unsigned char)*q++;
+					if (ch == '\\' && *q) {
+						char esc = *q++;
+						if (esc == 'n') ch = 10;
+						else if (esc == 'r') ch = 13;
+						else if (esc == 't') ch = 9;
+						else if (esc == '0') ch = 0;
+						else ch = (unsigned char)esc;
+					}
+					if (pass == 2) bufPutByte(curSection == ROF64_SEC_TEXT ? &textBuf : &dataBuf, ch);
+					if (curSection == ROF64_SEC_TEXT) textPos++; else dataPos++;
+				}
+				if (addNul) {
+					if (pass == 2) bufPutByte(curSection == ROF64_SEC_TEXT ? &textBuf : &dataBuf, 0);
+					if (curSection == ROF64_SEC_TEXT) textPos++; else dataPos++;
+				}
+				continue;
+			}
 			if (strcmp(mnem, ".globl") == 0 || strcmp(mnem, ".global") == 0) {
 				if (pass == 1 && *rest != '\0') {
 					uint32_t sidx = getOrAddSym(rest);

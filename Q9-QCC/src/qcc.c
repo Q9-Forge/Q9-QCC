@@ -807,7 +807,7 @@ int main(int argc, char **argv)
 			}
 			#else
 			if (strcmp(target, "Q9-ARM64") == 0)
-				sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s", backend, tmpdir, tmpdir, cpu);
+				sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s -part", backend, tmpdir, tmpdir, cpu);
 			else
 				sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir, large_data ? " -largedata -remotedata" : "");
 			if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
@@ -990,7 +990,10 @@ int main(int argc, char **argv)
 				sdk_base = qcc_getenv("Q9SDK");
 				if (sdk_base != NULL && sdk_base[0] != '\0') {
 					sprintf(libdir_default, "%s/Q9/arm64/LIBS", sdk_base);
-					libdir = libdir_default;
+					sprintf(lib_path, "%s/qclib.l", libdir_default);
+					probe = fopen(lib_path, "rb");
+					if (probe != NULL) { fclose(probe); libdir = libdir_default; }
+					else libdir = "../Q9-QCLIB/arm64/build";
 				} else libdir = "../Q9-QCLIB/arm64/build";
 			}
 			opt_start[0] = '\0';
