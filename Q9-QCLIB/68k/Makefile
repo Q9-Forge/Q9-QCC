@@ -4,7 +4,7 @@
 # Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
 #              q9_start.r.
 # Owner:       afoe / cla
-# Version:     0.30
+# Version:     0.31
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -25,6 +25,7 @@
 # 26-12-03| 0.29| _os_getstat/_os_setstat (extra_getstat.a, picked up by the wildcard)     | cla
 # 26-12-03| 0.29| Target test tests/callback.c: library calls inside qsort/bsearch callbacks| ada
 # 26-12-03| 0.30| socket calls from ../common/net_socket.c (new on 68k)                    | cla
+# 26-12-03| 0.31| host/service/protocol database from ../common/net_netdb.c (new on 68k)   | ada
 #---------+-----+--------------------------------------------------------------------------+------
 #
 #   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
@@ -52,6 +53,7 @@ ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a)
        build/adp_xdr.r \
        build/adp_time.r \
        build/adp_net_socket.r \
+       build/adp_net_netdb.r \
        build/extra_file_c.r \
        build/extra_chown_c.r \
        build/extra_chmod_c.r \
@@ -71,6 +73,7 @@ ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a)
        build/common_xdr.r \
        build/common_time.r \
        build/common_net_socket.r \
+       build/common_net_netdb.r \
        build/printf.r build/printf_c.r build/file.r build/file_c.r \
               build/mem.r build/mem_c.r \
        build/iob.r build/q9call.r
