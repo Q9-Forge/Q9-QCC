@@ -46,6 +46,13 @@ Zeigervariable, `T *q = (T *) p; q->a`.
 
 ## Behoben
 
+- **putchar umging die Bibliothek** (2026-12-03): `putchar` war immer die eingebaute Ausgabe,
+  die das Byte unverändert auf Pfad 1 schreibt. Am Terminal kam ein CR-Zeilenende deshalb ohne
+  LF (`dir` ließ den Prompt in seiner letzten Zeile stehen), und ein neu geöffnetes stdout
+  wurde übergangen. Ein Programm, das `putchar` deklariert (stdio.h), ruft jetzt die
+  Bibliothek; nur ein undeklariertes `putchar` bleibt eingebaut (Testprogramme). Geprüft:
+  `runtests.sh` (Wahl im IR), die Bytes am Zielterminal (`\r\n`), die Zieltests strtol und
+  time gleich zum Host.
 - **Strukturfeld als Wertparameter** (2026-12-03, gefunden über die Q9-Netzwerk-Tools): Ein Feld,
   das selbst eine Struktur ist (`s.a`, `p->a`, `g.a`, `s.t[i]`), wurde mit `LOADIND` gelesen;
   sein erstes Wort diente damit als Adresse der Kopie. `inet_ntoa(sa.sin_addr)` gab `0.0.0.0`

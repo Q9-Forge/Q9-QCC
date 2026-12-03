@@ -44,6 +44,12 @@ pointer variable, `T *q = (T *) p; q->a`.
 
 ## Fixed
 
+- **putchar bypassed the library** (2026-12-03): `putchar` was always the built-in output,
+  which writes the byte to path 1 as is. On a terminal a CR line end therefore came without LF
+  (`dir` left the prompt on its last line), and a reopened stdout was ignored. A program that
+  declares `putchar` (stdio.h) now calls the library; only an undeclared `putchar` stays
+  built in (test programs). Checked: `runtests.sh` (IR choice), the bytes on the target
+  terminal (`\r\n`), the target tests strtol and time identical to the host.
 - **Struct field passed by value** (2026-12-03, found through the Q9 network tools): a field
   that is itself a struct (`s.a`, `p->a`, `g.a`, `s.t[i]`) was read with `LOADIND`, so its
   first word served as the address of the copy. `inet_ntoa(sa.sin_addr)` printed `0.0.0.0` or

@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.45
+# Version:     0.46
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -27,6 +27,7 @@
 # 26-12-02| 0.43| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 # 26-12-03| 0.44| Extern wrapper under -largedata keeps the return address out of d7 (bug 14)| ada
 # 26-12-03| 0.45| Struct field read as a value (s.a, p->a, g.a, s.t[i]) stays its address  | ada
+# 26-12-03| 0.46| A declared putchar calls the library, only an undeclared one is built in | ada
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -1376,6 +1377,15 @@ if command -v python3 >/dev/null 2>&1; then
 		# A struct cannot contain itself by VALUE (infinite) -- expressible at all only
 		# since the name is registered BEFORE the body. A POINTER to itself stays
 		# correct and allowed.
+		# PUTCHAR (2026-12-03): the built-in output (PRINTC) writes the byte to path 1 as is;
+		# a program that declares putchar (stdio.h) must call the library instead, which
+		# turns a line end into CR LF on a terminal (dir ended its last line with a bare CR).
+		if build/qcc_p 'extern int putchar(int c); int main(){ putchar(13); }' 2>/dev/null | grep -q '^CALLEXT putchar' &&
+		   build/qcc_p 'int main(){ putchar(13); }' 2>/dev/null | grep -q '^PRINTC'; then
+			echo "ok    qcc: declared putchar calls the library, undeclared putchar is built in"
+		else
+			echo "FAIL  qcc: putchar choice between library call and built-in output"; tcfail=1; fail=1
+		fi
 		if build/qcc_p 'struct O { struct O in; }; int main(){ putint(1); }' 2>&1 | grep -q 'cannot contain itself by value'; then
 			echo "ok    qcc: struct containing itself by value is diagnosed"
 		else

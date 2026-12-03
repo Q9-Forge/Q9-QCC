@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.42
+ * Version:     0.43
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -23,6 +23,8 @@
  *         |     | expression path)                                                         |
  * 26-12-03| 0.42| A struct field read as a value stays its address (no LOADIND): struct    | ada
  *         |     | arguments and assignments from s.f, p->f, g.f and indexed fields         |
+ * 26-12-03| 0.43| putchar is the built-in output only without a declaration; a declared    | ada
+ *         |     | putchar (stdio.h) calls the library                                      |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these

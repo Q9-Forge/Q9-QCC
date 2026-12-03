@@ -934,7 +934,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.42
+ * Version:     0.43
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -952,6 +952,8 @@
  *         |     | expression path)                                                         |
  * 26-12-03| 0.42| A struct field read as a value stays its address (no LOADIND): struct    | ada
  *         |     | arguments and assignments from s.f, p->f, g.f and indexed fields         |
+ * 26-12-03| 0.43| putchar is the built-in output only without a declaration; a declared    | ada
+ *         |     | putchar (stdio.h) calls the library                                      |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -2050,9 +2052,7 @@ target    = directTarget | indirectTarget .
 /* A repeated index reference to the same rule covers "arr[i][j][k]..."
    (any number of CONSECUTIVE, not nested bracket pairs) -- no grammar or
    action addition needed, ACTION AFTER index simply fires once per bracket
-   pair (the tcIndexDepth bookkeeping is already stack-based, see
-   tc_callname/tc_arg). The actual merge into a flat index happens in
-   tc_target/tc_varref (by counting the top-level "[" occurrences 
+   pair (t
 [END]
 
 [TS-SYMBOL-TABLE]
@@ -12329,7 +12329,10 @@ void tc_call(const char* start, const char* end) {
 	} else if (tcEq(tcCallName[frame], "putuint")) {
 		printf("PRINTU\n");
 		tcLastWasPrint = 1;
-	} else if (tcEq(tcCallName[frame], "putchar")) {
+	} else if (tcEq(tcCallName[frame], "putchar") && tcLookupFunction("putchar") < 0) {
+		/* Built-in output only without a declaration: a program that declares putchar
+		   (stdio.h) calls the library, which turns a line end into CR LF on a terminal
+		   and follows a reopened stdout; the built-in writes the byte to path 1 as is. */
 		printf("PRINTC\n");
 		tcLastWasPrint = 1;
 	} else {
