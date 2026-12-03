@@ -14,7 +14,8 @@ Auf 68k bekommt jede öffentliche Funktion einen Register-ABI-Adapter; auf x86 w
 Funktionen direkt aufgerufen. Dateien: `search.c` (`qsort`, `bsearch`), `ctype.c` (Klassifizierung, `tolower`, `toupper`),
 `stdlib.c` (`strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs`), `string.c` (12 String- und
 Speicherfunktionen), `string_more.c` (die Stringfunktionen, die 68k in Assembler hat; nur x86),
-`inet.c` (Byte-Reihenfolge, `inet_addr`, `inet_ntoa`), `xdr.c` (XDR-Speicherströme), `time.c` (Zeitumrechnung).
+`inet.c` (Byte-Reihenfolge, `inet_addr`, `inet_ntoa`), `xdr.c` (XDR-Speicherströme), `time.c` (Zeitumrechnung),
+`net_socket.c` (Socket-Aufrufe über den Netzwerk-Dateimanager und `ioctl`).
 
 ---
 

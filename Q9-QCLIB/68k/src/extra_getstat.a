@@ -3,9 +3,10 @@
 *
 * Description: _os_getstat and _os_setstat: the general status calls with a parameter block, as
 *              used by the socket layer of the network file manager. Register use of the system
-*              call: d0 path, d1 status code, a0 parameter block.
+*              call: d0 path, d1 status code, a0 parameter block. Also _os_gs_ready (bytes
+*              waiting on a path).
 * Owner:       afoe / cla
-* Version:     0.10
+* Version:     0.11
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -14,6 +15,7 @@
 * Date    | Ver.| Description                                                              | By
 *---------+-----+--------------------------------------------------------------------------+------
 * 26-12-03| 0.10| Initial version                                                          | cla
+* 26-12-03| 0.11| _os_gs_ready                                                             | cla
 *---------+-----+--------------------------------------------------------------------------+------
 Q9I_GetStt     equ     $8d                      * IQ$GetStt, get path/device status
 Q9I_SetStt     equ     $8e                      * IQ$SetStt, set path/device status
@@ -52,6 +54,26 @@ _os_setstat:
          moveq   #0,d0
          rts
 oss_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_gs_ready
+* Description: Number of bytes waiting to be read on a path (IQ$GetStt, SS_Ready).
+* Parameter:   d0: path number; d1: pointer to the count
+* Return:      d0: error code, 0 on success (E$NotRdy when nothing waits)
+*-------------------------------------------------------------------------------------------------
+_os_gs_ready:
+         movea.l d1,a0                          * &count
+         moveq   #1,d1                          * SS_Ready
+         trap    #0
+         dc.w    Q9I_GetStt
+         bcs.s   ogr_err
+         move.l  d1,(a0)                        * bytes waiting
+         moveq   #0,d0
+         rts
+ogr_err
          moveq   #0,d0
          move.w  d1,d0
          rts

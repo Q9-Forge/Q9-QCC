@@ -83,4 +83,17 @@ strftime:
          lea     16(a7),a7
          rts
 
+*-------------------------------------------------------------------------------------------------
+* Function:    q9_time_fill
+* Description: Register-ABI entry of q9_time_fill (2 arguments).
+* Parameter:   d0, d1, then 4(a7), 8(a7), ...: the arguments in order
+* Return:      d0: result of the C function
+*-------------------------------------------------------------------------------------------------
+q9_time_fill:
+         move.l  d0,-(a7)
+         move.l  d1,-(a7)
+         bsr     tc_q9_time_fill
+         addq.l  #8,a7
+         rts
+
          ends
