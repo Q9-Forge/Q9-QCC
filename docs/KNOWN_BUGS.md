@@ -44,6 +44,13 @@ pointer variable, `T *q = (T *) p; q->a`.
 
 ## Fixed
 
+- **Struct field passed by value** (2026-12-03, found through the Q9 network tools): a field
+  that is itself a struct (`s.a`, `p->a`, `g.a`, `s.t[i]`) was read with `LOADIND`, so its
+  first word served as the address of the copy. `inet_ntoa(sa.sin_addr)` printed `0.0.0.0` or
+  ended with a bus error (`ping`, `ifconfig`); a struct assignment from such a field was wrong
+  too. A struct value is now its address. Checked: five cases in `runtests.sh` on the 68k
+  simulator (wrong code gives 0), the target test `Q9-QCLIB/68k/tests/inet.c` identical to the
+  host libc, qcpp, ql68k and qccb byte-identical on the 68030, self-translation 5/5.
 - **14 Library call in a callback** (2026-12-03): under `-largedata` every library call goes
   through an extern wrapper, which kept the return address of its call site in d7 while the
   library function ran. A callback that called the library again (`qsort` -> `cmp` -> `strcmp`)

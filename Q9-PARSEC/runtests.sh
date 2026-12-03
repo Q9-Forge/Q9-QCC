@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.44
+# Version:     0.45
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -26,6 +26,7 @@
 # 26-12-02| 0.42| Struct pointer arithmetic scaled by the struct size                      | cla
 # 26-12-02| 0.43| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 # 26-12-03| 0.44| Extern wrapper under -largedata keeps the return address out of d7 (bug 14)| ada
+# 26-12-03| 0.45| Struct field read as a value (s.a, p->a, g.a, s.t[i]) stays its address  | ada
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -533,6 +534,17 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check68 'struct S{char a; int b;}; int main(){ struct S s = {65,300}; putint(s.a*1000+s.b); }' '65300'
 		tc_check 'struct S{int a; int b;}; int main(){ struct S s = {1,2}; struct S t; t=s; putint(t.b); }' '2'
 		tc_check 'struct S{int a;}; int f(struct S s){ return s.a; } int main(){ struct S s = {9}; putint(f(s)); }' '9'
+		# STRUCT FIELD AS A VALUE (2026-12-03): a field that is itself a struct (s.a, p->a, g.a,
+		# s.t[i]) was loaded with LOADIND, so its first word was taken as the address to copy
+		# from (inet_ntoa(sa.sin_addr) printed 0.0.0.0 or ended with a bus error). A struct
+		# value is its address. Wrong code gives 0 here; checked on the 68k simulator because
+		# qccvm does not follow a copy from an address inside a local struct.
+		P='struct A{int v;}; struct B{int k; struct A a;}; int f(struct A x){ return x.v; }'
+		tc_check68 "$P int main(){ struct B b; b.k=1; b.a.v=7; putint(f(b.a)); }" '7'
+		tc_check68 "$P int main(){ struct B b; struct B *p; p=&b; b.a.v=7; putint(f(p->a)); }" '7'
+		tc_check68 "$P struct B g; int main(){ g.a.v=7; putint(f(g.a)); }" '7'
+		tc_check68 "$P int main(){ struct B b; struct A x; b.a.v=7; x = b.a; putint(x.v); }" '7'
+		tc_check68 "$P struct C{struct A t[2];}; int main(){ struct C c; struct A *q; q = c.t; q[1].v = 7; putint(f(c.t[1])); }" '7'
 		# GLOBAL STRUCT INITIALIZER (2026-09-16): "struct S g = {1,2};". The block is
 		# a char array, an int field occupies FOUR bytes in it -- and only the BACKEND
 		# knows their order (68k big-endian, ARM64 little-endian). Hence the opcode
