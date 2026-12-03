@@ -19,6 +19,7 @@ these are the most urgent.
 | 11 | `sizeof` with a non-constant index | `sizeof(p[i++])` | message "unknown function 'sizeof'" | reported |
 | 12 | Static local with a constant at the start of a longer initializer | `static int x = 5 + 3;` in a function | `FAIL` (the number alone matches the constant alternative, which does not backtrack) | **silent** |
 | 13 | Enumeration without a tag | `enum { E = 3 };` | `FAIL` | **silent** |
+| 15 | Signed `short`/`char` read from memory | `short s; short *p = &s; s = -1;` then `*p`, or a `short` struct field | 65535 instead of -1: the IR tags `h`/`c` do not tell signed from unsigned, the 68k backend zero-extends every 1- and 2-byte load | **silent** |
 
 ## Notes
 
