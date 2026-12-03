@@ -8,7 +8,7 @@
 #              - Covers bitfields, varargs, function pointers, external calls, large stack frames,
 #                64-bit double/long long, CPU profile flags and Q9-OS x28-relative ABI emission.
 # Owner:       afoe / cla
-# Version:     0.10
+# Version:     0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -17,6 +17,7 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-03| 0.10| Initial ARM64 regression suite                                           | agy
+# 26-12-03| 0.11| 10: a 32-bit push popped as a pointer has no stale upper half (BUGS 25)  | ada
 #---------+-----+--------------------------------------------------------------------------+------
 set -eu
 
@@ -292,6 +293,33 @@ if "$QCIR" "$(cat "$TMP/09_interop.c")" > "$TMP/09_interop.ir" && \
 	ok "09_aapcs64_clang_interop"
 else
 	fail "09_aapcs64_clang_interop" "clang <-> qcc AAPCS64 interop failed"
+fi
+
+# 10. A 32-bit value pushed and popped as a pointer (NULL compare, KNOWN_BUGS 25): no push may
+#     store a W register, and the compare after a stack full of -1 must see a null pointer.
+cat > "$TMP/10_pushwidth.c" <<'EOF'
+int fill(void) {
+	long long a = -1;
+	long long b = -1;
+	long long c = -1;
+	return (int)(a + b + c);
+}
+int main(void) {
+	char *p;
+	fill();
+	p = 0;
+	if (p != 0) putint(1); else putint(0);
+	return 0;
+}
+EOF
+if "$QCIR" "$(cat "$TMP/10_pushwidth.c")" > "$TMP/10_pushwidth.ir" && \
+   "$QIRARM64" "$TMP/10_pushwidth.ir" "$TMP/10_pushwidth.s" -target=darwin -mcpu=apple-silicon && \
+   ! grep -q 'str[[:space:]]*w[0-9]*,\[sp,#-16\]!' "$TMP/10_pushwidth.s" && \
+   clang -arch arm64 -nostdlib -e _start -lSystem -o "$TMP/10_pushwidth.bin" "$START_S" "$TMP/10_pushwidth.s" && \
+   [ "$("$TMP/10_pushwidth.bin")" = "0" ]; then
+	ok "10_push_width_null_compare"
+else
+	fail "10_push_width_null_compare" "32-bit push popped as a pointer"
 fi
 
 echo "=== Result: $PASS passed, $FAIL failed ==="

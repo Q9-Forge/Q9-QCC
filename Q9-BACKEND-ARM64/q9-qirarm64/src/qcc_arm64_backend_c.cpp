@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.60
+ * Version:     0.62
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -33,6 +33,11 @@
  * 26-12-03| 0.60| Arena + 2-pass streaming, -mcpu/-target flags, full IR opcode parity     | agy
  *         |     | (bitfields, varargs, PUSHFN/CALLIND, CALLEXT, Q9SRC, MODHEADER), large   |
  *         |     | stack-frame offset safety                                                |
+ * 26-12-03| 0.61| Compilable by QCC itself: CPU profiles as parallel arrays, no offsetof,  | ada
+ *         |     | flat argsBuf, no unsigned long long, memcpy for struct assignment,       |
+ *         |     | typedef after struct, casts for free/realloc (KNOWN_BUGS 16-23, 26)      |
+ * 26-12-03| 0.62| push() stores a W register as its X register: no stale upper half when a | ada
+ *         |     | slot is popped as 64 bits, e.g. a NULL compare (KNOWN_BUGS 25)           |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -43,6 +48,7 @@
 #define OP_LEN             24
 #define LINE_LEN           512
 #define MAX_ARGS           8
+#define ARG_BUF_LEN        32  /* one k+nP expansion in argsBuf */
 #define DISPATCH_SLOTS     8
 #define ARENA_CHUNK_BYTES  32768
 #define HASH_BUCKETS       1024
@@ -68,24 +74,30 @@
 #define CPU_FEAT_PAC  4
 #define CPU_FEAT_SME  8
 
-typedef struct {
-	const char* name;
-	const char* archStr;
-	const char* desc;
-	int features;
-} CpuProfile;
-
-static const CpuProfile cpuProfiles[] = {
-	{ "cortex-a72",    "armv8-a",   "Raspberry Pi 400 / Cortex-A72 (ARMv8.0-A)", 0 },
-	{ "apple-silicon", "armv8.5-a", "Apple Silicon common baseline (M1-M6, ARMv8.5-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC },
-	{ "apple-m1",      "armv8.5-a", "Apple Silicon M1 (ARMv8.5-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC },
-	{ "apple-m2",      "armv8.6-a", "Apple Silicon M2 (ARMv8.6-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC },
-	{ "apple-m3",      "armv8.6-a", "Apple Silicon M3 (ARMv8.6-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC },
-	{ "apple-m4",      "armv9.2-a", "Apple Silicon M4 (ARMv9.2-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC | CPU_FEAT_SME },
-	{ "apple-m5",      "armv9.2-a", "Apple Silicon M5 (ARMv9.2-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC | CPU_FEAT_SME },
-	{ "apple-m6",      "armv9.2-a", "Apple Silicon M6 (ARMv9.2-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC | CPU_FEAT_SME }
+/* CPU profiles as parallel arrays, one profile per index. QCC cannot yet compile an
+   initialized array of structures (KNOWN_BUGS 16); keep the three arrays in step.
+   Features (not used by the code generator yet): ARMv8.5-A and ARMv8.6-A profiles have
+   CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC, ARMv9.2-A ones also CPU_FEAT_SME. A feature
+   table needs plain numbers until QCC evaluates "|" in array initializers (KNOWN_BUGS 17). */
+static const char* cpuNames[] = {
+	"cortex-a72", "apple-silicon", "apple-m1", "apple-m2", "apple-m3", "apple-m4", "apple-m5",
+	"apple-m6"
 };
-#define CPU_PROFILE_COUNT ((int)(sizeof(cpuProfiles) / sizeof(cpuProfiles[0])))
+static const char* cpuArchs[] = {
+	"armv8-a", "armv8.5-a", "armv8.5-a", "armv8.6-a", "armv8.6-a", "armv9.2-a", "armv9.2-a",
+	"armv9.2-a"
+};
+static const char* cpuDescs[] = {
+	"Raspberry Pi 400 / Cortex-A72 (ARMv8.0-A)",
+	"Apple Silicon common baseline (M1-M6, ARMv8.5-A)",
+	"Apple Silicon M1 (ARMv8.5-A)",
+	"Apple Silicon M2 (ARMv8.6-A)",
+	"Apple Silicon M3 (ARMv8.6-A)",
+	"Apple Silicon M4 (ARMv9.2-A)",
+	"Apple Silicon M5 (ARMv9.2-A)",
+	"Apple Silicon M6 (ARMv9.2-A)"
+};
+#define CPU_PROFILE_COUNT ((int)(sizeof(cpuNames) / sizeof(cpuNames[0])))
 
 static int targetMode = TARGET_DARWIN;
 static int cpuProfileIdx = -1; /* resolved after CLI parsing */
@@ -94,12 +106,18 @@ static int showStats = 0;
 
 /* ================================================================ Chunked Arena Allocator */
 
-typedef struct ArenaChunk {
+/* Struct first, typedef after: QCC cannot yet resolve a self-reference inside
+   "typedef struct X { struct X *next; } X;" (KNOWN_BUGS 9). */
+struct ArenaChunk {
 	struct ArenaChunk* next;
 	size_t cap;
 	size_t used;
 	unsigned char data[1];
-} ArenaChunk;
+};
+typedef struct ArenaChunk ArenaChunk;
+/* Bytes before the chunk data. sizeof covers offsetof(ArenaChunk, data) plus at most the
+   tail padding; QCC has no offsetof yet (KNOWN_BUGS 18). */
+#define ARENA_CHUNK_HEAD sizeof(ArenaChunk)
 
 typedef struct {
 	ArenaChunk* head;
@@ -169,12 +187,12 @@ static void* arenaAlloc(Arena* a, size_t n) {
 		size_t cap = a->chunkSize;
 		ArenaChunk* fresh;
 		if (aligned > cap) cap = aligned;
-		fresh = (ArenaChunk*)malloc(offsetof(ArenaChunk, data) + cap);
+		fresh = (ArenaChunk*)malloc(ARENA_CHUNK_HEAD + cap);
 		if (!fresh) fatal("out of memory in arenaAlloc");
 		fresh->next = NULL;
 		fresh->cap = cap;
 		fresh->used = 0;
-		a->allocBytes += offsetof(ArenaChunk, data) + cap;
+		a->allocBytes += ARENA_CHUNK_HEAD + cap;
 		if (a->cur != NULL) {
 			a->cur->next = fresh;
 		} else {
@@ -231,7 +249,7 @@ static void arenaFree(Arena* a) {
 	ArenaChunk* c = a->head;
 	while (c != NULL) {
 		ArenaChunk* next = c->next;
-		free(c);
+		free((char *)c);
 		c = next;
 	}
 	a->head = NULL;
@@ -266,7 +284,7 @@ typedef struct {
 #define INIT_AT     3 /* GINITAT: byte offset + field size + value */
 #define INIT_ADDR   4 /* GINITADDR: element index + target global symbol */
 
-typedef struct GInitNode {
+struct GInitNode {                   /* typedef after the struct (KNOWN_BUGS 9) */
 	struct GInitNode* next;
 	int kind;
 	int idx;
@@ -275,7 +293,8 @@ typedef struct GInitNode {
 	unsigned int lo;
 	int fsz;
 	const char* sym;
-} GInitNode;
+};
+typedef struct GInitNode GInitNode;
 
 typedef struct {
 	const char* name;
@@ -357,13 +376,15 @@ static int addFunction(const Function* src) {
 	int idx;
 	if (funcCount >= funcCap) {
 		int newCap = funcCap == 0 ? 64 : funcCap * 2;
-		Function* p = (Function*)realloc(funcs, (size_t)newCap * sizeof(Function));
+		Function* p = (Function*)realloc((char *)funcs, (size_t)newCap * sizeof(Function));
 		if (!p) fatal("out of memory growing funcs[]");
 		funcs = p;
 		funcCap = newCap;
 	}
 	idx = funcCount++;
-	funcs[idx] = *src;
+	/* memcpy, not "funcs[idx] = *src": QCC compiles a struct assignment through a
+	   pointer or index as a single int store (KNOWN_BUGS 22). */
+	memcpy(&funcs[idx], src, sizeof(Function));
 	b = hashStr(funcs[idx].name);
 	funcs[idx].hashNext = funcHash[b];
 	funcHash[b] = idx;
@@ -384,7 +405,7 @@ static int addGlobal(const char* name) {
 	int idx;
 	if (globalCount >= globalCap) {
 		int newCap = globalCap == 0 ? 64 : globalCap * 2;
-		Global* p = (Global*)realloc(globals, (size_t)newCap * sizeof(Global));
+		Global* p = (Global*)realloc((char *)globals, (size_t)newCap * sizeof(Global));
 		if (!p) fatal("out of memory growing globals[]");
 		globals = p;
 		globalCap = newCap;
@@ -412,7 +433,7 @@ static void appendGlobalInit(Global* g, GInitNode* node) {
 static Instr* pushFnInstr(void) {
 	if (fnIrCount >= fnIrCap) {
 		int newCap = fnIrCap == 0 ? 256 : fnIrCap * 2;
-		Instr* p = (Instr*)realloc(fnIr, (size_t)newCap * sizeof(Instr));
+		Instr* p = (Instr*)realloc((char *)fnIr, (size_t)newCap * sizeof(Instr));
 		if (!p) fatal("out of memory growing fnIr[]");
 		fnIr = p;
 		fnIrCap = newCap;
@@ -500,12 +521,14 @@ static const char* resolvePtrExpr(const char* tok, char* buf) {
  *              int line                              1-based line number
  *              char* opOut                           receives opcode (size OP_LEN)
  *              const char** argsOut                  receives pointers to tokens (in raw or buf)
- *              char argsBuf[MAX_ARGS][32]            scratch buffer for k+nP expansions
+ *              char* argsBuf                         scratch buffer for k+nP expansions,
+ *                                                    MAX_ARGS rows of ARG_BUF_LEN bytes (flat:
+ *                                                    QCC has no 2-D array parameters, KNOWN_BUGS 19)
  *              int* argcOut                          receives argument count
  * Return:      int                                   1 if an instruction was parsed, 0 if skipped
  *-------------------------------------------------------------------------------------------------*/
 static int parseIRLine(char* raw, int line, char* opOut, const char** argsOut,
-                       char argsBuf[MAX_ARGS][32], int* argcOut) {
+                       char* argsBuf, int* argcOut) {
 	char* tok;
 	int argc = 0;
 	(void)line;
@@ -539,7 +562,7 @@ static int parseIRLine(char* raw, int line, char* opOut, const char** argsOut,
 
 	while ((tok = strtok(NULL, " \t\r\n")) != NULL) {
 		if (argc < MAX_ARGS) {
-			argsOut[argc] = resolvePtrExpr(tok, argsBuf[argc]);
+			argsOut[argc] = resolvePtrExpr(tok, argsBuf + argc * ARG_BUF_LEN);
 		}
 		argc++;
 	}
@@ -562,7 +585,7 @@ static void pass1Collect(const char* path) {
 	char raw[LINE_LEN];
 	char op[OP_LEN];
 	const char* args[MAX_ARGS];
-	char argsBuf[MAX_ARGS][32];
+	char argsBuf[MAX_ARGS * ARG_BUF_LEN];
 	int argc;
 	int line = 0;
 	int open = 0;
@@ -744,7 +767,7 @@ static void pass1Collect(const char* path) {
 			}
 			if (existing >= 0) {
 				int savedNext = funcs[existing].hashNext;
-				funcs[existing] = fn;
+				memcpy(&funcs[existing], &fn, sizeof(Function));   /* KNOWN_BUGS 22 */
 				funcs[existing].hashNext = savedNext;
 			} else {
 				addFunction(&fn);
@@ -866,8 +889,19 @@ static void emitStoreFpSlot(FILE* o, const char* opSuffix, const char* reg, int 
 	}
 }
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    push
+ * Description: Push a register onto the 16-byte stack slot. A W register is stored as its X
+ *              register: every write to a W register clears the upper half, so the slot holds the
+ *              zero-extended value and a later 64-bit pop (pointer compare, int to pointer) does
+ *              not see stale stack bytes (KNOWN_BUGS 25). A 32-bit pop reads the same low half.
+ * Parameter:   FILE* o                               output
+ *              const char* reg                       register name (w*, x*, s*, d*)
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
 static void push(FILE* o, const char* reg) {
-	fprintf(o, "\tstr\t%s,[sp,#-16]!\n", reg);
+	if (reg[0] == 'w') fprintf(o, "\tstr\tx%s,[sp,#-16]!\n", reg + 1);
+	else fprintf(o, "\tstr\t%s,[sp,#-16]!\n", reg);
 }
 
 static void pop(FILE* o, const char* reg) {
@@ -1634,17 +1668,18 @@ static void emitInitializedArray(FILE* o, const Global* g) {
 			}
 		}
 		for (e = 0; e < g->length; e++) {
-			unsigned long long v = ((unsigned long long)hiVals[e] << 32) | (unsigned long long)loVals[e];
-			fprintf(o, "\t.quad\t0x%016llx\n", v);
+			/* Both halves printed directly: same text as 0x%016llx of the combined value,
+			   and QCC has no unsigned long long yet (KNOWN_BUGS 20). */
+			fprintf(o, "\t.quad\t0x%08x%08x\n", hiVals[e], loVals[e]);
 		}
-		free(hiVals);
-		free(loVals);
+		free((char *)hiVals);
+		free((char *)loVals);
 		return;
 	}
 
 	{
 		int* vals = (int*)calloc((size_t)g->length, sizeof(int));
-		const char** syms = (const char**)calloc((size_t)g->length, sizeof(const char*));
+		const char** syms = (const char**)calloc((size_t)g->length, sizeof(char*) /* QCC: no const in sizeof, KNOWN_BUGS 21 */);
 		GInitNode* nd;
 		if (!vals || !syms) fatal("out of memory emitting global array");
 		for (nd = g->initHead; nd != NULL; nd = nd->next) {
@@ -1673,8 +1708,8 @@ static void emitInitializedArray(FILE* o, const Global* g) {
 					vals[e]);
 			}
 		}
-		free(vals);
-		free(syms);
+		free((char *)vals);
+		free((char *)syms);
 	}
 }
 
@@ -1779,12 +1814,11 @@ static void pass2Emit(const char* irPath, FILE* o) {
 	char raw[LINE_LEN];
 	char op[OP_LEN];
 	const char* args[MAX_ARGS];
-	char argsBuf[MAX_ARGS][32];
+	char argsBuf[MAX_ARGS * ARG_BUF_LEN];
 	int argc;
 	int line = 0;
 	int curFuncIdx = -1;
 	int q9Idata = 0, q9TotalData = 0;
-	const CpuProfile* cpu = &cpuProfiles[cpuProfileIdx];
 
 	if (!partMode && findFunction("main") < 0 && !hasModHeader) {
 		fatal("IR: function main is missing");
@@ -1792,10 +1826,10 @@ static void pass2Emit(const char* irPath, FILE* o) {
 
 	if (targetMode == TARGET_Q9) {
 		assignQ9DataOffsets(&q9Idata, &q9TotalData);
-		fprintf(o, "// QCC ARM64/Q9-OS -- CPU: %s (%s)\n", cpu->name, cpu->desc);
+		fprintf(o, "// QCC ARM64/Q9-OS -- CPU: %s (%s)\n", cpuNames[cpuProfileIdx], cpuDescs[cpuProfileIdx]);
 		fprintf(o, "// Q9A64ABI 0xa647, x28-relative private data (idata=%d, total=%d)\n",
 			q9Idata, q9TotalData);
-		fprintf(o, "\t.arch\t%s\n", cpu->archStr);
+		fprintf(o, "\t.arch\t%s\n", cpuArchs[cpuProfileIdx]);
 		if (hasModHeader) {
 			fprintf(o, "// MODHEADER name=%s type=%s attr=%s edition=%d stack=%ld\n",
 				modName ? modName : "unnamed",
@@ -1812,7 +1846,7 @@ static void pass2Emit(const char* irPath, FILE* o) {
 		}
 		fputs("\t.text\n\t.p2align\t2\n", o);
 	} else {
-		fprintf(o, "// QCC ARM64/Darwin -- CPU: %s (%s)\n", cpu->name, cpu->desc);
+		fprintf(o, "// QCC ARM64/Darwin -- CPU: %s (%s)\n", cpuNames[cpuProfileIdx], cpuDescs[cpuProfileIdx]);
 		fputs("\t.text\n\t.p2align\t2\n", o);
 	}
 
@@ -1858,7 +1892,7 @@ static void pass2Emit(const char* irPath, FILE* o) {
 static int findCpuProfile(const char* name) {
 	int i;
 	for (i = 0; i < CPU_PROFILE_COUNT; i++) {
-		if (strcmp(cpuProfiles[i].name, name) == 0) return i;
+		if (strcmp(cpuNames[i], name) == 0) return i;
 	}
 	return -1;
 }
@@ -1870,7 +1904,7 @@ static void printUsage(const char* prog) {
 	fprintf(stderr, "  -target=darwin|q9    output ABI (default: darwin)\n");
 	fprintf(stderr, "  -mcpu=<cpu>          target CPU profile:\n");
 	for (i = 0; i < CPU_PROFILE_COUNT; i++) {
-		fprintf(stderr, "                         %-14s %s\n", cpuProfiles[i].name, cpuProfiles[i].desc);
+		fprintf(stderr, "                         %-14s %s\n", cpuNames[i], cpuDescs[i]);
 	}
 	fprintf(stderr, "  --stats              print arena memory and IR statistics to stderr\n");
 }
@@ -1942,7 +1976,7 @@ int main(int argc, char* argv[]) {
 			"  fnArena:   peak=%zu B alloc=%zu B\n"
 			"  tables:    %zu B  total_heap=%zu B (%.1f KB)\n",
 			targetMode == TARGET_Q9 ? "q9" : "darwin",
-			cpuProfiles[cpuProfileIdx].name,
+			cpuNames[cpuProfileIdx],
 			totalIrLines, funcCount, globalCount, maxFnIrCount,
 			permArena.liveBytes, permArena.peakBytes, permArena.allocBytes,
 			fnArena.peakBytes, fnArena.allocBytes,
@@ -1951,8 +1985,8 @@ int main(int argc, char* argv[]) {
 
 	arenaFree(&fnArena);
 	arenaFree(&permArena);
-	free(fnIr);
-	free(funcs);
-	free(globals);
+	free((char *)fnIr);
+	free((char *)funcs);
+	free((char *)globals);
 	return 0;
 }
