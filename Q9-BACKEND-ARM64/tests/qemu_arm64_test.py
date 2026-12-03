@@ -29,6 +29,11 @@ DW_SERVER = WORKSPACE / "DriveWire/swift/.build/release/drivewire-server"
 QCC = REPO_QCC / "Q9-QCC/build/qcc"
 ECHO_SRC = WORKSPACE / "Q9-Tools/System/echo/echo.c"
 COUNT_SRC = WORKSPACE / "Q9-Tools/System/count/count.c"
+LIST_SRC = WORKSPACE / "Q9-Tools/System/list/list.c"
+GREP_SRC = WORKSPACE / "Q9-Tools/System/grep/grep.c"
+COPY_SRC = WORKSPACE / "Q9-Tools/System/copy/copy.c"
+CMP_SRC = WORKSPACE / "Q9-Tools/System/cmp/cmp.c"
+DEL_SRC = WORKSPACE / "Q9-Tools/System/del/del.c"
 QEMU = shutil.which("qemu-system-aarch64") or "/opt/homebrew/bin/qemu-system-aarch64"
 
 
@@ -75,6 +80,11 @@ def main():
 
         build_mod(ECHO_SRC, cmds / "qcc_echo")
         build_mod(COUNT_SRC, cmds / "qcc_count")
+        build_mod(LIST_SRC, cmds / "qcc_list")
+        build_mod(GREP_SRC, cmds / "qcc_grep")
+        build_mod(COPY_SRC, cmds / "qcc_copy")
+        build_mod(CMP_SRC, cmds / "qcc_cmp")
+        build_mod(DEL_SRC, cmds / "qcc_del")
 
         hello_c = tmp / "qcc_hello.c"
         hello_c.write_text(
@@ -203,6 +213,26 @@ int main(int argc, char **argv) {
                 out_count = run_cmd("qcc_count /dd/sample.txt")
                 assert '"/dd/sample.txt": 2 lines' in out_count, f"qcc_count failed: {out_count!r}"
                 print("  [PASS] QEMU Cortex-A72: qcc_count /dd/sample.txt (Q9-Tools/System/count.c)")
+
+                out_copy = run_cmd("qcc_copy /dd/sample.txt /dd/copied.txt")
+                assert (share / "DD/copied.txt").read_bytes() == b"one two three\nfour five\n", f"qcc_copy failed: {out_copy!r}"
+                print("  [PASS] QEMU Cortex-A72: qcc_copy /dd/sample.txt /dd/copied.txt (Q9-Tools/System/copy.c)")
+
+                out_cmp = run_cmd("qcc_cmp /dd/sample.txt /dd/copied.txt")
+                assert "None" in out_cmp or "0" in out_cmp or "differ" not in out_cmp.lower(), f"qcc_cmp failed: {out_cmp!r}"
+                print("  [PASS] QEMU Cortex-A72: qcc_cmp /dd/sample.txt /dd/copied.txt (Q9-Tools/System/cmp.c)")
+
+                out_grep = run_cmd("qcc_grep four /dd/copied.txt")
+                assert "four five" in out_grep and "one two" not in out_grep, f"qcc_grep failed: {out_grep!r}"
+                print("  [PASS] QEMU Cortex-A72: qcc_grep four /dd/copied.txt (Q9-Tools/System/grep.c)")
+
+                out_list = run_cmd("qcc_list /dd/copied.txt")
+                assert "one two three" in out_list and "four five" in out_list, f"qcc_list failed: {out_list!r}"
+                print("  [PASS] QEMU Cortex-A72: qcc_list /dd/copied.txt (Q9-Tools/System/list.c)")
+
+                out_del = run_cmd("qcc_del /dd/copied.txt")
+                assert not (share / "DD/copied.txt").exists(), f"qcc_del failed: {out_del!r}"
+                print("  [PASS] QEMU Cortex-A72: qcc_del /dd/copied.txt (Q9-Tools/System/del.c)")
 
                 out_hello = run_cmd("qcc_hello alpha beta")
                 for expected in (

@@ -23,7 +23,8 @@ BUILD   := build
 ARM64_C_OBJS := \
 	$(BUILD)/start_c.r \
 	$(BUILD)/stdio_arm64.r \
-	$(BUILD)/mem_arm64.r
+	$(BUILD)/mem_arm64.r \
+	$(BUILD)/os9_arm64.r
 
 COMMON_C_OBJS := \
 	$(BUILD)/common_ctype.r \
