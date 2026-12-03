@@ -20,6 +20,17 @@ these are the most urgent.
 | 12 | Static local with a constant at the start of a longer initializer | `static int x = 5 + 3;` in a function | `FAIL` (the number alone matches the constant alternative, which does not backtrack) | **silent** |
 | 13 | Enumeration without a tag | `enum { E = 3 };` | `FAIL` | **silent** |
 | 15 | Signed `short`/`char` read from memory | `short s; short *p = &s; s = -1;` then `*p`, or a `short` struct field | 65535 instead of -1: the IR tags `h`/`c` do not tell signed from unsigned, the 68k backend zero-extends every 1- and 2-byte load | **silent** |
+| 16 | Initializer list for an array of structures | `typedef struct { const char *n; int f; } P; static const P t[] = { {"a", 1}, {"b", 2} };` | message "nested initializer list is not supported for this array in this version"; a flat list `{ "a", 1, "b", 2 }` is refused as well | reported |
+| 17 | Operator expression in an array initializer | `static const int f[] = { 0, 1 \| 2 };` | `FAIL`; plain numbers work (`{ 0, 3 }`) | **silent** |
+| 18 | `offsetof` | `offsetof(struct S, m)` | not in `stddef.h`; the usual definition `((size_t)&((T *)0)->m)` fails because of 10 | reported |
+| 19 | Two-dimensional array as a parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` has type `char` instead of `char *` ("argument expects char*, got char") | reported |
+| 20 | `unsigned long long` | `unsigned long long v = 1;` | `FAIL`; `long long` works | **silent** |
+| 21 | `const` in a type name | `sizeof(const char *)`, `sizeof(const char)` | `FAIL`; `sizeof(char *)` works | **silent** |
+| 22 | Structure assignment through an index or a pointer | `a[i] = s;` or `*p = s;` with a structure type | wrong code without a message: the IR stores a single `int` (`PTRINDEX i … STOREIND i`) instead of copying the structure; assignments to a local or global structure are correct | **silent** |
+| 23 | Self-reference inside a structure typedef | `typedef struct N { struct N *next; } N;` | message "unknown struct or union 'N'" | reported |
+| 24 | ARM64: structure size without tail padding | `struct { char *p; int a, b, c; }` | `sizeof` 20 instead of 24 (clang): arrays of such structures differ from the C library and from clang code | **silent** |
+| 26 | `stdlib.h` declares the memory functions without `void *` | `free(p)` with `struct S *p` | message "argument expects char*, got struct S*": `malloc`/`calloc`/`realloc` return `char *`, `free`/`realloc` take `char *` (C89: `void *`) | reported |
+| 27 | ARM64: `long` and `long long` differ from clang | `sizeof(long)`; a `long long` argument or result | `long` is 4 bytes (clang on ARM64: 8); `long long` goes by pointer and comes back through the global `__llRet` instead of in `x0`: structures with `long`, `printf("%ld")` and calls with `long long` between QCC and clang code do not match | **silent** |
 
 ## Notes
 
@@ -43,8 +54,30 @@ Workaround: different names.
 **10 Member access on a cast.** `((T *) p)->a` ends silently with `FAIL`. Workaround: a
 pointer variable, `T *q = (T *) p; q->a`.
 
+**16–23 Found while compiling `qirarm64` with QCC (2026-12-03).** The backend source was
+changed to work around them (`qcc_arm64_backend_c.cpp` 0.61): parallel arrays instead of
+the CPU table (16, 17), `sizeof(ArenaChunk)` instead of `offsetof` (18), a flat argument
+buffer (19), the two 32-bit halves printed directly (20), `sizeof(char *)` (21), `memcpy`
+for structure assignments (22), the typedef after the structure (23) and `(char *)` casts
+for `free`/`realloc` (26). Each workaround carries a comment with its number; remove it once
+the entry is fixed. Plan for 16 and 17: lay out the initializer data per field (padding,
+pointers of the target size: 4 bytes on 68k and x86, 8 bytes on ARM64) and evaluate
+constant expressions in initializers.
+
+**22 Structure assignment through a pointer.** Affects every backend and is silent.
+Workaround: `memcpy(&a[i], &s, sizeof(s))`. Reproducer with the expected output:
+`F *a = calloc(4, sizeof(F)); a[0] = *p; printf("%s", a[0].name);` prints nothing instead of
+the name.
+
 ## Fixed
 
+- **25 ARM64: 32-bit stack value read as a pointer** (2026-12-03): `qirarm64` pushed a
+  32-bit value with `str w0` and a pointer compare popped it with `ldr x1`; the upper half was
+  stale stack, so `buf != NULL` in `printf` was true for a null pointer (data abort at
+  `0x724200000000`). `push()` now stores the X register (a write to a W register clears the
+  upper half). Checked: `q9-qirarm64/tests/run_tests.sh` 10/10 with the new case 10 (fails
+  without the fix), `qoarm64` tests 2/2, and in the Q9 ARM64 image the chain qcpp, qcc_p,
+  qirarm64, qoarm64 built by QCC gives output byte-identical to the host for `qoarm64.c`.
 - **putchar bypassed the library** (2026-12-03): `putchar` was always the built-in output,
   which writes the byte to path 1 as is. On a terminal a CR line end therefore came without LF
   (`dir` left the prompt on its last line), and a reopened stdout was ignored. A program that
