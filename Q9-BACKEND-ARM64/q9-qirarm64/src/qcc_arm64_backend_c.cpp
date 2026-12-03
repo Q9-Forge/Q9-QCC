@@ -816,6 +816,14 @@ static void emitFpOffsetAddr(FILE* o, const char* xdst, int off) {
 	}
 }
 
+static int paramSaveBytes(const Function* f) {
+	if (f->isVariadic) return 64; /* GR save area: x0..x7 at [x29,#-64..-8] */
+	{
+		int savedRegs = f->nargs < 8 ? f->nargs : 8;
+		return savedRegs * 16;
+	}
+}
+
 static int slotByteOffset(int n, const Function* f, int line) {
 	char msg[200];
 	if (n < 0 || n >= f->nargs + f->locals) {
@@ -823,11 +831,14 @@ static int slotByteOffset(int n, const Function* f, int line) {
 		fatal(msg);
 	}
 	if (n < f->nargs) {
-		/* Variadic functions lay out slots ascending from [x29,#16] after VAREVERSE. */
-		if (f->isVariadic) return 16 + 16 * n;
-		return 16 + 16 * (f->nargs - 1 - n);
+		/* Standard AAPCS64 (aarch64-none-elf):
+		   args 0..7 arrive in x0..x7 and are saved below x29 in the prologue;
+		   args >= 8 arrive on the caller stack at [x29, #16 + 8*(n-8)]. */
+		if (n >= 8) return 16 + 8 * (n - 8);
+		if (f->isVariadic) return -64 + 8 * n;
+		return -16 * (n + 1);
 	}
-	return -16 * (n - f->nargs + 1);
+	return -(paramSaveBytes(f) + 16 * (n - f->nargs + 1));
 }
 
 /* Safe load/store from [x29, #off] supporting arbitrary frame sizes. */
@@ -865,12 +876,28 @@ static const char* symPrefix(void) {
 	return targetMode == TARGET_DARWIN ? "_" : "";
 }
 
+static const char* funcSymPrefix(void) {
+	return targetMode == TARGET_DARWIN ? "_tc_" : "";
+}
+
+static void formatGlobalSym(char* out, const Global* g) {
+	if (targetMode == TARGET_DARWIN) {
+		sprintf(out, "_tc_g_%s", g->name);
+	} else if (g->isStatic) {
+		sprintf(out, "tc_g_%s", g->name);
+	} else {
+		sprintf(out, "%s", g->name);
+	}
+}
+
 /* Emit address of a global variable into xreg (Darwin Mach-O PAGE/PAGEOFF vs. Q9 x28-relative). */
 static void emitGlobalAddr(FILE* o, const char* xreg, int gi) {
 	const Global* g = &globals[gi];
+	char gsym[128];
+	formatGlobalSym(gsym, g);
 	if (targetMode == TARGET_DARWIN) {
-		fprintf(o, "\tadrp\t%s,_tc_g_%s@PAGE\n\tadd\t%s,%s,_tc_g_%s@PAGEOFF\n",
-			xreg, g->name, xreg, xreg, g->name);
+		fprintf(o, "\tadrp\t%s,%s@PAGE\n\tadd\t%s,%s,%s@PAGEOFF\n",
+			xreg, gsym, xreg, xreg, gsym);
 	} else {
 		/* Q9-OS ARM64 ABI: x28 holds the process private data base. */
 		if (!g->declOnly) {
@@ -885,7 +912,7 @@ static void emitGlobalAddr(FILE* o, const char* xreg, int gi) {
 			}
 		} else {
 			/* External global resolved by linker relative to x28. */
-			fprintf(o, "\tadd\t%s,x28,:lo12:tc_g_%s\n", xreg, g->name);
+			fprintf(o, "\tadd\t%s,x28,:lo12:%s\n", xreg, gsym);
 		}
 	}
 }
@@ -927,7 +954,7 @@ static void computeFunctionFrame(Function* f) {
 		}
 	}
 	f->locals = top >= f->nargs ? top - f->nargs + 1 : 0;
-	bytes = f->locals * 16;
+	bytes = paramSaveBytes(f) + f->locals * 16;
 	for (k = 0; k < fnIrCount; k++) {
 		if (strcmp(fnIr[k].op, "LARRAY") == 0) {
 			Instr* x = &fnIr[k];
@@ -944,7 +971,7 @@ static void computeFunctionFrame(Function* f) {
 }
 
 static int arrayOffset(const Function* f, int wanted, int* isChar, int line) {
-	int offset = f->locals * 16;
+	int offset = paramSaveBytes(f) + f->locals * 16;
 	int k;
 	char msg[200];
 	for (k = 0; k < fnIrCount; k++) {
@@ -967,6 +994,56 @@ static int arrayOffset(const Function* f, int wanted, int* isChar, int line) {
 
 /* ================================================================ Function Code Emission */
 
+#define CALL_RET_INT    0
+#define CALL_RET_PTR    1
+#define CALL_RET_DOUBLE 2
+
+/* Unified Standard AAPCS64 call emitter (used for CALL, CALLP, CALLIND, CALLINDP, CALLEXT*). */
+static void emitAapcsCall(FILE* o, const char* fullSymOrNull, int n, int retKind) {
+	int isIndirect = (fullSymOrNull == NULL);
+	int ai;
+	int stackArgs = n > 8 ? (n - 8) : 0;
+	int stackPad = ((stackArgs * 8) + 15) & ~15;
+
+	if (isIndirect) {
+		int ptrOff = n * 16;
+		if (ptrOff <= 32760) {
+			fprintf(o, "\tldr\tx12,[sp,#%d]\n", ptrOff);
+		} else {
+			emitMovImm32(o, "w10", (unsigned int)ptrOff);
+			fputs("\tldr\tx12,[sp,x10]\n", o);
+		}
+	}
+	/* Load arguments 0..min(n,8)-1 into x0..x7 (preserving 64-bit pointer/long long/double bits). */
+	for (ai = 0; ai < n && ai < 8; ai++) {
+		int argOff = (n - 1 - ai) * 16;
+		fprintf(o, "\tldr\tx%d,[sp,#%d]\n", ai, argOff);
+	}
+	if (stackArgs > 0) {
+		/* Copy arguments 8..n-1 into 8-byte AAPCS64 slots at [sp,#0..]. */
+		emitSubSp(o, stackPad);
+		for (ai = 8; ai < n; ai++) {
+			int srcOff = stackPad + (n - 1 - ai) * 16;
+			int dstOff = (ai - 8) * 8;
+			fprintf(o, "\tldr\tx9,[sp,#%d]\n\tstr\tx9,[sp,#%d]\n", srcOff, dstOff);
+		}
+	}
+	if (isIndirect) {
+		fputs("\tblr\tx12\n", o);
+	} else {
+		fprintf(o, "\tbl\t%s\n", fullSymOrNull);
+	}
+	emitAddSp(o, stackPad + (n + (isIndirect ? 1 : 0)) * 16);
+	if (retKind == CALL_RET_DOUBLE) {
+		fputs("\tfmov\tx0,d0\n", o);
+		push(o, "x0");
+	} else if (retKind == CALL_RET_PTR) {
+		push(o, "x0");
+	} else {
+		push(o, "w0");
+	}
+}
+
 /*-------------------------------------------------------------------------------------------------
  * Function:    emitFunction
  * Description: Emit ARM64 assembly for a single function currently held in fnIr[0..fnIrCount-1].
@@ -978,14 +1055,28 @@ static void emitFunction(FILE* o, Function* f) {
 	int k;
 	char msg[300];
 	const char* pfx = symPrefix();
+	const char* fpfx = funcSymPrefix();
 
 	computeFunctionFrame(f);
 
-	if (!f->isStatic) fprintf(o, "\t.globl\t%stc_%s\n", pfx, f->name);
-	fprintf(o, "%stc_%s:\n", pfx, f->name);
+	if (!f->isStatic) fprintf(o, "\t.globl\t%s%s\n", fpfx, f->name);
+	fprintf(o, "%s%s:\n", fpfx, f->name);
 	if (f->conv != FUNC_ATTR_CONV_NAKED) {
 		fputs("\tstp\tx29,x30,[sp,#-16]!\n\tmov\tx29,sp\n", o);
 		emitSubSp(o, f->frameBytes);
+		/* Save incoming AAPCS64 register arguments x0..x7 into the frame. */
+		if (f->isVariadic) {
+			fputs("\tstp\tx0,x1,[x29,#-64]\n\tstp\tx2,x3,[x29,#-48]\n"
+			      "\tstp\tx4,x5,[x29,#-32]\n\tstp\tx6,x7,[x29,#-16]\n", o);
+		} else {
+			int ai;
+			int savedRegs = f->nargs < 8 ? f->nargs : 8;
+			for (ai = 0; ai < savedRegs; ai++) {
+				char regName[8];
+				sprintf(regName, "x%d", ai);
+				emitStoreFpSlot(o, "", regName, -16 * (ai + 1));
+			}
+		}
 	}
 
 	for (k = 0; k < fnIrCount; k++) {
@@ -1040,23 +1131,22 @@ static void emitFunction(FILE* o, Function* f) {
 			emitGlobalAddr(o, "x0", gi);
 			push(o, "x0");
 		} else if (strcmp(op, "VAREVERSE") == 0 && x->argc == 1) {
-			int n = number(x->args[0], x->line);
-			int vi;
-			for (vi = 0; vi < n / 2; vi++) {
-				int vj = n - 1 - vi;
-				fprintf(o, "\tldr\tx0,[sp,#%d]\n\tldr\tx1,[sp,#%d]\n\tstr\tx0,[sp,#%d]\n\tstr\tx1,[sp,#%d]\n",
-					vi * 16, vj * 16, vj * 16, vi * 16);
-			}
+			/* Standard AAPCS64 passes variadic arguments in source order (x0..x7, then
+			   ascending 8-byte stack slots). No stack reversal is needed. */
 		} else if (strcmp(op, "VASTART") == 0 && x->argc == 2) {
 			int apOff = slotByteOffset(number(x->args[0], x->line), f, x->line);
 			int lastSlot = number(x->args[1], x->line);
 			emitMovImm32(o, "w0", (unsigned int)(lastSlot + 1));
 			emitStoreFpSlot(o, "", "w0", apOff);
 		} else if (strcmp(op, "VAARG") == 0 && x->argc == 2) {
+			/* Standard AAPCS64 (aarch64-none-elf):
+			   idx < 8  => GR save area at [x29, #-64 + 8*idx]
+			   idx >= 8 => caller stack at [x29, #16 + 8*(idx-8)] == [x29, #-48 + 8*idx]. */
 			int apOff = slotByteOffset(number(x->args[0], x->line), f, x->line);
 			const char* tag = x->args[1];
 			emitLoadFpSlot(o, "", "w0", apOff);
-			fputs("\tadd\tx9,x29,#16\n\tadd\tx9,x9,w0,sxtw #4\n", o);
+			fputs("\tsub\tx9,x29,#64\n\tsub\tx10,x29,#48\n\tcmp\tw0,#8\n\tcsel\tx9,x9,x10,lt\n"
+			      "\tadd\tx9,x9,w0,sxtw #3\n", o);
 			fputs("\tadd\tw1,w0,#1\n", o);
 			emitStoreFpSlot(o, "", "w1", apOff);
 			if (strcmp(tag, "d") == 0 || strcmp(tag, "q") == 0) {
@@ -1429,15 +1519,15 @@ static void emitFunction(FILE* o, Function* f) {
 			pop(o, "w0");
 			fprintf(o, "\tcb%s\tw0,%stc_%s\n", strcmp(op, "JZ") == 0 ? "z" : "nz", pfx, x->args[0]);
 		} else if ((strcmp(op, "CALL") == 0 || strcmp(op, "CALLP") == 0) && x->argc == 2) {
+			char fullSym[128];
 			int n = number(x->args[1], x->line);
 			if (findFunction(x->args[0]) < 0) fatal("unknown function");
-			fprintf(o, "\tbl\t%stc_%s\n", pfx, x->args[0]);
-			emitAddSp(o, n * 16);
-			if (strcmp(op, "CALLP") == 0) push(o, "x0"); else push(o, "w0");
+			sprintf(fullSym, "%s%s", fpfx, x->args[0]);
+			emitAapcsCall(o, fullSym, n, strcmp(op, "CALLP") == 0 ? CALL_RET_PTR : CALL_RET_INT);
 		} else if (strcmp(op, "PUSHFN") == 0 && x->argc == 1) {
 			char fullSym[128];
 			if (findFunction(x->args[0]) < 0) fatal("unknown function in PUSHFN");
-			sprintf(fullSym, "%stc_%s", pfx, x->args[0]);
+			sprintf(fullSym, "%s%s", fpfx, x->args[0]);
 			emitCodeSymAddr(o, "x0", fullSym);
 			push(o, "x0");
 		} else if (strcmp(op, "PUSHFNEXT") == 0 && x->argc == 1) {
@@ -1447,59 +1537,15 @@ static void emitFunction(FILE* o, Function* f) {
 			push(o, "x0");
 		} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && x->argc == 1) {
 			int n = number(x->args[0], x->line);
-			int ptrOff = n * 16;
-			if (ptrOff <= 32760) {
-				fprintf(o, "\tldr\tx9,[sp,#%d]\n", ptrOff);
-			} else {
-				emitMovImm32(o, "w10", (unsigned int)ptrOff);
-				fputs("\tldr\tx9,[sp,x10]\n", o);
-			}
-			/* Also preload x0..x7 for up to 8 arguments in case the pointer targets an
-			   external AAPCS64 C library function (e.g. strcmp passed to qsort).
-			   Internal QCC functions ignore x0..x7 and read from [x29,#16+...]. */
-			{
-				int ai;
-				int regArgs = n < 8 ? n : 8;
-				for (ai = 0; ai < regArgs; ai++) {
-					int argOff = (n - 1 - ai) * 16;
-					fprintf(o, "\tldr\tx%d,[sp,#%d]\n", ai, argOff);
-				}
-			}
-			fputs("\tblr\tx9\n", o);
-			emitAddSp(o, (n + 1) * 16);
-			if (strcmp(op, "CALLINDP") == 0) push(o, "x0"); else push(o, "w0");
+			emitAapcsCall(o, NULL, n, strcmp(op, "CALLINDP") == 0 ? CALL_RET_PTR : CALL_RET_INT);
 		} else if ((strcmp(op, "CALLEXT") == 0 || strcmp(op, "CALLEXTP") == 0 || strcmp(op, "CALLEXTD") == 0) &&
 		           (x->argc == 3 || x->argc == 4)) {
-			/* External C function call using AAPCS64 (x0..x7 for up to 8 args, stack for extra). */
+			char fullSym[128];
 			int n = number(x->args[1], x->line);
-			int ai;
-			int stackArgs = n > 8 ? (n - 8) : 0;
-			int stackPad = ((stackArgs * 8) + 15) & ~15;
-			if (n > 16) fatal("too many arguments for CALLEXT (max 16)");
-			/* Load first up to 8 arguments into x0..x7 (preserving 64-bit pointer/long long/double bits). */
-			for (ai = 0; ai < n && ai < 8; ai++) {
-				int argOff = (n - 1 - ai) * 16;
-				fprintf(o, "\tldr\tx%d,[sp,#%d]\n", ai, argOff);
-			}
-			if (stackArgs > 0) {
-				/* Copy overflow arguments into a 16-byte aligned outgoing stack area. */
-				emitSubSp(o, stackPad);
-				for (ai = 8; ai < n; ai++) {
-					int srcOff = stackPad + (n - 1 - ai) * 16;
-					int dstOff = (ai - 8) * 8;
-					fprintf(o, "\tldr\tx9,[sp,#%d]\n\tstr\tx9,[sp,#%d]\n", srcOff, dstOff);
-				}
-			}
-			fprintf(o, "\tbl\t%s%s\n", pfx, x->args[0]);
-			emitAddSp(o, stackPad + n * 16);
-			if (strcmp(op, "CALLEXTD") == 0) {
-				fputs("\tfmov\tx0,d0\n", o);
-				push(o, "x0");
-			} else if (strcmp(op, "CALLEXTP") == 0) {
-				push(o, "x0");
-			} else {
-				push(o, "w0");
-			}
+			int rk = strcmp(op, "CALLEXTD") == 0 ? CALL_RET_DOUBLE :
+			         strcmp(op, "CALLEXTP") == 0 ? CALL_RET_PTR : CALL_RET_INT;
+			sprintf(fullSym, "%s%s", pfx, x->args[0]);
+			emitAapcsCall(o, fullSym, n, rk);
 		} else if (strcmp(op, "RET") == 0 || strcmp(op, "RETP") == 0) {
 			if (strcmp(op, "RETP") == 0) pop(o, "x0"); else pop(o, "w0");
 			if (f->conv == FUNC_ATTR_CONV_NAKED) {
@@ -1621,7 +1667,11 @@ static void emitInitializedArray(FILE* o, const Global* g) {
 		}
 		for (e = 0; e < g->length; e++) {
 			if (syms[e] != NULL) {
-				fprintf(o, "\t.quad\t%stc_g_%s\n", pfx, syms[e]);
+				int tgi = findGlobal(syms[e]);
+				char tsym[128];
+				if (tgi >= 0) formatGlobalSym(tsym, &globals[tgi]);
+				else sprintf(tsym, "%stc_g_%s", pfx, syms[e]);
+				fprintf(o, "\t.quad\t%s\n", tsym);
 			} else {
 				fprintf(o, "\t.%s\t%d\n",
 					g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long",
@@ -1635,7 +1685,6 @@ static void emitInitializedArray(FILE* o, const Global* g) {
 
 static void emitGlobals(FILE* o) {
 	int gi, hasData = 0, hasBss = 0;
-	const char* pfx = symPrefix();
 
 	for (gi = 0; gi < globalCount; gi++) {
 		Global* g = &globals[gi];
@@ -1686,9 +1735,11 @@ static void emitGlobals(FILE* o) {
 				if (g->declOnly) continue;
 				if ((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0)) {
 					int p2 = globalAlignP2(g);
+					char gsym[128];
+					formatGlobalSym(gsym, g);
 					if (p2 > 0) fprintf(o, "\t.p2align\t%d\n", p2);
-					if (!g->isStatic) fprintf(o, "\t.globl\t%stc_g_%s\n", pfx, g->name);
-					fprintf(o, "// x28+%d\n%stc_g_%s:\n", g->q9DataOff, pfx, g->name);
+					if (!g->isStatic) fprintf(o, "\t.globl\t%s\n", gsym);
+					fprintf(o, "// x28+%d\n%s:\n", g->q9DataOff, gsym);
 					if (!g->isArray) {
 						fprintf(o, "\t.%s\t%d\n",
 							g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long",
@@ -1706,10 +1757,12 @@ static void emitGlobals(FILE* o) {
 				if (g->declOnly) continue;
 				if ((!g->isArray && g->initialValue == 0) || (g->isArray && !g->hasGinit)) {
 					int p2 = globalAlignP2(g);
+					char gsym[128];
+					formatGlobalSym(gsym, g);
 					if (p2 > 0) fprintf(o, "\t.p2align\t%d\n", p2);
-					if (!g->isStatic) fprintf(o, "\t.globl\t%stc_g_%s\n", pfx, g->name);
-					fprintf(o, "// x28+%d\n%stc_g_%s:\n\t.zero\t%d\n",
-						g->q9DataOff, pfx, g->name, globalElemSize(g) * g->length);
+					if (!g->isStatic) fprintf(o, "\t.globl\t%s\n", gsym);
+					fprintf(o, "// x28+%d\n%s:\n\t.zero\t%d\n",
+						g->q9DataOff, gsym, globalElemSize(g) * g->length);
 				}
 			}
 		}

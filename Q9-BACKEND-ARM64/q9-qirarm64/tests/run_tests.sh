@@ -247,5 +247,52 @@ else
 	fail "08_q9_abi_cortex_a72" "Q9-OS ABI assembly missing expected directives"
 fi
 
+# 9. Bidirectional AAPCS64 clang <-> qcc interoperability (callbacks, 10-arg stack overflow, 10-arg varargs)
+cat > "$TMP/clang_interop.c" <<'EOF'
+int clang_call_cb(int (*cb)(int, int), int a, int b) {
+	return cb(a, b);
+}
+int clang_sum9(int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, long a9) {
+	return a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + (int)a9;
+}
+EOF
+cat > "$TMP/09_interop.c" <<'EOF'
+typedef int (*CB)(int, int);
+extern int clang_call_cb(CB cb, int a, int b);
+extern int clang_sum9(int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9);
+
+int qcc_cb(int x, int y) {
+	return x * 10 + y;
+}
+int qcc_sum10(int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9, int a10) {
+	return a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10;
+}
+int qcc_va_sum(int n, ...) {
+	va_list ap;
+	int i;
+	int s = 0;
+	va_start(ap, n);
+	for (i = 0; i < n; i++) s = s + va_arg(ap, int);
+	return s;
+}
+int main(void) {
+	CB f;
+	f = qcc_cb;
+	putint(clang_call_cb(f, 7, 5));
+	putint(clang_sum9(1, 2, 3, 4, 5, 6, 7, 8, 9));
+	putint(qcc_sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
+	putint(qcc_va_sum(10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
+	return 0;
+}
+EOF
+if "$QCIR" "$(cat "$TMP/09_interop.c")" > "$TMP/09_interop.ir" && \
+   "$QIRARM64" "$TMP/09_interop.ir" "$TMP/09_interop.s" -target=darwin -mcpu=apple-silicon && \
+   clang -arch arm64 -nostdlib -e _start -lSystem -o "$TMP/09_interop.bin" "$START_S" "$TMP/09_interop.s" "$TMP/clang_interop.c" && \
+   [ "$("$TMP/09_interop.bin")" = "$(printf '75\n45\n55\n55')" ]; then
+	ok "09_aapcs64_clang_interop"
+else
+	fail "09_aapcs64_clang_interop" "clang <-> qcc AAPCS64 interop failed"
+fi
+
 echo "=== Result: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

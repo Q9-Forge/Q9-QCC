@@ -862,12 +862,23 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		return;
 	}
 
-	/* --- CSET --- */
+	/* --- CSET / CSEL --- */
 	if (strcmp(mnem, "cset") == 0 && nops == 2) {
 		int cc = parseCond(ops[1]);
 		r0 = parseGpReg(ops[0], &s0, &sp0);
 		if (r0 < 0 || sp0 || cc < 0) fatalLine(line, "invalid cset");
 		emitInsn32(pass, ((uint32_t)s0 << 31) | 0x1A9F07E0u | (((uint32_t)cc ^ 1u) << 12) | (uint32_t)r0);
+		return;
+	}
+	if (strcmp(mnem, "csel") == 0 && nops == 4) {
+		int cc = parseCond(ops[3]);
+		r0 = parseGpReg(ops[0], &s0, &sp0);
+		r1 = parseGpReg(ops[1], &s1, &sp1);
+		r2 = parseGpReg(ops[2], &s2, &sp2);
+		if (r0 < 0 || r1 < 0 || r2 < 0 || sp0 || sp1 || sp2 || s0 != s1 || s0 != s2 || cc < 0)
+			fatalLine(line, "invalid csel");
+		emitInsn32(pass, ((uint32_t)s0 << 31) | 0x1A800000u |
+			((uint32_t)r2 << 16) | ((uint32_t)cc << 12) | ((uint32_t)r1 << 5) | (uint32_t)r0);
 		return;
 	}
 
@@ -1199,8 +1210,9 @@ static void writeROF64(const char* outPath) {
 			entryOff = (uint32_t)syms[idx].value;
 		}
 	} else {
-		int idx = findSym("tc_main");
-		if (idx < 0) idx = findSym("_start");
+		int idx = findSym("_start");
+		if (idx < 0) idx = findSym("main");
+		if (idx < 0) idx = findSym("tc_main");
 		if (idx >= 0 && syms[idx].section == ROF64_SEC_TEXT) {
 			entryOff = (uint32_t)syms[idx].value;
 		}

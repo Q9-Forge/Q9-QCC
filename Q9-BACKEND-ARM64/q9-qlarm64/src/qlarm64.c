@@ -629,6 +629,7 @@ static void linkAndEmit(const char* outPath, const char* modName, const char* en
 		foundEntry = 1;
 	} else {
 		int egi = findGsym("_start");
+		if (egi < 0) egi = findGsym("main");
 		if (egi < 0) egi = findGsym("tc_main");
 		if (egi >= 0 && gsyms[egi].section == ROF64_SEC_TEXT) {
 			entryAddr = (uint32_t)gsyms[egi].finalAddr;

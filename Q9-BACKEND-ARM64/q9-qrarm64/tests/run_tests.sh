@@ -90,6 +90,7 @@ test_all:
 	cset	w0,eq
 	cset	w0,lt
 	cset	w0,lo
+	csel	x9,x9,x10,lt
 	str	w0,[sp,#-16]!
 	ldr	w0,[sp]
 	add	sp,sp,#16
