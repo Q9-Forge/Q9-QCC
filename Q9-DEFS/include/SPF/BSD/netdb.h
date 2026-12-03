@@ -59,8 +59,22 @@ struct rtreq {
 };
 
 extern struct hostent  *gethostbyname(const char *name);
+extern struct hostent  *gethostbyaddr(const char *addr, int len, int type);
+extern struct hostent  *gethostent(void);
+extern void             sethostent(int stayopen);
+extern void             endhostent(void);
 extern struct protoent *getprotobyname(const char *name);
+extern struct protoent *getprotobynumber(int proto);
+extern struct protoent *getprotoent(void);
+extern void             setprotoent(int stayopen);
+extern void             endprotoent(void);
 extern struct servent  *getservbyname(const char *name, const char *proto);
+extern struct servent  *getservbyport(int port, const char *proto);
+extern struct servent  *getservent(void);
+extern void             setservent(int stayopen);
+extern void             endservent(void);
+/* host name from the host name entry of the network data module */
+extern int              gethostname(char *name, int len);
 extern unsigned long    inet_addr(char *cp);
 
 extern error_code endintent(void);

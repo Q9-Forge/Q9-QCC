@@ -15,7 +15,8 @@ directly. Files: `search.c` (`qsort`, `bsearch`), `ctype.c` (classification, `to
 `stdlib.c` (`strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs`), `string.c` (12 string and
 memory functions), `string_more.c` (the string functions that 68k has in assembler; x86 only),
 `inet.c` (byte order, `inet_addr`, `inet_ntoa`), `xdr.c` (XDR memory streams), `time.c` (time conversions),
-`net_socket.c` (socket calls on the network file manager and `ioctl`).
+`net_socket.c` (socket calls on the network file manager and `ioctl`), `net_netdb.c` (host,
+service and protocol database from the network data modules, `gethostname`).
 
 ---
 
