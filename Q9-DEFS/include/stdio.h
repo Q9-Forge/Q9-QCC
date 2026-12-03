@@ -3,7 +3,7 @@
  *
  * Description: Declare the standard input and output interfaces.
  * Owner:       Q9-Forge
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -13,6 +13,7 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-09-11| 0.01| Introduce the existing interface header                                   | -
  * 26-11-26| 0.10| Document the interface and update comments                                | codex
+ * 26-12-03| 0.11| stdin/stdout/stderr from q9_standard_stream on every CPU (68k too)       | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef Q9_STDIO_H
@@ -28,19 +29,12 @@
 /* FILE is opaque to the compiler subset. */
 typedef int FILE;
 
-#ifdef __Q9_X86__
-/* x86 runtime owns the process-local standard path table. */
+/* The C library owns the process-local table of the standard streams; a call returns the handle of
+   stream 0 (stdin), 1 (stdout) or 2 (stderr). */
 extern FILE* q9_standard_stream(int);
 #define stdin  q9_standard_stream(0)
 #define stdout q9_standard_stream(1)
 #define stderr q9_standard_stream(2)
-#else
-/* These local stream pointers are placeholders for the bootstrap subset. */
-static FILE* stderr;
-static FILE* stdout;
-static FILE* stdin;
-
-#endif
 
 extern FILE* fopen(const char*, const char*);
 extern size_t fread(void*, size_t, size_t, FILE*);

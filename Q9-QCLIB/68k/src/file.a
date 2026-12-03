@@ -3,7 +3,7 @@
 *
 * Description: ABI adapters for the stdio file functions; the C bodies are in file.c.
 * Owner:       afoe / cla
-* Version:     0.20
+* Version:     0.21
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -14,6 +14,7 @@
 * 26-09-05| 0.10| Initial version                                                          | afoe
 * 26-09-11| 0.11| English source header                                                    | cla
 * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+* 26-12-03| 0.21| q9_standard_stream: handle of stdin, stdout or stderr (stdio.h)          | ada
 *---------+-----+--------------------------------------------------------------------------+------
 
 * Why adapters are needed:
@@ -184,6 +185,19 @@ putchar:
          move.l  (a7)+,a1
          addq.l  #8,a7
          move.l  a1,-(a7)
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    q9_standard_stream
+* Description: Handle of a standard stream; stdio.h defines stdin, stdout and stderr with it
+*              (C body tc_qf_std in file.c, called with the QCC convention).
+* Parameter:   d0: 0 stdin, 1 stdout, 2 stderr
+* Return:      d0: FILE handle, or 0 for any other number
+*-------------------------------------------------------------------------------------------------
+q9_standard_stream:
+         move.l  d0,-(a7)
+         bsr     tc_qf_std
+         addq.l  #4,a7
          rts
 
 *-------------------------------------------------------------------------------------------------
