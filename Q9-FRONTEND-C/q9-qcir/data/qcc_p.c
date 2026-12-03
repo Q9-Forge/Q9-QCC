@@ -8097,8 +8097,10 @@ void tc_assign(const char* start, const char* end) {
  *-------------------------------------------------------------------------------------------------*/
 static void tcDeclStructCopyScratch(void) {
 	if (!tcStructCopyScratchDeclared) {
-		printf("GLOBAL __structCopySrc 0 i 1\n");
-		printf("GLOBAL __structCopyDst 0 i 1\n");
+		/* Source and destination hold addresses (LOADGP/STOREGP): tag p, so that a
+		   64-bit target gives them pointer size; as i they overlapped there. */
+		printf("GLOBAL __structCopySrc 0 p 1\n");
+		printf("GLOBAL __structCopyDst 0 p 1\n");
 		printf("GLOBAL __structCopyIdx 0 i 1\n");
 		tcStructCopyScratchDeclared = 1;
 	}

@@ -934,7 +934,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.43
+ * Version:     0.44
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -954,6 +954,8 @@
  *         |     | arguments and assignments from s.f, p->f, g.f and indexed fields         |
  * 26-12-03| 0.43| putchar is the built-in output only without a declaration; a declared    | ada
  *         |     | putchar (stdio.h) calls the library                                      |
+ * 26-12-03| 0.44| Struct copy scratch __structCopySrc/Dst declared as pointers (tag p):    | ada
+ *         |     | as int they overlapped on 64-bit targets                                 |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -2049,10 +2051,7 @@ argList   = [ arg { "," arg } ] .
 arg       = expr .
 
 target    = directTarget | indirectTarget .
-/* A repeated index reference to the same rule covers "arr[i][j][k]..."
-   (any number of CONSECUTIVE, not nested bracket pairs) -- no grammar or
-   action addition needed, ACTION AFTER index simply fires once per bracket
-   pair (t
+/* A repeated index reference to the sam
 [END]
 
 [TS-SYMBOL-TABLE]
@@ -11930,8 +11929,10 @@ ROUTINE C tcAssignStore
  *-------------------------------------------------------------------------------------------------*/
 static void tcDeclStructCopyScratch(void) {
 	if (!tcStructCopyScratchDeclared) {
-		printf("GLOBAL __structCopySrc 0 i 1\n");
-		printf("GLOBAL __structCopyDst 0 i 1\n");
+		/* Source and destination hold addresses (LOADGP/STOREGP): tag p, so that a
+		   64-bit target gives them pointer size; as i they overlapped there. */
+		printf("GLOBAL __structCopySrc 0 p 1\n");
+		printf("GLOBAL __structCopyDst 0 p 1\n");
 		printf("GLOBAL __structCopyIdx 0 i 1\n");
 		tcStructCopyScratchDeclared = 1;
 	}
