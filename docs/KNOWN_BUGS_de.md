@@ -46,6 +46,14 @@ Zeigervariable, `T *q = (T *) p; q->a`.
 
 ## Behoben
 
+- **Strukturfeld als Wertparameter** (2026-12-03, gefunden über die Q9-Netzwerk-Tools): Ein Feld,
+  das selbst eine Struktur ist (`s.a`, `p->a`, `g.a`, `s.t[i]`), wurde mit `LOADIND` gelesen;
+  sein erstes Wort diente damit als Adresse der Kopie. `inet_ntoa(sa.sin_addr)` gab `0.0.0.0`
+  aus oder endete mit einem Busfehler (`ping`, `ifconfig`); auch eine Strukturzuweisung aus
+  einem solchen Feld war falsch. Ein Strukturwert ist jetzt seine Adresse. Geprüft: fünf Fälle
+  in `runtests.sh` im 68k-Simulator (falscher Code ergibt 0), der Zieltest
+  `Q9-QCLIB/68k/tests/inet.c` gleich zur Host-libc, qcpp, ql68k und qccb byte-gleich auf der
+  68030, Selbstübersetzung 5/5.
 - **14 Bibliotheksaufruf in einem Rückruf** (2026-12-03): Unter `-largedata` läuft jeder
   Bibliotheksaufruf über eine Hülle, die die Rücksprungadresse ihrer Aufrufstelle in d7
   aufbewahrte, solange die Bibliotheksfunktion lief. Ein Rückruf, der selbst die Bibliothek

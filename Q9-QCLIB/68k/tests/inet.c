@@ -5,7 +5,7 @@
  *              through the bytes in memory, so the output is the same on any CPU. The output lines
  *              start with "CASE" so that tests/libc68k.sh can compare them with the host libc.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -14,6 +14,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-02| 0.10| Initial version                                                          | cla
+ * 26-12-03| 0.11| inet_ntoa with the address field of a socket address (by value)          | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -62,6 +63,29 @@ void addr(char *text)
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    field
+ * Description: Pass the address field of a socket address by value to inet_ntoa, directly, through
+ *              a pointer and from a global (a struct inside a struct).
+ * Parameter:   char *text                            address text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+struct sockaddr_in t_global;
+
+void field(char *text)
+{
+    struct sockaddr_in sa;
+    struct sockaddr_in *p;
+
+    sa.sin_family = 2;
+    sa.sin_addr.s_addr = inet_addr(text);
+    p = &sa;
+    t_global.sin_addr.s_addr = inet_addr(text);
+    printf("CASE field %s\n", inet_ntoa(sa.sin_addr));
+    printf("CASE field-ptr %s\n", inet_ntoa(p->sin_addr));
+    printf("CASE field-global %s\n", inet_ntoa(t_global.sin_addr));
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    main
  * Description: Run the address cases.
  * Parameter:   none
@@ -88,6 +112,8 @@ int main()
     addr("256.1.1.1");
     addr("1.2.3.x");
     addr("");
+    field("192.168.200.2");
+    field("127.0.0.1");
     printf("CASE done\n");
     return 0;
 }

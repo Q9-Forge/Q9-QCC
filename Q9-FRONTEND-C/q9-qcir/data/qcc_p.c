@@ -1501,6 +1501,18 @@ static void tcUnstashChainedIndex(void) {
    LOADIND); load=0: assignment target (the address stays, the caller sets
    tcTargetIndirect). */
 /*-------------------------------------------------------------------------------------------------
+ * Function:    tcEmitFieldLoad
+ * Description: Load a field (or an element of an array field) whose address lies on top of the
+ *              stack. A struct value is represented by its address (struct arguments and struct
+ *              assignments copy from it), so a struct field is not loaded.
+ * Parameter:   TCType t                              type of the field or element
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcEmitFieldLoad(TCType t) {
+	if (t.base == 's' && !t.pointers) return;
+	printf("LOADIND %c\n", tcTypeTag(t));
+}
+/*-------------------------------------------------------------------------------------------------
  * Function:    tcEmitFieldRowColIndex
  * Description: Emit field[i][j] of a two-dimensional array field.
  * Parameter:   int sid                               struct index
@@ -1513,7 +1525,7 @@ static TCType tcEmitFieldRowColIndex(int sid, int fi, int laden) {
 	printf("IPADDN %d\n", tcStructFieldRowLen[sid][fi] * elemSize);
 	tcUnstashChainedIndex();
 	tcEmitFieldIndexStep(sid, fi);
-	if (laden) printf("LOADIND %c\n", tcTypeTag(tcStructFieldTypes[sid][fi]));
+	if (laden) tcEmitFieldLoad(tcStructFieldTypes[sid][fi]);
 	return tcStructFieldTypes[sid][fi];
 }
 /* arr[i].field[j] / ptr[i].field[j] of a ONE-DIMENSIONAL array field:
@@ -1532,7 +1544,7 @@ static TCType tcEmitFieldRowColIndex(int sid, int fi, int laden) {
 static TCType tcEmitStashedFieldIndex(int sid, int fi, int laden) {
 	tcUnstashChainedIndex();
 	tcEmitFieldIndexStep(sid, fi);
-	if (laden) printf("LOADIND %c\n", tcTypeTag(tcStructFieldTypes[sid][fi]));
+	if (laden) tcEmitFieldLoad(tcStructFieldTypes[sid][fi]);
 	return tcStructFieldTypes[sid][fi];
 }
 static TCType tcPromoteInteger(TCType a, TCType b) { return tcMakeType(tcIsUns(a) || tcIsUns(b) ? 'u' : 'i', 0); }
@@ -1678,7 +1690,7 @@ static void tcEmitFieldRead(int sid, int fi) {
 		printf("BFLOAD %d %d %d\n", tcStructFieldBitOffset[sid][fi], tcStructFieldBitWidth[sid][fi],
 		       tcStructFieldTypes[sid][fi].base == 'i' ? 1 : 0);
 	} else {
-		printf("LOADIND %c\n", tcTypeTag(tcStructFieldTypes[sid][fi]));
+		tcEmitFieldLoad(tcStructFieldTypes[sid][fi]);
 	}
 	tcTypePush(tcStructFieldTypes[sid][fi]);
 }
@@ -6447,7 +6459,7 @@ void tc_varref(const char* start, const char* end) {
 			}
 			tcCheckConstIndex(fieldEnd, end, tcStructFieldArrayLen[sid][fi]);
 			tcEmitFieldIndexStep(sid, fi);
-			printf("LOADIND %c\n", tcTypeTag(tcStructFieldTypes[sid][fi]));
+			tcEmitFieldLoad(tcStructFieldTypes[sid][fi]);
 			tcTypePush(tcStructFieldTypes[sid][fi]); return;
 		}
 		if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
@@ -6509,7 +6521,7 @@ void tc_varref(const char* start, const char* end) {
 			}
 			tcCheckConstIndex(fieldEnd, end, tcStructFieldArrayLen[sid][fi]);
 			tcEmitFieldIndexStep(sid, fi);
-			printf("LOADIND %c\n", tcTypeTag(tcStructFieldTypes[sid][fi]));
+			tcEmitFieldLoad(tcStructFieldTypes[sid][fi]);
 			tcTypePush(tcStructFieldTypes[sid][fi]); return;
 		}
 		if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
@@ -6617,7 +6629,7 @@ void tc_varref(const char* start, const char* end) {
 			}
 			tcCheckConstIndex(fieldEnd, end, tcStructFieldArrayLen[sid][fi]);
 			tcEmitFieldIndexStep(sid, fi);
-			printf("LOADIND %c\n", tcTypeTag(tcStructFieldTypes[sid][fi]));
+			tcEmitFieldLoad(tcStructFieldTypes[sid][fi]);
 			tcTypePush(tcStructFieldTypes[sid][fi]); return;
 		}
 		if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
