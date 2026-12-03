@@ -1,0 +1,58 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_getstat.a
+*
+* Description: _os_getstat and _os_setstat: the general status calls with a parameter block, as
+*              used by the socket layer of the network file manager. Register use of the system
+*              call: d0 path, d1 status code, a0 parameter block.
+* Owner:       afoe / cla
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-12-03| 0.10| Initial version                                                          | cla
+*---------+-----+--------------------------------------------------------------------------+------
+Q9I_GetStt     equ     $8d                      * IQ$GetStt, get path/device status
+Q9I_SetStt     equ     $8e                      * IQ$SetStt, set path/device status
+
+         psect qgetstat,0,0,0,0,0
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_getstat
+* Description: Get status of a path with a parameter block; what the block holds depends on the
+*              file manager and the status code.
+* Parameter:   d0: path number; d1: status code; 4(a7): parameter block
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_getstat:
+         movea.l 4(a7),a0                       * parameter block
+         trap    #0
+         dc.w    Q9I_GetStt
+         bcs.s   ogs_err
+         moveq   #0,d0
+         rts
+ogs_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_setstat
+* Description: Set status of a path with a parameter block.
+* Parameter:   d0: path number; d1: status code; 4(a7): parameter block
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_setstat:
+         movea.l 4(a7),a0                       * parameter block
+         trap    #0
+         dc.w    Q9I_SetStt
+         bcs.s   oss_err
+         moveq   #0,d0
+         rts
+oss_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+         ends
