@@ -1,0 +1,251 @@
+#!/bin/sh
+#-------------------------------------------------------------------------------------------------
+# File:        run_tests.sh
+#
+# Description: End-to-end and unit regression suite for qirarm64:
+#              - Compiles C tests through qcir -> qirarm64 -> clang + runtime/arm64_darwin/start.s
+#                and verifies native ARM64 execution matches the tools/qccvm.py reference oracle.
+#              - Covers bitfields, varargs, function pointers, external calls, large stack frames,
+#                64-bit double/long long, CPU profile flags and Q9-OS x28-relative ABI emission.
+# Owner:       afoe / cla
+# Version:     0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-12-03| 0.10| Initial ARM64 regression suite                                           | agy
+#---------+-----+--------------------------------------------------------------------------+------
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
+QIRARM64="$SCRIPT_DIR/../build/qirarm64"
+QCIR="$ROOT_DIR/Q9-FRONTEND-C/q9-qcir/build/qcir"
+QCCVM="$ROOT_DIR/tools/qccvm.py"
+START_S="$ROOT_DIR/runtime/arm64_darwin/start.s"
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/qirarm64_tests.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+PASS=0
+FAIL=0
+
+ok() {
+	PASS=$((PASS + 1))
+	printf "  [PASS] %s\n" "$1"
+}
+
+fail() {
+	FAIL=$((FAIL + 1))
+	printf "  [FAIL] %s: %s\n" "$1" "$2" >&2
+}
+
+# Compile a C snippet through qcir -> qirarm64 -> native binary and compare stdout with qccvm.py.
+run_e2e_oracle() {
+	name="$1"
+	src="$TMP/$name.c"
+	ir="$TMP/$name.ir"
+	asm="$TMP/$name.s"
+	bin="$TMP/$name.bin"
+	vm_out="$TMP/$name.vm.out"
+	nat_out="$TMP/$name.nat.out"
+
+	cat > "$src"
+	if ! "$QCIR" "$(cat "$src")" > "$ir" 2>"$TMP/$name.qcir.err"; then
+		fail "$name" "qcir failed: $(cat "$TMP/$name.qcir.err") $(tail -n 3 "$ir")"
+		return
+	fi
+	if ! "$QIRARM64" "$ir" "$asm" -target=darwin -mcpu=apple-silicon 2>"$TMP/$name.qir.err"; then
+		fail "$name" "qirarm64 failed: $(cat "$TMP/$name.qir.err")"
+		return
+	fi
+	if ! clang -arch arm64 -nostdlib -e _start -lSystem -o "$bin" "$START_S" "$asm" 2>"$TMP/$name.cc.err"; then
+		fail "$name" "clang/ld failed: $(cat "$TMP/$name.cc.err")"
+		return
+	fi
+	if ! python3 "$QCCVM" "$ir" > "$vm_out" 2>"$TMP/$name.vm.err"; then
+		fail "$name" "qccvm failed: $(cat "$TMP/$name.vm.err")"
+		return
+	fi
+	if ! "$bin" > "$nat_out"; then
+		fail "$name" "native binary exited non-zero"
+		return
+	fi
+	if diff -u "$vm_out" "$nat_out" > "$TMP/$name.diff"; then
+		ok "$name"
+	else
+		fail "$name" "output mismatch vs qccvm:\n$(cat "$TMP/$name.diff")"
+	fi
+}
+
+echo "=== qirarm64 regression tests ==="
+
+# 1. Basic arithmetic, short, double, long long
+run_e2e_oracle "01_types_arith" <<'EOF'
+int main(void) {
+	short s = 30000;
+	long long q;
+	double d;
+	q = 1000000;
+	q = q * 5000 + 42;
+	d = 3.5 * 2.0 + 1.0;
+	putint(s + 123);
+	putint((int)(q / 1000000));
+	putint((int)d);
+	return 0;
+}
+EOF
+
+# 2. Bitfields (BFLOAD, BFSTORE, BFSTOREKEEP - signed & unsigned, 1/2/4-byte units)
+run_e2e_oracle "02_bitfields" <<'EOF'
+struct Flags {
+	unsigned int a : 3;
+	int b : 5;
+	unsigned int c : 12;
+	int d : 6;
+};
+int main(void) {
+	struct Flags f;
+	int k;
+	f.a = 5;
+	f.b = -7;
+	f.c = 0xabc;
+	k = (f.d = -19);
+	putint(f.a);
+	putint(f.b);
+	putint(f.c);
+	putint(f.d);
+	putint(k);
+	return 0;
+}
+EOF
+
+# 3. Variadic functions (VAREVERSE, VASTART, VAARG)
+run_e2e_oracle "03_varargs" <<'EOF'
+int sum_va(int count, ...) {
+	va_list ap;
+	int i;
+	int total = 0;
+	va_start(ap, count);
+	for (i = 0; i < count; i++) {
+		total = total + va_arg(ap, int);
+	}
+	return total;
+}
+int main(void) {
+	putint(sum_va(4, 10, 20, 30, 40));
+	putint(sum_va(2, -5, 17));
+	return 0;
+}
+EOF
+
+# 4. Function pointers & indirect calls (PUSHFN, CALLIND, CALLINDP)
+run_e2e_oracle "04_fnptr_callind" <<'EOF'
+int add1(int x) { return x + 1; }
+int mul3(int x) { return x * 3; }
+int apply(int (*fn)(int), int v) {
+	return fn(v);
+}
+int main(void) {
+	int (*f)(int);
+	f = add1;
+	putint(apply(f, 10));
+	f = mul3;
+	putint(apply(f, 10));
+	return 0;
+}
+EOF
+
+# 5. Large stack frame (> 20 locals => negative fp offsets beyond -256 bytes)
+run_e2e_oracle "05_large_frame" <<'EOF'
+int main(void) {
+	int v01 = 1, v02 = 2, v03 = 3, v04 = 4, v05 = 5;
+	int v06 = 6, v07 = 7, v08 = 8, v09 = 9, v10 = 10;
+	int v11 = 11, v12 = 12, v13 = 13, v14 = 14, v15 = 15;
+	int v16 = 16, v17 = 17, v18 = 18, v19 = 19, v20 = 20;
+	int v21 = 21, v22 = 22, v23 = 23, v24 = 24, v25 = 25;
+	int arr[1024];
+	arr[0] = 100;
+	arr[1023] = 200;
+	putint(v01 + v05 + v10 + v15 + v20 + v25 + arr[0] + arr[1023]);
+	return 0;
+}
+EOF
+
+# 6. External C call (CALLEXT / CALLEXTP) linked with a tiny C helper
+cat > "$TMP/ext_helper.c" <<'EOF'
+int ext_sum9(int a, int b, int c, int d, int e, int f, int g, int h, int i) {
+	return a + b + c + d + e + f + g + h + i;
+}
+EOF
+cat > "$TMP/06_callext.ir" <<'EOF'
+FUNC main 0 0 0
+PUSH 1
+PUSH 2
+PUSH 3
+PUSH 4
+PUSH 5
+PUSH 6
+PUSH 7
+PUSH 8
+PUSH 9
+CALLEXT ext_sum9 9 9 444444444
+PRINT
+PUSH 0
+RET
+ENDFUNC
+EOF
+if "$QIRARM64" "$TMP/06_callext.ir" "$TMP/06_callext.s" -target=darwin -mcpu=apple-silicon && \
+   clang -arch arm64 -nostdlib -e _start -lSystem -o "$TMP/06_callext.bin" "$START_S" "$TMP/06_callext.s" "$TMP/ext_helper.c" && \
+   [ "$("$TMP/06_callext.bin")" = "45" ]; then
+	ok "06_callext_9args"
+else
+	fail "06_callext_9args" "CALLEXT 9-arg test failed"
+fi
+
+# 7. CPU profile flags (cortex-a72, apple-m1..m6, invalid rejection)
+cpu_ok=1
+for cpu in cortex-a72 apple-silicon apple-m1 apple-m2 apple-m3 apple-m4 apple-m5 apple-m6; do
+	if ! "$QIRARM64" "$TMP/06_callext.ir" "$TMP/cpu_$cpu.s" -mcpu="$cpu" 2>/dev/null; then
+		cpu_ok=0
+	fi
+done
+if "$QIRARM64" "$TMP/06_callext.ir" "$TMP/cpu_bad.s" -mcpu=invalid-cpu 2>/dev/null; then
+	cpu_ok=0
+fi
+if [ "$cpu_ok" -eq 1 ]; then
+	ok "07_cpu_profiles"
+else
+	fail "07_cpu_profiles" "CPU profile selection or validation failed"
+fi
+
+# 8. Q9-OS ARM64 ABI mode (-target=q9 -mcpu=cortex-a72): x28-relative globals, MODHEADER, Q9SRC
+cat > "$TMP/08_q9_abi.ir" <<'EOF'
+MODHEADER name=demo type=PROGRAM attr=0xa0 edition=1 stack=4096
+ENTRY main
+GLOBAL counter 7 i 0
+; @Q9SRC demo.c 10
+FUNC main 0 0 0
+LOADG counter
+PUSH 1
+ADD
+STOREG counter
+LOADG counter
+RET
+ENDFUNC
+EOF
+if "$QIRARM64" "$TMP/08_q9_abi.ir" "$TMP/08_q9_abi.s" -target=q9 -mcpu=cortex-a72 --stats 2>"$TMP/08.stats" && \
+   grep -q "\.arch	armv8-a" "$TMP/08_q9_abi.s" && \
+   grep -q "x28" "$TMP/08_q9_abi.s" && \
+   grep -q "// @Q9SRC demo.c 10" "$TMP/08_q9_abi.s" && \
+   grep -q "// MODHEADER name=demo" "$TMP/08_q9_abi.s"; then
+	ok "08_q9_abi_cortex_a72"
+else
+	fail "08_q9_abi_cortex_a72" "Q9-OS ABI assembly missing expected directives"
+fi
+
+echo "=== Result: $PASS passed, $FAIL failed ==="
+[ "$FAIL" -eq 0 ]

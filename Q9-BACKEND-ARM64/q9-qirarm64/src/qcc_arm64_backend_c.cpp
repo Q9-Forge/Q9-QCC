@@ -1,12 +1,23 @@
 /*-------------------------------------------------------------------------------------------------
  * File:        qcc_arm64_backend_c.cpp
  *
- * Description: ARM64/Darwin backend of the Q9 C compiler: translates Q9 stack IR into ARM64
- *              assembly for clang/ld (start.s provides _start and the I/O helpers). Written
- *              without STL, exceptions or std::string -- fixed global tables and linear search --
- *              so that QCC can translate it itself.
+ * Description: qirarm64: ARM64 backend of the Q9 C compiler. Translates Q9 stack IR into ARM64
+ *              assembly for either macOS/Darwin (-target=darwin, default, clang/ld + start.s) or
+ *              Q9-OS ARM64 (-target=q9, x28-relative private process data per Q9 ARM64 ABI).
+ *              Supports explicit CPU selection (-mcpu=cortex-a72 for Raspberry Pi 400, or
+ *              apple-m1..apple-m6 / apple-silicon).
+ *
+ *              Memory architecture: two-pass streaming over the IR file with two chunked arenas:
+ *              - permArena: globals, sparse initializers, function signatures, module metadata.
+ *              - fnArena:   instructions and operand strings of ONE function at a time, reset on
+ *                           every ENDFUNC.
+ *              This eliminates the multi-megabyte static IR/init tables and keeps peak RAM under
+ *              1 MB even for self-hosting inputs (>130,000 IR lines).
+ *
+ *              Written in plain C without STL, exceptions or std::string so that QCC itself can
+ *              translate it.
  * Owner:       afoe / cla
- * Version:     0.50
+ * Version:     0.60
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,89 +30,88 @@
  * 26-09-16| 0.30| double, short, k+nP pointer sizes, SWAP fix                              | afoe
  * 26-09-23| 0.40| long long                                                                | afoe
  * 26-11-29| 0.50| File and function headers, all comments and messages in English          | cla
+ * 26-12-03| 0.60| Arena + 2-pass streaming, -mcpu/-target flags, full IR opcode parity     | agy
+ *         |     | (bitfields, varargs, PUSHFN/CALLIND, CALLEXT, Q9SRC, MODHEADER), large   |
+ *         |     | stack-frame offset safety                                                |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 
-#define OP_LEN          24
-#define ARG_LEN         64
-#define NAME_LEN        64
-#define LINE_LEN        512
-#define MAX_ARGS        6
-#define MAX_IR_LINES    8192
-#define MAX_FUNCS       256
-#define MAX_GLOBALS     256
-#define MAX_ARRAY_LEN   4096
+#define OP_LEN             24
+#define LINE_LEN           512
+#define MAX_ARGS           8
+#define DISPATCH_SLOTS     8
+#define ARENA_CHUNK_BYTES  32768
+#define HASH_BUCKETS       1024
+
+#define FUNC_ATTR_VARIADIC       1
+#define FUNC_ATTR_CONV_MASK      6
+#define FUNC_ATTR_CONV_INTERRUPT 2
+#define FUNC_ATTR_CONV_TRAP      4
+#define FUNC_ATTR_CONV_NAKED     6
+#define FUNC_ATTR_DRIVER         8
+
+/* POINTER SIZE OF THIS BACKEND: 8 bytes on AArch64.
+   Sizes and offsets with a pointer part arrive from the frontend as "k+nP". */
+#define QIR_PTR_SIZE 8
+
+/* ================================================================ CPU & Target Profiles */
+
+#define TARGET_DARWIN 0
+#define TARGET_Q9     1
+
+#define CPU_FEAT_LSE  1
+#define CPU_FEAT_FP16 2
+#define CPU_FEAT_PAC  4
+#define CPU_FEAT_SME  8
 
 typedef struct {
-	char op[OP_LEN];
-	char args[MAX_ARGS][ARG_LEN];
-	int argc;
-	int line;
-} Instr;
+	const char* name;
+	const char* archStr;
+	const char* desc;
+	int features;
+} CpuProfile;
 
-typedef struct {
-	char name[NAME_LEN];
-	int nargs, first, last, locals, frameBytes;
-	/* Multi-file translation (2026-07-25): declOnly is registered by FUNCDECL
-	   without a body in this file (defined in another QCC file). isStatic
-	   controls .globl emission. Unlike the 68k target, Mach-O/ld supports
-	   local symbols: a label without .globl is invisible to other object files.
-	   Therefore omitting .globl is sufficient; no name mangling is needed. */
-	int declOnly, isStatic;
-} Function;
+static const CpuProfile cpuProfiles[] = {
+	{ "cortex-a72",    "armv8-a",   "Raspberry Pi 400 / Cortex-A72 (ARMv8.0-A)", 0 },
+	{ "apple-silicon", "armv8.5-a", "Apple Silicon common baseline (M1-M6, ARMv8.5-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC },
+	{ "apple-m1",      "armv8.5-a", "Apple Silicon M1 (ARMv8.5-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC },
+	{ "apple-m2",      "armv8.6-a", "Apple Silicon M2 (ARMv8.6-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC },
+	{ "apple-m3",      "armv8.6-a", "Apple Silicon M3 (ARMv8.6-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC },
+	{ "apple-m4",      "armv9.2-a", "Apple Silicon M4 (ARMv9.2-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC | CPU_FEAT_SME },
+	{ "apple-m5",      "armv9.2-a", "Apple Silicon M5 (ARMv9.2-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC | CPU_FEAT_SME },
+	{ "apple-m6",      "armv9.2-a", "Apple Silicon M6 (ARMv9.2-A)", CPU_FEAT_LSE | CPU_FEAT_FP16 | CPU_FEAT_PAC | CPU_FEAT_SME }
+};
+#define CPU_PROFILE_COUNT ((int)(sizeof(cpuProfiles) / sizeof(cpuProfiles[0])))
 
-typedef struct {
-	char name[NAME_LEN];
-	int initialValue;
-	int isChar;
-	int isShort;
-	int isPointer;
-	/* 2026-09-16: a double occupies eight bytes. Without this field it fell
-	   into the 4-byte default case of the size formula below -- the storage
-	   was half as large as the value, and a "str x0" wrote beyond the
-	   global. On 68k the problem does not exist, there tagSize('d') returns 8
-	   by itself. */
-	int isDouble;
-	/* long long (2026-09-23): the same necessity as isDouble two lines
-	   above -- without a field of its own 'q' would fall back to the 4-byte
-	   default size. */
-	int isLongLong;
-	int isArray;
-	int length;
-	int init[MAX_ARRAY_LEN];
-	int hasGinit; /* 2026-07-25: at least one GINIT seen for this array (see emitIR) */
-	int declOnly, isStatic; /* see Function */
-} Global;
-
-/* GINITADDR: the ADDRESS of another global as an initial value, from a string
-   literal inside an initializer list (char *tab[] = {"a","b"}). On Darwin a
-   ".quad _sym" in __DATA is relocated by the linker, so unlike on the 68k
-   target no special section is needed here -- the value simply becomes a
-   symbol. */
-#define MAX_INITADDR    4096
-static int initAddrGidx[MAX_INITADDR];
-static int initAddrIdx[MAX_INITADDR];
-static char* initAddrSym[MAX_INITADDR];
-static int initAddrCount;
-
-static Instr ir[MAX_IR_LINES];
-static int irCount = 0;
-
-static Function funcs[MAX_FUNCS];
-static int funcCount = 0;
-
-static Global globals[MAX_GLOBALS];
-static int globalCount = 0;
-
-/* -part (2026-07-25, multi-file translation): this file is one part of a
-   multi-file program, so the main/funcCount requirement is relaxed; see
-   collectFunctions()/emit(). Unlike the 68k backend, there is no -runtime
-   equivalent here: putint/putchar/exit are provided externally by
-   runtime/arm64_darwin/start.s and are never emitted per file. */
+static int targetMode = TARGET_DARWIN;
+static int cpuProfileIdx = -1; /* resolved after CLI parsing */
 static int partMode = 0;
+static int showStats = 0;
+
+/* ================================================================ Chunked Arena Allocator */
+
+typedef struct ArenaChunk {
+	struct ArenaChunk* next;
+	size_t cap;
+	size_t used;
+	unsigned char data[1];
+} ArenaChunk;
+
+typedef struct {
+	ArenaChunk* head;
+	ArenaChunk* cur;
+	size_t chunkSize;
+	size_t allocBytes; /* total bytes obtained from malloc */
+	size_t liveBytes;  /* currently used bytes */
+	size_t peakBytes;  /* high-water mark of liveBytes */
+} Arena;
+
+static Arena permArena;
+static Arena fnArena;
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    fatal
@@ -111,88 +121,329 @@ static int partMode = 0;
  * Return:      void                                  does not return
  *-------------------------------------------------------------------------------------------------*/
 static void fatal(const char* msg) {
-	fprintf(stderr, "qcc_arm64_backend: %s\n", msg);
+	fprintf(stderr, "qirarm64: %s\n", msg);
 	exit(1);
 }
 
 /*-------------------------------------------------------------------------------------------------
- * Function:    findFunction
- * Description: Look up a function of the IR by name.
- * Parameter:   const char* name                      function name
- * Return:      int                                   index into funcs[], -1 if unknown
+ * Function:    arenaInit
+ * Description: Initialize a chunked arena with the given default chunk size.
+ * Parameter:   Arena* a                              arena to initialize
+ *              size_t chunkSize                      default payload size per chunk
+ * Return:      void
  *-------------------------------------------------------------------------------------------------*/
+static void arenaInit(Arena* a, size_t chunkSize) {
+	a->head = NULL;
+	a->cur = NULL;
+	a->chunkSize = chunkSize;
+	a->allocBytes = 0;
+	a->liveBytes = 0;
+	a->peakBytes = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    arenaAlloc
+ * Description: Allocate aligned bytes from a chunked arena. Reuses existing chunks after
+ *              arenaReset() without calling malloc() again.
+ * Parameter:   Arena* a                              arena
+ *              size_t n                              number of bytes
+ * Return:      void*                                 pointer to allocated memory
+ *-------------------------------------------------------------------------------------------------*/
+static void* arenaAlloc(Arena* a, size_t n) {
+	size_t aligned = (n + 7u) & ~(size_t)7u;
+	ArenaChunk* c = a->cur;
+	if (aligned == 0) aligned = 8;
+
+	/* Try current chunk or already-allocated subsequent chunks (after reset). */
+	while (c != NULL && c->used + aligned > c->cap) {
+		if (c->next != NULL) {
+			c = c->next;
+			c->used = 0;
+			a->cur = c;
+		} else {
+			c = NULL;
+		}
+	}
+
+	if (c == NULL) {
+		size_t cap = a->chunkSize;
+		ArenaChunk* fresh;
+		if (aligned > cap) cap = aligned;
+		fresh = (ArenaChunk*)malloc(offsetof(ArenaChunk, data) + cap);
+		if (!fresh) fatal("out of memory in arenaAlloc");
+		fresh->next = NULL;
+		fresh->cap = cap;
+		fresh->used = 0;
+		a->allocBytes += offsetof(ArenaChunk, data) + cap;
+		if (a->cur != NULL) {
+			a->cur->next = fresh;
+		} else {
+			a->head = fresh;
+		}
+		a->cur = fresh;
+		c = fresh;
+	}
+
+	{
+		void* p = c->data + c->used;
+		c->used += aligned;
+		a->liveBytes += aligned;
+		if (a->liveBytes > a->peakBytes) a->peakBytes = a->liveBytes;
+		return p;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    arenaStrdup
+ * Description: Copy a NUL-terminated string into an arena.
+ * Parameter:   Arena* a                              arena
+ *              const char* s                         source string
+ * Return:      char*                                 copy inside arena
+ *-------------------------------------------------------------------------------------------------*/
+static char* arenaStrdup(Arena* a, const char* s) {
+	size_t len = strlen(s) + 1;
+	char* p = (char*)arenaAlloc(a, len);
+	memcpy(p, s, len);
+	return p;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    arenaReset
+ * Description: Reset an arena to empty in O(1) while retaining its backing chunks for reuse.
+ * Parameter:   Arena* a                              arena
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void arenaReset(Arena* a) {
+	if (a->head != NULL) {
+		a->cur = a->head;
+		a->cur->used = 0;
+	}
+	a->liveBytes = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    arenaFree
+ * Description: Release all backing chunks of an arena.
+ * Parameter:   Arena* a                              arena
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void arenaFree(Arena* a) {
+	ArenaChunk* c = a->head;
+	while (c != NULL) {
+		ArenaChunk* next = c->next;
+		free(c);
+		c = next;
+	}
+	a->head = NULL;
+	a->cur = NULL;
+	a->liveBytes = 0;
+}
+
+/* ================================================================ Data Structures */
+
+typedef struct {
+	char op[OP_LEN];
+	const char* args[MAX_ARGS];
+	int argc;
+	int line;
+} Instr;
+
+typedef struct {
+	const char* name;
+	int nargs;
+	int locals;
+	int frameBytes;
+	int declOnly;
+	int isStatic;
+	int isVariadic;
+	int conv;     /* 0=std, 2=interrupt, 4=trap, 6=naked */
+	int isDriver;
+	int hashNext;
+} Function;
+
+#define INIT_SCALAR 1 /* GINIT: element index + int value */
+#define INIT_QUAD   2 /* GINITD/GINITQ: element index + hi/lo */
+#define INIT_AT     3 /* GINITAT: byte offset + field size + value */
+#define INIT_ADDR   4 /* GINITADDR: element index + target global symbol */
+
+typedef struct GInitNode {
+	struct GInitNode* next;
+	int kind;
+	int idx;
+	int val;
+	unsigned int hi;
+	unsigned int lo;
+	int fsz;
+	const char* sym;
+} GInitNode;
+
+typedef struct {
+	const char* name;
+	int initialValue;
+	int isChar;
+	int isShort;
+	int isPointer;
+	int isDouble;
+	int isLongLong;
+	int isArray;
+	int length;
+	int hasGinit;
+	int declOnly;
+	int isStatic;
+	int q9DataOff; /* byte offset from x28 in Q9-OS ABI mode */
+	GInitNode* initHead;
+	GInitNode* initTail;
+	int hashNext;
+} Global;
+
+/* Dynamic tables (grow on demand; no hard static caps). */
+static Function* funcs = NULL;
+static int funcCount = 0;
+static int funcCap = 0;
+static int funcHash[HASH_BUCKETS];
+
+static Global* globals = NULL;
+static int globalCount = 0;
+static int globalCap = 0;
+static int globalHash[HASH_BUCKETS];
+
+/* Single-function instruction buffer (reused per function in pass 2). */
+static Instr* fnIr = NULL;
+static int fnIrCount = 0;
+static int fnIrCap = 0;
+static int maxFnIrCount = 0;
+static long totalIrLines = 0;
+
+/* Module header / dispatch metadata (MODHEADER, ENTRY, DISPATCHTAB). */
+static int hasModHeader = 0;
+static const char* modName = NULL;
+static const char* modType = NULL;
+static const char* modAttr = NULL;
+static int modEdition = 0;
+static long modStack = 0;
+static const char* modEntry = NULL;
+static const char* dispatchTab[DISPATCH_SLOTS];
+static int dispatchCount = 0;
+
+/* ================================================================ Hash & Table Helpers */
+
+static unsigned int hashStr(const char* s) {
+	unsigned int h = 5381u;
+	while (*s) {
+		h = ((h << 5) + h) ^ (unsigned char)(*s++);
+	}
+	return h & (HASH_BUCKETS - 1);
+}
+
+static void initTables(void) {
+	int i;
+	for (i = 0; i < HASH_BUCKETS; i++) {
+		funcHash[i] = -1;
+		globalHash[i] = -1;
+	}
+}
+
 static int findFunction(const char* name) {
-	int i;
-	for (i = 0; i < funcCount; i++) if (strcmp(funcs[i].name, name) == 0) return i;
+	int idx = funcHash[hashStr(name)];
+	while (idx >= 0) {
+		if (strcmp(funcs[idx].name, name) == 0) return idx;
+		idx = funcs[idx].hashNext;
+	}
 	return -1;
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    findGlobal
- * Description: Look up a global variable of the IR by name.
- * Parameter:   const char* name                      variable name
- * Return:      int                                   index into globals[], -1 if unknown
- *-------------------------------------------------------------------------------------------------*/
+static int addFunction(const Function* src) {
+	unsigned int b;
+	int idx;
+	if (funcCount >= funcCap) {
+		int newCap = funcCap == 0 ? 64 : funcCap * 2;
+		Function* p = (Function*)realloc(funcs, (size_t)newCap * sizeof(Function));
+		if (!p) fatal("out of memory growing funcs[]");
+		funcs = p;
+		funcCap = newCap;
+	}
+	idx = funcCount++;
+	funcs[idx] = *src;
+	b = hashStr(funcs[idx].name);
+	funcs[idx].hashNext = funcHash[b];
+	funcHash[b] = idx;
+	return idx;
+}
+
 static int findGlobal(const char* name) {
-	int i;
-	for (i = 0; i < globalCount; i++) if (strcmp(globals[i].name, name) == 0) return i;
+	int idx = globalHash[hashStr(name)];
+	while (idx >= 0) {
+		if (strcmp(globals[idx].name, name) == 0) return idx;
+		idx = globals[idx].hashNext;
+	}
 	return -1;
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    isNumWord
- * Description: Check whether an IR type word denotes a scalar value type (i, u, c, b, h, p, d,
- *              q).
- * Parameter:   const char* w                         IR type word
- * Return:      int                                   1 for a scalar type word
- *-------------------------------------------------------------------------------------------------*/
+static int addGlobal(const char* name) {
+	unsigned int b;
+	int idx;
+	if (globalCount >= globalCap) {
+		int newCap = globalCap == 0 ? 64 : globalCap * 2;
+		Global* p = (Global*)realloc(globals, (size_t)newCap * sizeof(Global));
+		if (!p) fatal("out of memory growing globals[]");
+		globals = p;
+		globalCap = newCap;
+	}
+	idx = globalCount++;
+	memset(&globals[idx], 0, sizeof(Global));
+	globals[idx].name = arenaStrdup(&permArena, name);
+	b = hashStr(globals[idx].name);
+	globals[idx].hashNext = globalHash[b];
+	globalHash[b] = idx;
+	return idx;
+}
+
+static void appendGlobalInit(Global* g, GInitNode* node) {
+	node->next = NULL;
+	if (g->initTail != NULL) {
+		g->initTail->next = node;
+	} else {
+		g->initHead = node;
+	}
+	g->initTail = node;
+	g->hasGinit = 1;
+}
+
+static Instr* pushFnInstr(void) {
+	if (fnIrCount >= fnIrCap) {
+		int newCap = fnIrCap == 0 ? 256 : fnIrCap * 2;
+		Instr* p = (Instr*)realloc(fnIr, (size_t)newCap * sizeof(Instr));
+		if (!p) fatal("out of memory growing fnIr[]");
+		fnIr = p;
+		fnIrCap = newCap;
+	}
+	return &fnIr[fnIrCount++];
+}
+
+/* ================================================================ Type & Parsing Helpers */
+
 static int isNumWord(const char* w) {
 	return strcmp(w, "i") == 0 || strcmp(w, "u") == 0 || strcmp(w, "c") == 0 || strcmp(w, "b") == 0 ||
 	       strcmp(w, "h") == 0 || strcmp(w, "p") == 0 || strcmp(w, "d") == 0 || strcmp(w, "q") == 0;
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    isByteWord
- * Description: Check whether an IR type word denotes a one-byte type (char or bool).
- * Parameter:   const char* w                         IR type word
- * Return:      int                                   1 for c or b
- *-------------------------------------------------------------------------------------------------*/
 static int isByteWord(const char* w) {
 	return strcmp(w, "c") == 0 || strcmp(w, "b") == 0;
 }
 
-/* short (2026-09-10; see qcc_backend_c.cpp for the 68k counterpart): a real
-   16-bit type, always zero-extended like char. ARM64 ldrh/strh already zero-
-   extend into w0, just as ldrb does for char. */
-static int isShortWord(const char* w) { return strcmp(w, "h") == 0; }
+static int isShortWord(const char* w) {
+	return strcmp(w, "h") == 0;
+}
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    elemBytes
- * Description: Return the size of a type tag in bytes for array and pointer addressing. Unlike
- *              the 68k backend, a pointer is 8 bytes on ARM64, not 4.
- * Parameter:   const char* w                         IR type word
- * Return:      int                                   element size in bytes
- *-------------------------------------------------------------------------------------------------*/
 static int elemBytes(const char* w) {
 	if (strcmp(w, "c") == 0 || strcmp(w, "b") == 0) return 1;
 	if (strcmp(w, "h") == 0) return 2;
-	/* 'd' = double, 8 bytes (2026-09-16). On ARM64 a double fits into a
-	   slot (16 bytes wide); it still lives as a block -- the IR is to be the
-	   same on both targets. */
 	if (strcmp(w, "d") == 0) return 8;
 	if (strcmp(w, "q") == 0) return 8;
 	if (strcmp(w, "p") == 0) return 8;
 	return 4;
 }
-/*-------------------------------------------------------------------------------------------------
- * Function:    globalElemSize
- * Description: Return the element size of a global in bytes. Byte size and alignment of a global
- *              live in ONE place instead of two copies in the two zerofill branches; exactly this
- *              duplication had overlooked double (2026-09-16), so the buffer for a double
- *              argument was created with four bytes and the 8-byte store ran beyond it.
- * Parameter:   const Global* g                       global variable
- * Return:      int                                   element size in bytes
- *-------------------------------------------------------------------------------------------------*/
+
 static int globalElemSize(const Global* g) {
 	if (g->isChar) return 1;
 	if (g->isShort) return 2;
@@ -201,12 +452,7 @@ static int globalElemSize(const Global* g) {
 	if (g->isLongLong) return 8;
 	return 4;
 }
-/*-------------------------------------------------------------------------------------------------
- * Function:    globalAlignP2
- * Description: Return the alignment of a global as a power of two for .p2align/.zerofill.
- * Parameter:   const Global* g                       global variable
- * Return:      int                                   log2 of the alignment
- *-------------------------------------------------------------------------------------------------*/
+
 static int globalAlignP2(const Global* g) {
 	if (g->isChar) return 0;
 	if (g->isShort) return 1;
@@ -215,64 +461,25 @@ static int globalAlignP2(const Global* g) {
 	if (g->isLongLong) return 3;
 	return 2;
 }
-/*-------------------------------------------------------------------------------------------------
- * Function:    elemSuffix
- * Description: Return the ldr/str size suffix for an IR type word: "b" (byte), "h" (halfword) or
- *              "" (word/doubleword, selected by the w/x register).
- * Parameter:   const char* w                         IR type word
- * Return:      const char*                           size suffix
- *-------------------------------------------------------------------------------------------------*/
+
 static const char* elemSuffix(const char* w) {
 	if (isByteWord(w)) return "b";
 	if (isShortWord(w)) return "h";
 	return "";
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    number
- * Description: Convert an IR operand to an int; aborts with the IR line number if the operand is
- *              not a complete decimal number.
- * Parameter:   const char* text                      operand text
- *              int line                              IR line for the error message
- * Return:      int                                   value
- *-------------------------------------------------------------------------------------------------*/
 static int number(const char* text, int line) {
 	char* end;
 	long v;
 	char msg[160];
-	if (text[0] == '\0') { sprintf(msg, "IR line %d: number expected", line); fatal(msg); }
+	if (text == NULL || text[0] == '\0') { sprintf(msg, "IR line %d: number expected", line); fatal(msg); }
 	v = strtol(text, &end, 10);
 	if (*end != '\0') { sprintf(msg, "IR line %d: number expected", line); fatal(msg); }
 	return (int)v;
 }
 
-/* POINTER SIZE OF THIS BACKEND.
-   Sizes and offsets with a pointer part come from the frontend as "k+nP"
-   (tcEmitNum in data/qcc.lextab): k is the pointer-free part in bytes, n the
-   number of pointer sizes in it. Our own P is inserted here -- that is why
-   the same IR applies to 68k and ARM64 without the frontend knowing the
-   target. The resolution sits at READING time and not at the places of use:
-   otherwise every number(args[i]) would have to know about it, and a
-   forgotten place would be a silent computation error instead of an
-   abort. */
-#define QIR_PTR_SIZE 8
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    resolvePtrExpr
- * Description: Resolve a size or offset of the form "k+nP" to k + n * QIR_PTR_SIZE; every other
- *              word is returned unchanged. Deliberately parsed by hand instead of with sscanf:
- *              this source must stay within the subset that QCC itself can read.
- * Parameter:   const char* tok                       IR operand
- *              char* buf                             buffer for the resolved number (at least 32 bytes)
- * Return:      const char*                           tok itself or buf
- *-------------------------------------------------------------------------------------------------*/
-static const char* resolvePtrExpr(const char* tok, char* buf)
-{
-	int i;
-	int k;
-	int n;
-	int digits;
-	i = 0; k = 0; n = 0; digits = 0;
+static const char* resolvePtrExpr(const char* tok, char* buf) {
+	int i = 0, k = 0, n = 0, digits = 0;
 	if (tok[0] < '0' || tok[0] > '9') return tok;
 	while (tok[i] >= '0' && tok[i] <= '9') { k = k * 10 + (tok[i] - '0'); i++; }
 	if (tok[i] != '+') return tok;
@@ -286,367 +493,463 @@ static const char* resolvePtrExpr(const char* tok, char* buf)
 }
 
 /*-------------------------------------------------------------------------------------------------
- * Function:    readIR
- * Description: Read an IR file into ir[]: one instruction per line, operands split at white
- *              space, "k+nP" operands resolved at reading time. Comment lines (';', '#') and the
- *              parser status lines OK/FAIL are skipped.
- * Parameter:   const char* path                      IR file
+ * Function:    parseIRLine
+ * Description: Parse one raw IR line into opcode and argument tokens (with k+nP resolution).
+ *              Returns 0 for comments, blank lines or OK/FAIL status lines; 1 otherwise.
+ * Parameter:   char* raw                             mutable line buffer
+ *              int line                              1-based line number
+ *              char* opOut                           receives opcode (size OP_LEN)
+ *              const char** argsOut                  receives pointers to tokens (in raw or buf)
+ *              char argsBuf[MAX_ARGS][32]            scratch buffer for k+nP expansions
+ *              int* argcOut                          receives argument count
+ * Return:      int                                   1 if an instruction was parsed, 0 if skipped
+ *-------------------------------------------------------------------------------------------------*/
+static int parseIRLine(char* raw, int line, char* opOut, const char** argsOut,
+                       char argsBuf[MAX_ARGS][32], int* argcOut) {
+	char* tok;
+	int argc = 0;
+	(void)line;
+	/* Special case: Q9SRC marker may be written as "; @Q9SRC file line" or "Q9SRC file line". */
+	{
+		char* p = raw;
+		while (*p == ' ' || *p == '\t') p++;
+		if (*p == '\0' || *p == '\r' || *p == '\n') return 0;
+		if (*p == ';' || *p == '#') {
+			char* q = p + 1;
+			while (*q == ' ' || *q == '\t') q++;
+			if (strncmp(q, "@Q9SRC", 6) == 0 && (q[6] == ' ' || q[6] == '\t')) {
+				strcpy(opOut, "Q9SRC");
+				tok = strtok(q + 6, " \t\r\n");
+				while (tok != NULL && argc < MAX_ARGS) {
+					argsOut[argc++] = tok;
+					tok = strtok(NULL, " \t\r\n");
+				}
+				*argcOut = argc;
+				return 1;
+			}
+			return 0;
+		}
+	}
+
+	tok = strtok(raw, " \t\r\n");
+	if (!tok) return 0;
+	if (strcmp(tok, "OK") == 0 || strcmp(tok, "FAIL") == 0 || strcmp(tok, "SEMERR") == 0) return 0;
+	strncpy(opOut, tok, OP_LEN - 1);
+	opOut[OP_LEN - 1] = '\0';
+
+	while ((tok = strtok(NULL, " \t\r\n")) != NULL) {
+		if (argc < MAX_ARGS) {
+			argsOut[argc] = resolvePtrExpr(tok, argsBuf[argc]);
+		}
+		argc++;
+	}
+	*argcOut = argc;
+	return 1;
+}
+
+/* ================================================================ Pass 1: Metadata & Globals */
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    pass1Collect
+ * Description: First streaming pass over the IR file. Collects all globals, sparse initializers,
+ *              function signatures, and module metadata into permArena without retaining any
+ *              function body instructions.
+ * Parameter:   const char* path                      IR file path
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void readIR(const char* path) {
-	char ptrBuf[32];
+static void pass1Collect(const char* path) {
 	FILE* fp;
 	char raw[LINE_LEN];
+	char op[OP_LEN];
+	const char* args[MAX_ARGS];
+	char argsBuf[MAX_ARGS][32];
+	int argc;
 	int line = 0;
-	char* tok;
-	Instr* insP;
+	int open = 0;
+	int seenFunc = 0;
 	char msg[300];
 
 	fp = fopen(path, "r");
 	if (!fp) { sprintf(msg, "cannot read IR: %s", path); fatal(msg); }
+
 	while (fgets(raw, sizeof(raw), fp)) {
 		line++;
-		tok = strtok(raw, " \t\r\n");
-		if (!tok || tok[0] == ';' || tok[0] == '#') continue;
-		if (strcmp(tok, "OK") == 0 || strcmp(tok, "FAIL") == 0) continue;
-		if (irCount >= MAX_IR_LINES) fatal("IR: too many lines");
-		insP = &ir[irCount++];
-		strncpy(insP->op, tok, OP_LEN - 1); insP->op[OP_LEN - 1] = '\0';
-		insP->line = line;
-		insP->argc = 0;
-		while ((tok = strtok(NULL, " \t\r\n")) != NULL) {
-			if (insP->argc < MAX_ARGS) {
-				strncpy(insP->args[insP->argc], resolvePtrExpr(tok, ptrBuf), ARG_LEN - 1);
-				insP->args[insP->argc][ARG_LEN - 1] = '\0';
+		if (!parseIRLine(raw, line, op, args, argsBuf, &argc)) continue;
+		totalIrLines++;
+
+		if (strcmp(op, "Q9SRC") == 0) {
+			continue;
+		} else if (strcmp(op, "GLOBAL") == 0) {
+			int gi;
+			if (argc < 1 || argc > 4) fatal("invalid GLOBAL");
+			if (argc >= 3 && !isNumWord(args[2])) fatal("unknown global type");
+			if (findGlobal(args[0]) >= 0) { sprintf(msg, "IR line %d: invalid GLOBAL", line); fatal(msg); }
+			gi = addGlobal(args[0]);
+			globals[gi].initialValue = argc >= 2 ? number(args[1], line) : 0;
+			globals[gi].isChar = argc >= 3 && isByteWord(args[2]);
+			globals[gi].isShort = argc >= 3 && isShortWord(args[2]);
+			globals[gi].isPointer = argc >= 3 && strcmp(args[2], "p") == 0;
+			globals[gi].isDouble = argc >= 3 && strcmp(args[2], "d") == 0;
+			globals[gi].isLongLong = argc >= 3 && strcmp(args[2], "q") == 0;
+			globals[gi].isArray = 0;
+			globals[gi].length = 1;
+			globals[gi].isStatic = argc >= 4 && number(args[3], line) != 0;
+		} else if (strcmp(op, "GARRAY") == 0) {
+			int gi, len;
+			if ((argc != 3 && argc != 4) || !isNumWord(args[1])) fatal("invalid GARRAY");
+			len = number(args[2], line);
+			if (len <= 0) fatal("GARRAY length must be positive");
+			if (findGlobal(args[0]) >= 0) { sprintf(msg, "IR line %d: invalid GLOBAL", line); fatal(msg); }
+			gi = addGlobal(args[0]);
+			globals[gi].isChar = isByteWord(args[1]);
+			globals[gi].isShort = isShortWord(args[1]);
+			globals[gi].isPointer = strcmp(args[1], "p") == 0;
+			globals[gi].isDouble = strcmp(args[1], "d") == 0;
+			globals[gi].isLongLong = strcmp(args[1], "q") == 0;
+			globals[gi].isArray = 1;
+			globals[gi].length = len;
+			globals[gi].isStatic = argc >= 4 && number(args[3], line) != 0;
+		} else if (strcmp(op, "GLOBALDECL") == 0) {
+			int gi;
+			if (argc != 2 && argc != 3) fatal("invalid GLOBALDECL");
+			if (findGlobal(args[0]) >= 0) { sprintf(msg, "IR line %d: invalid GLOBAL", line); fatal(msg); }
+			gi = addGlobal(args[0]);
+			globals[gi].isChar = isByteWord(args[1]);
+			globals[gi].isShort = isShortWord(args[1]);
+			globals[gi].isPointer = strcmp(args[1], "p") == 0;
+			globals[gi].isDouble = strcmp(args[1], "d") == 0;
+			globals[gi].isLongLong = strcmp(args[1], "q") == 0;
+			globals[gi].declOnly = 1;
+			globals[gi].isStatic = argc >= 3 && number(args[2], line) != 0;
+		} else if (strcmp(op, "GINIT") == 0) {
+			int gi, idx;
+			GInitNode* node;
+			if (argc != 3) fatal("invalid GINIT");
+			gi = findGlobal(args[0]);
+			if (gi < 0 || !globals[gi].isArray) fatal("GINIT for unknown array");
+			idx = number(args[1], line);
+			if (idx < 0 || idx >= globals[gi].length) fatal("GINIT index outside the array");
+			node = (GInitNode*)arenaAlloc(&permArena, sizeof(GInitNode));
+			memset(node, 0, sizeof(GInitNode));
+			node->kind = INIT_SCALAR;
+			node->idx = idx;
+			node->val = number(args[2], line);
+			if (globals[gi].isChar) node->val &= 255;
+			else if (globals[gi].isShort) node->val &= 65535;
+			appendGlobalInit(&globals[gi], node);
+		} else if (strcmp(op, "GINITD") == 0 || strcmp(op, "GINITQ") == 0) {
+			int gi, idx;
+			GInitNode* node;
+			if (argc != 4) fatal("invalid GINITD/GINITQ");
+			gi = findGlobal(args[0]);
+			if (gi < 0 || !globals[gi].isArray) fatal("GINITD/GINITQ for unknown array");
+			idx = number(args[1], line);
+			if (idx < 0 || idx >= globals[gi].length) fatal("GINITD/GINITQ index outside the array");
+			node = (GInitNode*)arenaAlloc(&permArena, sizeof(GInitNode));
+			memset(node, 0, sizeof(GInitNode));
+			node->kind = INIT_QUAD;
+			node->idx = idx;
+			node->hi = (unsigned int)strtoul(args[2], NULL, 10);
+			node->lo = (unsigned int)strtoul(args[3], NULL, 10);
+			appendGlobalInit(&globals[gi], node);
+		} else if (strcmp(op, "GINITAT") == 0) {
+			int gi, idxA, fsz;
+			GInitNode* node;
+			if (argc != 4) fatal("invalid GINITAT");
+			gi = findGlobal(args[0]);
+			if (gi < 0 || !globals[gi].isArray) fatal("GINITAT for unknown object");
+			fsz = elemBytes(args[2]);
+			idxA = number(args[1], line);
+			if (idxA < 0 || idxA + fsz > globals[gi].length) fatal("GINITAT offset outside the object");
+			node = (GInitNode*)arenaAlloc(&permArena, sizeof(GInitNode));
+			memset(node, 0, sizeof(GInitNode));
+			node->kind = INIT_AT;
+			node->idx = idxA;
+			node->fsz = fsz;
+			node->val = number(args[3], line);
+			appendGlobalInit(&globals[gi], node);
+		} else if (strcmp(op, "GINITADDR") == 0) {
+			int gi, idx;
+			GInitNode* node;
+			if (argc != 3) fatal("invalid GINITADDR");
+			gi = findGlobal(args[0]);
+			if (gi < 0) fatal("GINITADDR for unknown global variable");
+			idx = number(args[1], line);
+			if (idx < 0 || (globals[gi].isArray && idx >= globals[gi].length))
+				fatal("GINITADDR index outside the array");
+			node = (GInitNode*)arenaAlloc(&permArena, sizeof(GInitNode));
+			memset(node, 0, sizeof(GInitNode));
+			node->kind = INIT_ADDR;
+			node->idx = idx;
+			node->sym = arenaStrdup(&permArena, args[2]);
+			appendGlobalInit(&globals[gi], node);
+		} else if (strcmp(op, "MODHEADER") == 0) {
+			int ai;
+			hasModHeader = 1;
+			for (ai = 0; ai < argc && ai < MAX_ARGS; ai++) {
+				const char* a = args[ai];
+				if (strncmp(a, "name=", 5) == 0) modName = arenaStrdup(&permArena, a + 5);
+				else if (strncmp(a, "type=", 5) == 0) modType = arenaStrdup(&permArena, a + 5);
+				else if (strncmp(a, "attr=", 5) == 0) modAttr = arenaStrdup(&permArena, a + 5);
+				else if (strncmp(a, "edition=", 8) == 0) modEdition = (int)strtol(a + 8, NULL, 0);
+				else if (strncmp(a, "stack=", 6) == 0) modStack = strtol(a + 6, NULL, 0);
 			}
-			insP->argc++;
+		} else if (strcmp(op, "ENTRY") == 0) {
+			if (argc >= 1) modEntry = arenaStrdup(&permArena, args[0]);
+		} else if (strcmp(op, "DISPATCHTAB") == 0) {
+			int ai;
+			dispatchCount = 0;
+			for (ai = 0; ai < argc && ai < DISPATCH_SLOTS; ai++) {
+				const char* eq = strchr(args[ai], '=');
+				const char* sym = eq ? (eq + 1) : args[ai];
+				dispatchTab[dispatchCount++] = arenaStrdup(&permArena, sym);
+			}
+			if (dispatchCount < 1) fatal("invalid DISPATCHTAB");
+		} else if (strcmp(op, "FUNCDECL") == 0) {
+			int existing;
+			if (argc != 2 && argc != 3) fatal("invalid FUNCDECL");
+			existing = findFunction(args[0]);
+			if (existing < 0) {
+				Function fn;
+				memset(&fn, 0, sizeof(fn));
+				fn.name = arenaStrdup(&permArena, args[0]);
+				fn.nargs = number(args[1], line);
+				fn.declOnly = 1;
+				fn.isStatic = argc >= 3 && number(args[2], line) != 0;
+				addFunction(&fn);
+			}
+		} else if (strcmp(op, "FUNC") == 0) {
+			Function fn;
+			int existing;
+			if (open || argc < 2 || argc > 4) fatal("invalid FUNC");
+			existing = findFunction(args[0]);
+			if (existing >= 0 && !funcs[existing].declOnly) fatal("duplicate function");
+			memset(&fn, 0, sizeof(fn));
+			fn.name = existing >= 0 ? funcs[existing].name : arenaStrdup(&permArena, args[0]);
+			fn.nargs = number(args[1], line);
+			fn.isStatic = argc >= 3 && number(args[2], line) != 0;
+			if (argc == 4) {
+				const char* a = args[3];
+				if (strcmp(a, "interrupt") == 0) fn.conv = FUNC_ATTR_CONV_INTERRUPT;
+				else if (strcmp(a, "trap") == 0) fn.conv = FUNC_ATTR_CONV_TRAP;
+				else if (strcmp(a, "naked") == 0) fn.conv = FUNC_ATTR_CONV_NAKED;
+				else if (strcmp(a, "driver") == 0) fn.isDriver = 1;
+				else {
+					int attrs = number(a, line);
+					if (attrs < 0 || attrs > 15) fatal("invalid FUNC attributes");
+					fn.isVariadic = (attrs & FUNC_ATTR_VARIADIC) != 0;
+					fn.conv = attrs & FUNC_ATTR_CONV_MASK;
+					fn.isDriver = (attrs & FUNC_ATTR_DRIVER) != 0;
+				}
+			}
+			if (existing >= 0) {
+				int savedNext = funcs[existing].hashNext;
+				funcs[existing] = fn;
+				funcs[existing].hashNext = savedNext;
+			} else {
+				addFunction(&fn);
+			}
+			open = 1;
+			seenFunc = 1;
+		} else if (strcmp(op, "ENDFUNC") == 0) {
+			if (!open) fatal("ENDFUNC without FUNC");
+			open = 0;
+		} else if (!open) {
+			sprintf(msg, "IR line %d: opcode %s outside a function", line, op);
+			fatal(msg);
 		}
 	}
 	fclose(fp);
+	(void)seenFunc;
+	if (open) fatal("incomplete IR (missing ENDFUNC)");
+	if (funcCount == 0 && (!partMode || globalCount == 0)) fatal("incomplete IR");
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    collectGlobals
- * Description: Collect all global variables and their initializers (GLOBAL, GARRAY, GLOBALDECL,
- *              GINIT, GINITD, GINITQ, GINITAT, GINITADDR) from the IR into globals[].
- * Parameter:   none
- * Return:      void
- *-------------------------------------------------------------------------------------------------*/
-static void collectGlobals(void) {
-	/* GLOBAL/GARRAY/GINIT may also occur inside a function: a "static" local
-	   variable is registered as a normal GLOBAL at its declaration site. It may
-	   therefore occur inside a FUNC...ENDFUNC span. collectFunctions() still
-	   requires such a line to be inside an open function or before the first
-	   function, never between two functions. */
-	int i, gi, idx, len;
-	char msg[300];
-	globalCount = 0;
-	for (i = 0; i < irCount; i++) {
-		Instr* x = &ir[i];
-		if (strcmp(x->op, "GINITADDR") == 0) {
-			int found = 0;
-			if (x->argc != 3) fatal("invalid GINITADDR");
-			for (gi = 0; gi < globalCount; gi++) {
-				if (strcmp(globals[gi].name, x->args[0]) == 0) {
-					idx = number(x->args[1], x->line);
-					if (idx < 0 || (globals[gi].isArray && idx >= globals[gi].length))
-						fatal("GINITADDR index outside the array");
-					if (initAddrCount >= MAX_INITADDR) fatal("too many GINITADDR");
-					initAddrGidx[initAddrCount] = gi;
-					initAddrIdx[initAddrCount] = idx;
-					initAddrSym[initAddrCount] = x->args[2];
-					initAddrCount++;
-					globals[gi].hasGinit = 1;
-					found = 1;
-					break;
-				}
+/* ================================================================ Low-Level ARM64 Emission Helpers */
+
+static int fitsSingleMov(unsigned int v) {
+	return (v & 0xffffu) == 0 || (v >> 16) == 0 || (~v & 0xffffu) == 0 || (~v >> 16) == 0;
+}
+
+static void emitMovImm32(FILE* o, const char* wreg, unsigned int uv) {
+	if (fitsSingleMov(uv)) {
+		fprintf(o, "\tmov\t%s,#%u\n", wreg, uv);
+	} else {
+		fprintf(o, "\tmovz\t%s,#%u\n\tmovk\t%s,#%u,lsl #16\n", wreg, uv & 0xffffu, wreg, uv >> 16);
+	}
+}
+
+static void emitSubSp(FILE* o, int bytes) {
+	if (bytes <= 0) return;
+	if (bytes <= 4095) {
+		fprintf(o, "\tsub\tsp,sp,#%d\n", bytes);
+	} else {
+		emitMovImm32(o, "w10", (unsigned int)bytes);
+		fputs("\tsub\tsp,sp,x10\n", o);
+	}
+}
+
+static void emitAddSp(FILE* o, int bytes) {
+	if (bytes <= 0) return;
+	if (bytes <= 4095) {
+		fprintf(o, "\tadd\tsp,sp,#%d\n", bytes);
+	} else {
+		emitMovImm32(o, "w10", (unsigned int)bytes);
+		fputs("\tadd\tsp,sp,x10\n", o);
+	}
+}
+
+/* Compute fp + off into xdst, safe for any signed offset (even > 4095). */
+static void emitFpOffsetAddr(FILE* o, const char* xdst, int off) {
+	if (off == 0) {
+		fprintf(o, "\tmov\t%s,x29\n", xdst);
+	} else if (off > 0 && off <= 4095) {
+		fprintf(o, "\tadd\t%s,x29,#%d\n", xdst, off);
+	} else if (off < 0 && -off <= 4095) {
+		fprintf(o, "\tsub\t%s,x29,#%d\n", xdst, -off);
+	} else if (off > 0) {
+		emitMovImm32(o, "w10", (unsigned int)off);
+		fprintf(o, "\tadd\t%s,x29,x10\n", xdst);
+	} else {
+		emitMovImm32(o, "w10", (unsigned int)(-off));
+		fprintf(o, "\tsub\t%s,x29,x10\n", xdst);
+	}
+}
+
+static int slotByteOffset(int n, const Function* f, int line) {
+	char msg[200];
+	if (n < 0 || n >= f->nargs + f->locals) {
+		sprintf(msg, "IR line %d: slot outside the frame", line);
+		fatal(msg);
+	}
+	if (n < f->nargs) {
+		/* Variadic functions lay out slots ascending from [x29,#16] after VAREVERSE. */
+		if (f->isVariadic) return 16 + 16 * n;
+		return 16 + 16 * (f->nargs - 1 - n);
+	}
+	return -16 * (n - f->nargs + 1);
+}
+
+/* Safe load/store from [x29, #off] supporting arbitrary frame sizes. */
+static void emitLoadFpSlot(FILE* o, const char* opSuffix, const char* reg, int off) {
+	if (off >= -256 && off <= 255) {
+		fprintf(o, "\tldur%s\t%s,[x29,#%d]\n", opSuffix, reg, off);
+	} else if (off >= 0 && off <= 16380) {
+		fprintf(o, "\tldr%s\t%s,[x29,#%d]\n", opSuffix, reg, off);
+	} else {
+		emitFpOffsetAddr(o, "x11", off);
+		fprintf(o, "\tldr%s\t%s,[x11]\n", opSuffix, reg);
+	}
+}
+
+static void emitStoreFpSlot(FILE* o, const char* opSuffix, const char* reg, int off) {
+	if (off >= -256 && off <= 255) {
+		fprintf(o, "\tstur%s\t%s,[x29,#%d]\n", opSuffix, reg, off);
+	} else if (off >= 0 && off <= 16380) {
+		fprintf(o, "\tstr%s\t%s,[x29,#%d]\n", opSuffix, reg, off);
+	} else {
+		emitFpOffsetAddr(o, "x11", off);
+		fprintf(o, "\tstr%s\t%s,[x11]\n", opSuffix, reg);
+	}
+}
+
+static void push(FILE* o, const char* reg) {
+	fprintf(o, "\tstr\t%s,[sp,#-16]!\n", reg);
+}
+
+static void pop(FILE* o, const char* reg) {
+	fprintf(o, "\tldr\t%s,[sp]\n\tadd\tsp,sp,#16\n", reg);
+}
+
+static const char* symPrefix(void) {
+	return targetMode == TARGET_DARWIN ? "_" : "";
+}
+
+/* Emit address of a global variable into xreg (Darwin Mach-O PAGE/PAGEOFF vs. Q9 x28-relative). */
+static void emitGlobalAddr(FILE* o, const char* xreg, int gi) {
+	const Global* g = &globals[gi];
+	if (targetMode == TARGET_DARWIN) {
+		fprintf(o, "\tadrp\t%s,_tc_g_%s@PAGE\n\tadd\t%s,%s,_tc_g_%s@PAGEOFF\n",
+			xreg, g->name, xreg, xreg, g->name);
+	} else {
+		/* Q9-OS ARM64 ABI: x28 holds the process private data base. */
+		if (!g->declOnly) {
+			int off = g->q9DataOff;
+			if (off == 0) {
+				fprintf(o, "\tmov\t%s,x28\n", xreg);
+			} else if (off <= 4095) {
+				fprintf(o, "\tadd\t%s,x28,#%d\n", xreg, off);
+			} else {
+				emitMovImm32(o, "w10", (unsigned int)off);
+				fprintf(o, "\tadd\t%s,x28,x10\n", xreg);
 			}
-			if (!found) fatal("GINITADDR for unknown global variable");
-			continue;
+		} else {
+			/* External global resolved by linker relative to x28. */
+			fprintf(o, "\tadd\t%s,x28,:lo12:tc_g_%s\n", xreg, g->name);
 		}
-		if (strcmp(x->op, "GINITAT") == 0) {
-			/* As in the 68k backend, but LITTLE-ENDIAN: the least significant
-			   byte first. That the same IR line is stored differently here is the
-			   whole reason for the opcode of its own. */
-			int foundA = 0, giA, idxA;
-			if (x->argc != 4) fatal("invalid GINITAT");
-			for (giA = 0; giA < globalCount; giA++) {
-				if (strcmp(globals[giA].name, x->args[0]) == 0 && globals[giA].isArray) {
-					int fsz = strcmp(x->args[2], "c") == 0 || strcmp(x->args[2], "b") == 0 ? 1 :
-					          strcmp(x->args[2], "h") == 0 ? 2 :
-					          strcmp(x->args[2], "p") == 0 || strcmp(x->args[2], "d") == 0 ? 8 : 4;
-					int val = number(x->args[3], x->line);
-					int b;
-					idxA = number(x->args[1], x->line);
-					if (idxA < 0 || idxA + fsz > globals[giA].length) fatal("GINITAT offset outside the object");
-					if (idxA + fsz > MAX_ARRAY_LEN) fatal("GINITAT-Offset ueberschreitet MAX_ARRAY_LEN");
-					for (b = 0; b < fsz; b++)
-						globals[giA].init[idxA + b] = (int)(((unsigned int)val >> (8 * b)) & 0xffu);
-					globals[giA].hasGinit = 1;
-					foundA = 1;
-					break;
-				}
-			}
-			if (!foundA) fatal("GINITAT for unknown object");
-			continue;
+	}
+}
+
+static void emitCodeSymAddr(FILE* o, const char* xreg, const char* fullSym) {
+	if (targetMode == TARGET_DARWIN) {
+		fprintf(o, "\tadrp\t%s,%s@PAGE\n\tadd\t%s,%s,%s@PAGEOFF\n",
+			xreg, fullSym, xreg, xreg, fullSym);
+	} else {
+		fprintf(o, "\tadrp\t%s,%s\n\tadd\t%s,%s,:lo12:%s\n",
+			xreg, fullSym, xreg, xreg, fullSym);
+	}
+}
+
+static const char* scaleSuffix(const char* typeWord) {
+	if (isByteWord(typeWord)) return "\n";
+	if (isShortWord(typeWord)) return " #1\n";
+	if (strcmp(typeWord, "p") == 0) return " #3\n";
+	if (strcmp(typeWord, "d") == 0) return " #3\n";
+	if (strcmp(typeWord, "q") == 0) return " #3\n";
+	return " #2\n";
+}
+
+/* ================================================================ Frame & Array Layout (Per Function) */
+
+static void computeFunctionFrame(Function* f) {
+	int top = f->nargs - 1;
+	int k, bytes;
+	for (k = 0; k < fnIrCount; k++) {
+		Instr* x = &fnIr[k];
+		if ((strcmp(x->op, "LOADL") == 0 || strcmp(x->op, "STOREL") == 0 ||
+		     strcmp(x->op, "LOADC") == 0 || strcmp(x->op, "STOREC") == 0 ||
+		     strcmp(x->op, "LOADLH") == 0 || strcmp(x->op, "STORELH") == 0 ||
+		     strcmp(x->op, "LOADP") == 0 || strcmp(x->op, "STOREP") == 0 ||
+		     strcmp(x->op, "ADDRL") == 0 || strcmp(x->op, "LARRAY") == 0 ||
+		     strcmp(x->op, "VASTART") == 0 || strcmp(x->op, "VAARG") == 0) && x->argc > 0) {
+			int v = number(x->args[0], x->line);
+			if (v > top) top = v;
 		}
-		if (strcmp(x->op, "GINITD") == 0) {
-			/* Initial value of a global double: two 32-bit halves, hi first
-			   (like PUSHD). init[] holds ONE int per element, so a double needs
-			   two places -- indexing via 2*idx. They are combined only on output,
-			   because only there is it fixed that ARM64 is little-endian and one
-			   .quad suffices. */
-			int foundD = 0, giD, idxD;
-			if (x->argc != 4) fatal("invalid GINITD");
-			for (giD = 0; giD < globalCount; giD++) {
-				if (strcmp(globals[giD].name, x->args[0]) == 0 && globals[giD].isArray) {
-					idxD = number(x->args[1], x->line);
-					if (idxD < 0 || idxD >= globals[giD].length) fatal("GINITD index outside the array");
-					if (idxD >= MAX_ARRAY_LEN / 2) fatal("GINITD-Index ueberschreitet MAX_ARRAY_LEN");
-					globals[giD].init[2 * idxD] = (int)(unsigned int)strtoul(x->args[2], 0, 10);
-					globals[giD].init[2 * idxD + 1] = (int)(unsigned int)strtoul(x->args[3], 0, 10);
-					globals[giD].hasGinit = 1;
-					foundD = 1;
-					break;
-				}
-			}
-			if (!foundD) fatal("GINITD for unknown array");
-			continue;
-		}
-		if (strcmp(x->op, "GINITQ") == 0) {
-			/* long long (2026-09-23): the same two-halves storage as GINITD two
-			   lines above, only integer instead of IEEE-754. */
-			int foundQ = 0, giQ, idxQ;
-			if (x->argc != 4) fatal("invalid GINITQ");
-			for (giQ = 0; giQ < globalCount; giQ++) {
-				if (strcmp(globals[giQ].name, x->args[0]) == 0 && globals[giQ].isArray) {
-					idxQ = number(x->args[1], x->line);
-					if (idxQ < 0 || idxQ >= globals[giQ].length) fatal("GINITQ index outside the array");
-					if (idxQ >= MAX_ARRAY_LEN / 2) fatal("GINITQ-Index ueberschreitet MAX_ARRAY_LEN");
-					globals[giQ].init[2 * idxQ] = (int)(unsigned int)strtoul(x->args[2], 0, 10);
-					globals[giQ].init[2 * idxQ + 1] = (int)(unsigned int)strtoul(x->args[3], 0, 10);
-					globals[giQ].hasGinit = 1;
-					foundQ = 1;
-					break;
-				}
-			}
-			if (!foundQ) fatal("GINITQ for unknown array");
-			continue;
-		}
-		if (strcmp(x->op, "GINIT") == 0) {
-			int found = 0;
-			if (x->argc != 3) fatal("invalid GINIT");
-			for (gi = 0; gi < globalCount; gi++) {
-				if (strcmp(globals[gi].name, x->args[0]) == 0 && globals[gi].isArray) {
-					idx = number(x->args[1], x->line);
-					if (idx < 0 || idx >= globals[gi].length) fatal("GINIT index outside the array");
-					/* As in the 68k backend, MAX_ARRAY_LEN limits only indices actually
-					   initialized by GINIT, not the declared GARRAY length. */
-					if (idx >= MAX_ARRAY_LEN) fatal("GINIT-Index ueberschreitet MAX_ARRAY_LEN");
-					globals[gi].init[idx] = number(x->args[2], x->line);
-					if (globals[gi].isChar) globals[gi].init[idx] &= 255;
-					else if (globals[gi].isShort) globals[gi].init[idx] &= 65535;
-					globals[gi].hasGinit = 1;
-					found = 1;
-					break;
-				}
-			}
-			if (!found) fatal("GINIT for unknown array");
-			continue;
-		}
-		if (strcmp(x->op, "GLOBAL") != 0 && strcmp(x->op, "GARRAY") != 0) continue;
-		// The original checks duplicates before distinguishing GARRAY from GLOBAL
-		// and reports both uniformly as "invalid GLOBAL". This intentionally differs
-		// from the 68k backend, which formats the message separately per branch.
-		if (findGlobal(x->args[0]) >= 0) {
-			sprintf(msg, "IR line %d: invalid GLOBAL", x->line);
-			fatal(msg);
-		}
-		if (strcmp(x->op, "GARRAY") == 0) {
-			/* Fourth argument (2026-07-25, multi-file translation): optional
-			   isstatic flag, not evaluated here yet. */
-			if ((x->argc != 3 && x->argc != 4) || !isNumWord(x->args[1])) fatal("invalid GARRAY");
+	}
+	f->locals = top >= f->nargs ? top - f->nargs + 1 : 0;
+	bytes = f->locals * 16;
+	for (k = 0; k < fnIrCount; k++) {
+		if (strcmp(fnIr[k].op, "LARRAY") == 0) {
+			Instr* x = &fnIr[k];
+			int len, align;
+			if (x->argc != 3 || !isNumWord(x->args[1])) fatal("invalid LARRAY");
 			len = number(x->args[2], x->line);
-			if (len <= 0) fatal("GARRAY length must be positive");
-			/* No MAX_ARRAY_LEN limit here; see the GINIT comment above. */
-			if (globalCount >= MAX_GLOBALS) fatal("too many global variables");
-			gi = globalCount++;
-			memset(&globals[gi], 0, sizeof(Global));
-			strncpy(globals[gi].name, x->args[0], NAME_LEN - 1);
-			globals[gi].isChar = isByteWord(x->args[1]);
-			globals[gi].isShort = isShortWord(x->args[1]);
-			globals[gi].isPointer = strcmp(x->args[1], "p") == 0;
-		globals[gi].isDouble = strcmp(x->args[1], "d") == 0;
-		globals[gi].isLongLong = strcmp(x->args[1], "q") == 0;
-			globals[gi].isDouble = strcmp(x->args[1], "d") == 0;
-			globals[gi].isLongLong = strcmp(x->args[1], "q") == 0;
-			globals[gi].isArray = 1;
-			globals[gi].length = len;
-			globals[gi].isStatic = x->argc >= 4 && number(x->args[3], x->line) != 0;
-			continue;
+			if (len <= 0) fatal("LARRAY length must be positive");
+			align = elemBytes(x->args[1]);
+			bytes = (bytes + align - 1) & ~(align - 1);
+			bytes += len * align;
 		}
-		if (x->argc != 1 && x->argc != 2 && x->argc != 3 && x->argc != 4) fatal("invalid GLOBAL");
-		/* argc>=3 rather than ==3 (2026-07-25): the fourth argument is the
-		   optional isstatic flag; the type tag remains at position 2. */
-		if (x->argc >= 3 && !isNumWord(x->args[2])) fatal("unknown global type");
-		if (globalCount >= MAX_GLOBALS) fatal("too many global variables");
-		gi = globalCount++;
-		memset(&globals[gi], 0, sizeof(Global));
-		strncpy(globals[gi].name, x->args[0], NAME_LEN - 1);
-		globals[gi].initialValue = x->argc >= 2 ? number(x->args[1], x->line) : 0;
-		globals[gi].isChar = x->argc >= 3 && isByteWord(x->args[2]);
-		globals[gi].isShort = x->argc >= 3 && isShortWord(x->args[2]);
-		globals[gi].isPointer = x->argc >= 3 && strcmp(x->args[2], "p") == 0;
-		globals[gi].isDouble = x->argc >= 3 && strcmp(x->args[2], "d") == 0;
-		globals[gi].isLongLong = x->argc >= 3 && strcmp(x->args[2], "q") == 0;
-		globals[gi].isArray = 0;
-		globals[gi].length = 1;
-		globals[gi].isStatic = x->argc >= 4 && number(x->args[3], x->line) != 0;
 	}
-	for (i = 0; i < irCount; i++) {
-		Instr* x = &ir[i];
-		char msg[300];
-		if (strcmp(x->op, "GLOBALDECL") != 0) continue;
-		if (x->argc != 2) fatal("invalid GLOBALDECL");
-		if (findGlobal(x->args[0]) >= 0) {
-			sprintf(msg, "IR line %d: invalid GLOBAL", x->line);
-			fatal(msg);
-		}
-		if (globalCount >= MAX_GLOBALS) fatal("too many global variables");
-		gi = globalCount++;
-		memset(&globals[gi], 0, sizeof(Global));
-		strncpy(globals[gi].name, x->args[0], NAME_LEN - 1);
-		globals[gi].isChar = isByteWord(x->args[1]);
-		globals[gi].isShort = isShortWord(x->args[1]);
-		globals[gi].isPointer = strcmp(x->args[1], "p") == 0;
-		globals[gi].isDouble = strcmp(x->args[1], "d") == 0;
-		globals[gi].isLongLong = strcmp(x->args[1], "q") == 0;
-		globals[gi].declOnly = 1;
-	}
+	f->frameBytes = (bytes + 15) & ~15;
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    collectFunctions
- * Description: Collect the functions of the IR (FUNC ... ENDFUNC and FUNCDECL) into funcs[] and
- *              compute their frame layout; checks that opcodes occur only inside a function.
- * Parameter:   none
- * Return:      void
- *-------------------------------------------------------------------------------------------------*/
-static void collectFunctions(void) {
-	int i, open = 0, seen = 0;
-	Function current;
-	funcCount = 0;
-	memset(&current, 0, sizeof(current));
-	for (i = 0; i < irCount; i++) {
-		Instr* x = &ir[i];
-		if (strcmp(x->op, "GLOBAL") == 0 || strcmp(x->op, "GARRAY") == 0 || strcmp(x->op, "GINIT") == 0 || strcmp(x->op, "GINITD") == 0 || strcmp(x->op, "GINITQ") == 0 || strcmp(x->op, "GINITAT") == 0 || strcmp(x->op, "GINITADDR") == 0) {
-			/* Allowed before the first function or inside an open function (static
-			   local variable), but not between two functions. */
-			if (!open && seen) fatal("invalid GLOBAL");
-		} else if (strcmp(x->op, "FUNCDECL") == 0 || strcmp(x->op, "GLOBALDECL") == 0) {
-			/* Multi-file translation (2026-07-25): "exists but is not defined here".
-			   Allowed outside every FUNC span, like GLOBAL/GARRAY. FUNCDECL is
-			   registered in a separate pass below because it does not open or close
-			   a FUNC/ENDFUNC span. */
-		} else if (strcmp(x->op, "FUNC") == 0) {
-			/* Fourth argument is the common FUNC attribute word. ARM64 currently
-			   supports only the default calling convention; reject ABI modes that
-			   this backend cannot implement instead of silently emitting wrong code. */
-			if (open || (x->argc != 2 && x->argc != 3 && x->argc != 4)) fatal("invalid FUNC");
-			memset(&current, 0, sizeof(current));
-			strncpy(current.name, x->args[0], NAME_LEN - 1);
-			current.nargs = number(x->args[1], x->line);
-			current.first = i + 1;
-			current.last = -1;
-			current.isStatic = x->argc >= 3 && number(x->args[2], x->line) != 0;
-			if (x->argc == 4) {
-				int attrs = number(x->args[3], x->line);
-				if (attrs < 0 || attrs > 7) fatal("invalid FUNC attributes");
-				if ((attrs & 6) != 0) fatal("calling convention attributes are not supported on ARM64");
-			}
-			open = 1; seen = 1;
-		} else if (strcmp(x->op, "ENDFUNC") == 0) {
-			if (!open) fatal("ENDFUNC without FUNC");
-			current.last = i;
-			if (funcCount >= MAX_FUNCS) fatal("too many functions");
-			funcs[funcCount++] = current;
-			open = 0;
-		} else if (!open) {
-			fatal("opcode outside a function");
-		}
-	}
-	if (open) fatal("unvollstaendige IR");
-	/* -part (2026-07-25): a file without main/functions is valid if it contains
-	   at least one global declaration; a completely empty file remains an error.
-	   Without -part, the original error behavior is preserved. */
-	if (funcCount == 0 && (!partMode || globalCount == 0)) fatal("unvollstaendige IR");
-	for (i = 0; i < irCount; i++) {
-		Instr* x = &ir[i];
-		if (strcmp(x->op, "FUNCDECL") != 0) continue;
-		if (x->argc != 2) fatal("invalid FUNCDECL");
-		if (findFunction(x->args[0]) >= 0) fatal("duplicate function");
-		if (funcCount >= MAX_FUNCS) fatal("too many functions");
-		memset(&current, 0, sizeof(current));
-		strncpy(current.name, x->args[0], NAME_LEN - 1);
-		current.nargs = number(x->args[1], x->line);
-		current.first = -1;
-		current.last = -1;
-		current.declOnly = 1;
-		funcs[funcCount++] = current;
-	}
-
-	for (i = 0; i < funcCount; i++) {
-		Function* f = &funcs[i];
-		int top = f->nargs - 1;
-		int k, bytes;
-		for (k = f->first; k < f->last; k++) {
-			Instr* x = &ir[k];
-			/* LOADLH/STORELH (2026-09-10, short) must be counted here. Otherwise a
-			   slot accessed only through them remains below "top" and the frame is
-			   too small, as in the 68k backend. */
-			if ((strcmp(x->op, "LOADL") == 0 || strcmp(x->op, "STOREL") == 0 || strcmp(x->op, "LOADC") == 0 ||
-				strcmp(x->op, "STOREC") == 0 || strcmp(x->op, "LOADLH") == 0 || strcmp(x->op, "STORELH") == 0 ||
-				strcmp(x->op, "LOADP") == 0 || strcmp(x->op, "STOREP") == 0 ||
-				strcmp(x->op, "ADDRL") == 0 || strcmp(x->op, "LARRAY") == 0) && x->argc > 0) {
-				int v = number(x->args[0], x->line);
-				if (v > top) top = v;
-			}
-		}
-		f->locals = top >= f->nargs ? top - f->nargs + 1 : 0;
-		bytes = f->locals * 16;
-		for (k = f->first; k < f->last; k++) {
-			if (strcmp(ir[k].op, "LARRAY") == 0) {
-				Instr* x = &ir[k];
-				int len, align;
-				if (x->argc != 3 || !(strcmp(x->args[1], "i") == 0 || isByteWord(x->args[1]) || isShortWord(x->args[1]) || strcmp(x->args[1], "p") == 0 || strcmp(x->args[1], "d") == 0 || strcmp(x->args[1], "q") == 0)) fatal("invalid LARRAY");
-				len = number(x->args[2], x->line);
-				if (len <= 0) fatal("LARRAY length must be positive");
-				align = elemBytes(x->args[1]);
-				bytes = (bytes + align - 1) & ~(align - 1);
-				bytes += len * align;
-			}
-		}
-		f->frameBytes = (bytes + 15) & ~15;
-	}
-}
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    arrayOffset
- * Description: Compute the frame offset of a local array (LARRAY) behind the scalar slots of a
- *              function.
- * Parameter:   const Function* f                     function
- *              int wanted                            slot number of the array
- *              int* isChar                           receives 1 if the elements are one byte wide
- *              int line                              IR line for the error message
- * Return:      int                                   offset in bytes below the frame pointer
- *-------------------------------------------------------------------------------------------------*/
 static int arrayOffset(const Function* f, int wanted, int* isChar, int line) {
 	int offset = f->locals * 16;
 	int k;
 	char msg[200];
-	for (k = f->first; k < f->last; k++) {
-		if (strcmp(ir[k].op, "LARRAY") == 0) {
-			Instr* x = &ir[k];
+	for (k = 0; k < fnIrCount; k++) {
+		if (strcmp(fnIr[k].op, "LARRAY") == 0) {
+			Instr* x = &fnIr[k];
 			int slotN, len, align;
 			if (x->argc != 3) fatal("invalid LARRAY");
 			slotN = number(x->args[0], x->line);
@@ -662,534 +965,697 @@ static int arrayOffset(const Function* f, int wanted, int* isChar, int line) {
 	return 0;
 }
 
-/*-------------------------------------------------------------------------------------------------
- * Function:    slotStr
- * Description: Format the frame-pointer offset of a parameter or local slot as an immediate ("#n"
- *              or "#-n"); every slot is 16 bytes wide.
- * Parameter:   char* out_                            receives the offset text
- *              int n                                 slot number
- *              const Function* f                     function
- *              int line                              IR line for the error message
- * Return:      void
- *-------------------------------------------------------------------------------------------------*/
-static void slotStr(char* out_, int n, const Function* f, int line) {
-	char msg[200];
-	if (n < 0 || n >= f->nargs + f->locals) {
-		sprintf(msg, "IR line %d: slot outside the frame", line);
-		fatal(msg);
-	}
-	if (n < f->nargs) sprintf(out_, "#%d", 16 + 16 * (f->nargs - 1 - n));
-	else sprintf(out_, "#-%d", 16 * (n - f->nargs + 1));
-}
+/* ================================================================ Function Code Emission */
 
 /*-------------------------------------------------------------------------------------------------
- * Function:    fitsSingleMov
- * Description: Check whether "mov w0,#v" can be encoded as one instruction (movz/movn alias):
- *              only if one 16-bit half of v or ~v is zero. Found during short validation -- most
- *              values satisfy neither form, and clang rejects "mov w0,#99999".
- * Parameter:   unsigned int v                        value
- * Return:      int                                   1 if a single mov suffices
- *-------------------------------------------------------------------------------------------------*/
-static int fitsSingleMov(unsigned int v) {
-	return (v & 0xffffu) == 0 || (v >> 16) == 0 || (~v & 0xffffu) == 0 || (~v >> 16) == 0;
-}
-
-static void push(FILE* o, const char* reg) { fprintf(o, "\tstr\t%s,[sp,#-16]!\n", reg); }
-static void pop(FILE* o, const char* reg) { fprintf(o, "\tldr\t%s,[sp]\n\tadd\tsp,sp,#16\n", reg); }
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    scaleSuffix
- * Description: Return the shift suffix for add/sub pointer arithmetic: char/bool no shift, short
- *              #1 (*2), pointer/double/long long #3 (*8), otherwise #2 (*4). The result always
- *              ends with a newline.
- * Parameter:   const char* typeWord                  IR type word
- * Return:      const char*                           shift suffix including "\n"
- *-------------------------------------------------------------------------------------------------*/
-static const char* scaleSuffix(const char* typeWord) {
-	if (isByteWord(typeWord)) return "\n";
-	if (isShortWord(typeWord)) return " #1\n";
-	if (strcmp(typeWord, "p") == 0) return " #3\n";
-	/* 'd' (2026-09-16): a double is eight bytes, so the same scaling as
-	   a pointer. Without this branch the index computed with four. */
-	if (strcmp(typeWord, "d") == 0) return " #3\n";
-	/* 'q' (long long, 2026-09-23): the same scaling as 'd' two lines
-	   above -- eight bytes. */
-	if (strcmp(typeWord, "q") == 0) return " #3\n";
-	return " #2\n";
-}
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    emit
- * Description: Write the ARM64/Darwin assembly for the collected functions and globals: program
- *              code, then the __DATA and zerofill sections for the globals.
+ * Function:    emitFunction
+ * Description: Emit ARM64 assembly for a single function currently held in fnIr[0..fnIrCount-1].
  * Parameter:   FILE* o                               output file
+ *              Function* f                           function metadata
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void emit(FILE* o) {
-	int fi, k;
+static void emitFunction(FILE* o, Function* f) {
+	int k;
 	char msg[300];
-	char slotBuf[32];
+	const char* pfx = symPrefix();
 
-	/* -part (2026-07-25): main may be in another file. The real linker (ld)
-	   reports an error if none of the linked files provides it. */
-	if (!partMode && findFunction("main") < 0) fatal("IR: function main is missing");
-	fputs("; QCC ARM64/Darwin -- PIC program module\n\t.text\n\t.p2align\t2\n", o);
+	computeFunctionFrame(f);
 
-	for (fi = 0; fi < funcCount; fi++) {
-		Function* f = &funcs[fi];
-		if (f->declOnly) continue; /* Defined in another file; no body here. */
-		if (!f->isStatic) fprintf(o, "\t.globl\t_tc_%s\n", f->name);
-		fprintf(o, "_tc_%s:\n\tstp\tx29,x30,[sp,#-16]!\n\tmov\tx29,sp\n", f->name);
-		if (f->frameBytes) fprintf(o, "\tsub\tsp,sp,#%d\n", f->frameBytes);
-		for (k = f->first; k < f->last; k++) {
-			Instr* x = &ir[k];
-			const char* op = x->op;
+	if (!f->isStatic) fprintf(o, "\t.globl\t%stc_%s\n", pfx, f->name);
+	fprintf(o, "%stc_%s:\n", pfx, f->name);
+	if (f->conv != FUNC_ATTR_CONV_NAKED) {
+		fputs("\tstp\tx29,x30,[sp,#-16]!\n\tmov\tx29,sp\n", o);
+		emitSubSp(o, f->frameBytes);
+	}
 
-			if (strcmp(op, "PUSH") == 0 && x->argc == 1) {
-				unsigned int uv = (unsigned int) strtol(x->args[0], NULL, 10);
-				if (fitsSingleMov(uv)) fprintf(o, "\tmov\tw0,#%s\n", x->args[0]);
-				else fprintf(o, "\tmovz\tw0,#%u\n\tmovk\tw0,#%u,lsl #16\n", uv & 0xffffu, uv >> 16);
+	for (k = 0; k < fnIrCount; k++) {
+		Instr* x = &fnIr[k];
+		const char* op = x->op;
+
+		if (strcmp(op, "Q9SRC") == 0) {
+			if (x->argc >= 2) fprintf(o, "// @Q9SRC %s %s\n", x->args[0], x->args[1]);
+		} else if (strcmp(op, "PUSH") == 0 && x->argc == 1) {
+			unsigned int uv = (unsigned int)strtol(x->args[0], NULL, 10);
+			emitMovImm32(o, "w0", uv);
+			push(o, "w0");
+		} else if (strcmp(op, "LOADL") == 0 && x->argc == 1) {
+			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			emitLoadFpSlot(o, "", "w0", off);
+			push(o, "w0");
+		} else if (strcmp(op, "STOREL") == 0 && x->argc == 1) {
+			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			pop(o, "w0");
+			emitStoreFpSlot(o, "", "w0", off);
+		} else if (strcmp(op, "LOADC") == 0 && x->argc == 1) {
+			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			emitLoadFpSlot(o, "b", "w0", off);
+			push(o, "w0");
+		} else if (strcmp(op, "STOREC") == 0 && x->argc == 1) {
+			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			pop(o, "w0");
+			emitStoreFpSlot(o, "b", "w0", off);
+		} else if (strcmp(op, "LOADLH") == 0 && x->argc == 1) {
+			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			emitLoadFpSlot(o, "h", "w0", off);
+			push(o, "w0");
+		} else if (strcmp(op, "STORELH") == 0 && x->argc == 1) {
+			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			pop(o, "w0");
+			emitStoreFpSlot(o, "h", "w0", off);
+		} else if (strcmp(op, "LOADP") == 0 && x->argc == 1) {
+			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			emitLoadFpSlot(o, "", "x0", off);
+			push(o, "x0");
+		} else if (strcmp(op, "STOREP") == 0 && x->argc == 1) {
+			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			pop(o, "x0");
+			emitStoreFpSlot(o, "", "x0", off);
+		} else if (strcmp(op, "ADDRL") == 0 && x->argc == 1) {
+			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			emitFpOffsetAddr(o, "x0", off);
+			push(o, "x0");
+		} else if (strcmp(op, "ADDRG") == 0 && x->argc == 1) {
+			int gi = findGlobal(x->args[0]);
+			if (gi < 0) fatal("unknown global variable");
+			emitGlobalAddr(o, "x0", gi);
+			push(o, "x0");
+		} else if (strcmp(op, "VAREVERSE") == 0 && x->argc == 1) {
+			int n = number(x->args[0], x->line);
+			int vi;
+			for (vi = 0; vi < n / 2; vi++) {
+				int vj = n - 1 - vi;
+				fprintf(o, "\tldr\tx0,[sp,#%d]\n\tldr\tx1,[sp,#%d]\n\tstr\tx0,[sp,#%d]\n\tstr\tx1,[sp,#%d]\n",
+					vi * 16, vj * 16, vj * 16, vi * 16);
+			}
+		} else if (strcmp(op, "VASTART") == 0 && x->argc == 2) {
+			int apOff = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			int lastSlot = number(x->args[1], x->line);
+			emitMovImm32(o, "w0", (unsigned int)(lastSlot + 1));
+			emitStoreFpSlot(o, "", "w0", apOff);
+		} else if (strcmp(op, "VAARG") == 0 && x->argc == 2) {
+			int apOff = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			const char* tag = x->args[1];
+			emitLoadFpSlot(o, "", "w0", apOff);
+			fputs("\tadd\tx9,x29,#16\n\tadd\tx9,x9,w0,sxtw #4\n", o);
+			fputs("\tadd\tw1,w0,#1\n", o);
+			emitStoreFpSlot(o, "", "w1", apOff);
+			if (strcmp(tag, "d") == 0 || strcmp(tag, "q") == 0) {
+				fputs("\tldr\tx9,[x9]\n\tldr\tx0,[x9]\n", o);
+				push(o, "x0");
+			} else if (strcmp(tag, "p") == 0) {
+				fputs("\tldr\tx0,[x9]\n", o);
+				push(o, "x0");
+			} else if (isByteWord(tag)) {
+				fputs("\tldrb\tw0,[x9]\n", o);
 				push(o, "w0");
-			} else if (strcmp(op, "LOADL") == 0 && x->argc == 1) {
-				slotStr(slotBuf, number(x->args[0], x->line), f, x->line);
-				fprintf(o, "\tldr\tw0,[x29,%s]\n", slotBuf); push(o, "w0");
-			} else if (strcmp(op, "STOREL") == 0 && x->argc == 1) {
-				pop(o, "w0");
-				slotStr(slotBuf, number(x->args[0], x->line), f, x->line);
-				fprintf(o, "\tstr\tw0,[x29,%s]\n", slotBuf);
-			} else if (strcmp(op, "LOADC") == 0 && x->argc == 1) {
-				slotStr(slotBuf, number(x->args[0], x->line), f, x->line);
-				fprintf(o, "\tldrb\tw0,[x29,%s]\n", slotBuf); push(o, "w0");
-			} else if (strcmp(op, "STOREC") == 0 && x->argc == 1) {
-				pop(o, "w0");
-				slotStr(slotBuf, number(x->args[0], x->line), f, x->line);
-				fprintf(o, "\tstrb\tw0,[x29,%s]\n", slotBuf);
-			} else if (strcmp(op, "LOADLH") == 0 && x->argc == 1) {
-				slotStr(slotBuf, number(x->args[0], x->line), f, x->line);
-				fprintf(o, "\tldrh\tw0,[x29,%s]\n", slotBuf); push(o, "w0");
-			} else if (strcmp(op, "STORELH") == 0 && x->argc == 1) {
-				pop(o, "w0");
-				slotStr(slotBuf, number(x->args[0], x->line), f, x->line);
-				fprintf(o, "\tstrh\tw0,[x29,%s]\n", slotBuf);
-			} else if (strcmp(op, "LOADP") == 0 && x->argc == 1) {
-				slotStr(slotBuf, number(x->args[0], x->line), f, x->line);
-				fprintf(o, "\tldr\tx0,[x29,%s]\n", slotBuf); push(o, "x0");
-			} else if (strcmp(op, "STOREP") == 0 && x->argc == 1) {
-				pop(o, "x0");
-				slotStr(slotBuf, number(x->args[0], x->line), f, x->line);
-				fprintf(o, "\tstr\tx0,[x29,%s]\n", slotBuf);
-			} else if (strcmp(op, "ADDRL") == 0 && x->argc == 1) {
-				int n = number(x->args[0], x->line);
-				if (n < f->nargs) fprintf(o, "\tadd\tx0,x29,#%d\n", 16 + 16 * (f->nargs - 1 - n));
-				else fprintf(o, "\tsub\tx0,x29,#%d\n", 16 * (n - f->nargs + 1));
-				push(o, "x0");
-			} else if (strcmp(op, "ADDRG") == 0 && x->argc == 1) {
-				if (findGlobal(x->args[0]) < 0) fatal("unknown global variable");
-				fprintf(o, "\tadrp\tx0,_tc_g_%s@PAGE\n\tadd\tx0,x0,_tc_g_%s@PAGEOFF\n", x->args[0], x->args[0]);
-				push(o, "x0");
-			} else if (strcmp(op, "LARRAY") == 0 && x->argc == 3) {
-				/* Frame layout only; no code is emitted. */
-			} else if (strcmp(op, "PUSHADDR") == 0 && x->argc == 2) {
-				int ignored;
-				if (strcmp(x->args[0], "L") == 0) {
-					int slotN = number(x->args[1], x->line);
-					if (slotN < f->nargs) {
-						slotStr(slotBuf, slotN, f, x->line);
-						fprintf(o, "\tadd\tx0,x29,%s\n", slotBuf);
-					} else {
-						int off = arrayOffset(f, slotN, &ignored, x->line);
-						fprintf(o, "\tsub\tx0,x29,#%d\n", off);
-					}
-				} else if (strcmp(x->args[0], "P") == 0) {
-					slotStr(slotBuf, number(x->args[1], x->line), f, x->line);
-					fprintf(o, "\tldr\tx0,[x29,%s]\n", slotBuf);
-				} else if (strcmp(x->args[0], "G") == 0 && findGlobal(x->args[1]) >= 0) {
-					fprintf(o, "\tadrp\tx0,_tc_g_%s@PAGE\n\tadd\tx0,x0,_tc_g_%s@PAGEOFF\n", x->args[1], x->args[1]);
-				} else {
-					fatal("unknown array");
-				}
-				fputs("\tstr\tx0,[sp,#-16]!\n", o);
-			} else if ((strcmp(op, "LOADIDX") == 0 || strcmp(op, "STOREIDX") == 0 || strcmp(op, "STOREIDXKEEP") == 0) && x->argc == 3) {
-				/* 2026-09-10: use isByteWord/isShortWord on the original tag,
-				   with short as a third element size. */
-				/* 'd' (2026-09-16): an array of double was not provided for
-				   here -- "double a[3]; a[1]=2.5;" aborted with "unknown array
-				   type" on BOTH targets; only the VM oracle knew the case. On
-				   ARM64 a double is a 64-bit bit pattern, exactly as wide as a
-				   pointer -- x0 instead of w0, elemSuffix "" and scaling #3. */
-				/* 'q' (long long, 2026-09-23): the same treatment as 'd'/'p'
-				   two lines above -- on ARM64 a long long too is simply a 64-bit
-				   bit pattern in x0, NO fmov/FPU detour needed (unlike the 68k,
-				   where this path needed special care, see the comment there). */
-				int isWide = strcmp(x->args[2], "p") == 0 || strcmp(x->args[2], "d") == 0 || strcmp(x->args[2], "q") == 0;
-				int keepValue = strcmp(op, "STOREIDXKEEP") == 0;
-				if (strcmp(x->args[2], "i") != 0 && !isByteWord(x->args[2]) && !isShortWord(x->args[2]) && !isWide)
-					fatal("unknown array type");
-				if (strcmp(op, "STOREIDX") == 0 || keepValue) { if (isWide) pop(o, "x0"); else pop(o, "w0"); }
-				pop(o, "w1");
-				if (strcmp(x->args[0], "L") == 0) {
-					int ignored;
-					int off = arrayOffset(f, number(x->args[1], x->line), &ignored, x->line);
-					fprintf(o, "\tsub\tx9,x29,#%d\n", off);
-				} else if (strcmp(x->args[0], "P") == 0) {
-					slotStr(slotBuf, number(x->args[1], x->line), f, x->line);
-					fprintf(o, "\tldr\tx9,[x29,%s]\n", slotBuf);
-				} else if (strcmp(x->args[0], "G") == 0 && findGlobal(x->args[1]) >= 0) {
-					fprintf(o, "\tadrp\tx9,_tc_g_%s@PAGE\n\tadd\tx9,x9,_tc_g_%s@PAGEOFF\n", x->args[1], x->args[1]);
-				} else {
-					fatal("unknown array");
-				}
-				fprintf(o, "\tadd\tx9,x9,w1,sxtw%s", scaleSuffix(x->args[2]));
-				if (strcmp(op, "LOADIDX") == 0) {
-					fprintf(o, "\tldr%s\t%s,[x9]\n", elemSuffix(x->args[2]), isWide ? "x0" : "w0");
-					if (isWide) push(o, "x0"); else push(o, "w0");
-				} else {
-					fprintf(o, "\tstr%s\t%s,[x9]\n", elemSuffix(x->args[2]), isWide ? "x0" : "w0");
-					if (isByteWord(x->args[2]) && keepValue) fputs("\tuxtb\tw0,w0\n", o);
-					else if (isShortWord(x->args[2]) && keepValue) fputs("\tuxth\tw0,w0\n", o);
-					if (keepValue) { if (isWide) push(o, "x0"); else push(o, "w0"); }
-				}
-			} else if ((strcmp(op, "LOADG") == 0 || strcmp(op, "STOREG") == 0) && x->argc == 1) {
-				if (findGlobal(x->args[0]) < 0) fatal("unknown global variable");
-				fprintf(o, "\tadrp\tx9,_tc_g_%s@PAGE\n", x->args[0]);
-				if (strcmp(op, "LOADG") == 0) { fprintf(o, "\tldr\tw0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]); push(o, "w0"); }
-				else { pop(o, "w0"); fprintf(o, "\tstr\tw0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]); }
-			} else if ((strcmp(op, "LOADGC") == 0 || strcmp(op, "STOREGC") == 0) && x->argc == 1) {
-				if (findGlobal(x->args[0]) < 0) fatal("unknown global variable");
-				fprintf(o, "\tadrp\tx9,_tc_g_%s@PAGE\n", x->args[0]);
-				if (strcmp(op, "LOADGC") == 0) { fprintf(o, "\tldrb\tw0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]); push(o, "w0"); }
-				else { pop(o, "w0"); fprintf(o, "\tstrb\tw0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]); }
-			} else if ((strcmp(op, "LOADGH") == 0 || strcmp(op, "STOREGH") == 0) && x->argc == 1) {
-				if (findGlobal(x->args[0]) < 0) fatal("unknown global variable");
-				fprintf(o, "\tadrp\tx9,_tc_g_%s@PAGE\n", x->args[0]);
-				if (strcmp(op, "LOADGH") == 0) { fprintf(o, "\tldrh\tw0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]); push(o, "w0"); }
-				else { pop(o, "w0"); fprintf(o, "\tstrh\tw0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]); }
-			} else if ((strcmp(op, "LOADGP") == 0 || strcmp(op, "STOREGP") == 0) && x->argc == 1) {
-				if (findGlobal(x->args[0]) < 0) fatal("unknown global variable");
-				fprintf(o, "\tadrp\tx9,_tc_g_%s@PAGE\n", x->args[0]);
-				if (strcmp(op, "LOADGP") == 0) { fprintf(o, "\tldr\tx0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]); push(o, "x0"); }
-				else { pop(o, "x0"); fprintf(o, "\tstr\tx0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]); }
-			} else if (strcmp(op, "PTRINDEX") == 0 && x->argc == 1) {
-				pop(o, "x0"); pop(o, "w1");
-				fprintf(o, "\tadd\tx0,x0,w1,sxtw%s", scaleSuffix(x->args[0]));
-				push(o, "x0");
-			} else if ((strcmp(op, "LOADIND") == 0 || strcmp(op, "STOREIND") == 0 || strcmp(op, "STOREINDKEEP") == 0) && x->argc == 1) {
-				/* 'd' is as wide as a pointer here: on ARM64 a double is simply a
-				   64-bit bit pattern (see LOADD/STORED), so x0 instead of w0 and
-				   elemSuffix "" -- ldr/str thus load eight bytes. Without this
-				   extension LOADIND d loaded only four. */
-				/* 'q' (2026-09-23): the same width as 'd'/'p', see the LOADIDX
-				   comment above -- plain x0, no FPU detour. */
-				int ptr = strcmp(x->args[0], "p") == 0 || strcmp(x->args[0], "d") == 0 || strcmp(x->args[0], "q") == 0;
-				int keepValue = strcmp(op, "STOREINDKEEP") == 0;
-				if (strcmp(op, "LOADIND") == 0) {
-					pop(o, "x9");
-					fprintf(o, "\tldr%s\t%s,[x9]\n", elemSuffix(x->args[0]), ptr ? "x0" : "w0");
-					if (ptr) push(o, "x0"); else push(o, "w0");
-				} else {
-					if (ptr) pop(o, "x0"); else pop(o, "w0");
-					pop(o, "x9");
-					fprintf(o, "\tstr%s\t%s,[x9]\n", elemSuffix(x->args[0]), ptr ? "x0" : "w0");
-					if (isByteWord(x->args[0]) && keepValue) fputs("\tuxtb\tw0,w0\n", o);
-					else if (isShortWord(x->args[0]) && keepValue) fputs("\tuxth\tw0,w0\n", o);
-					if (keepValue) { if (ptr) push(o, "x0"); else push(o, "w0"); }
-				}
-			} else if ((strcmp(op, "PADD") == 0 || strcmp(op, "PSUB") == 0) && x->argc == 1) {
-				pop(o, "w1"); pop(o, "x0");
-				fprintf(o, "\t%s\tx0,x0,w1,sxtw%s", strcmp(op, "PADD") == 0 ? "add" : "sub", scaleSuffix(x->args[0]));
-				push(o, "x0");
-			} else if (strcmp(op, "IPADD") == 0 && x->argc == 1) {
-				pop(o, "x0"); pop(o, "w1");
-				fprintf(o, "\tadd\tx0,x0,w1,sxtw%s", scaleSuffix(x->args[0]));
-				push(o, "x0");
-			} else if (strcmp(op, "IPADDN") == 0 && x->argc == 1) {
-				/* Like IPADD, but scale by a runtime byte size such as structByteSize
-				   instead of a fixed type-tag size. Use multiplication because
-				   scaleSuffix supports only fixed 1/4/8 shifts. */
-				pop(o, "x0"); pop(o, "w1");
-				fprintf(o, "\tmov\tw2,#%s\n\tmul\tw1,w1,w2\n\tadd\tx0,x0,w1,sxtw\n", x->args[0]);
-				push(o, "x0");
-			} else if (strcmp(op, "PDIFF") == 0 && x->argc == 1) {
-				pop(o, "x1"); pop(o, "x0");
-				fputs("\tsub\tx0,x0,x1\n", o);
-				if (!isByteWord(x->args[0])) {
-					int shift = strcmp(x->args[0], "p") == 0 ? 3 : isShortWord(x->args[0]) ? 1 : 2;
-					fprintf(o, "\tasr\tx0,x0,#%d\n", shift);
-				}
+			} else if (isShortWord(tag)) {
+				fputs("\tldrh\tw0,[x9]\n", o);
 				push(o, "w0");
-			} else if (strcmp(op, "ADD") == 0 || strcmp(op, "SUB") == 0 || strcmp(op, "MUL") == 0 || strcmp(op, "DIV") == 0 || strcmp(op, "UDIV") == 0) {
-				pop(o, "w1"); pop(o, "w0");
-				fprintf(o, "\t%s\tw0,w0,w1\n", strcmp(op, "ADD") == 0 ? "add" : strcmp(op, "SUB") == 0 ? "sub" : strcmp(op, "MUL") == 0 ? "mul" : strcmp(op, "DIV") == 0 ? "sdiv" : "udiv");
-				push(o, "w0");
-			} else if (strcmp(op, "MOD") == 0 || strcmp(op, "UMOD") == 0) {
-				pop(o, "w1"); pop(o, "w0");
-				fprintf(o, "\t%s\tw2,w0,w1\n\tmsub\tw0,w2,w1,w0\n", strcmp(op, "MOD") == 0 ? "sdiv" : "udiv");
-				push(o, "w0");
-			} else if (strcmp(op, "NEG") == 0) {
-				pop(o, "w0"); fputs("\tneg\tw0,w0\n", o); push(o, "w0");
-			} else if (strcmp(op, "NOT") == 0) {
-				pop(o, "w0"); fputs("\tcmp\tw0,#0\n\tcset\tw0,eq\n", o); push(o, "w0");
-			} else if (strcmp(op, "NOTBIT") == 0) {
-				pop(o, "w0"); fputs("\tmvn\tw0,w0\n", o); push(o, "w0");
-			} else if (strcmp(op, "BAND") == 0 || strcmp(op, "BXOR") == 0 || strcmp(op, "BOR") == 0) {
-				pop(o, "w0"); fputs("\tmov\tw1,w0\n", o); pop(o, "w0");
-				fprintf(o, "\t%s\tw0,w0,w1\n", strcmp(op, "BAND") == 0 ? "and" : strcmp(op, "BXOR") == 0 ? "eor" : "orr");
-				push(o, "w0");
-			} else if (strcmp(op, "SHL") == 0 || strcmp(op, "SHR") == 0 || strcmp(op, "USHR") == 0) {
-				pop(o, "w0"); fputs("\tmov\tw1,w0\n", o); pop(o, "w0");
-				fprintf(o, "\t%s\tw0,w0,w1\n", strcmp(op, "SHL") == 0 ? "lslv" : strcmp(op, "SHR") == 0 ? "asrv" : "lsrv");
-				push(o, "w0");
-			} else if (strcmp(op, "NARROWC") == 0) {
-				pop(o, "w0"); fputs("\tand\tw0,w0,#255\n", o); push(o, "w0");
-			} else if (strcmp(op, "NARROWH") == 0) {
-				pop(o, "w0"); fputs("\tand\tw0,w0,#65535\n", o); push(o, "w0");
-			} else if (strcmp(op, "DUP") == 0) {
-				fputs("\tldr\tw0,[sp]\n", o); push(o, "w0");
-			} else if (strcmp(op, "DUPP") == 0) {
-				fputs("\tldr\tx0,[sp]\n", o); push(o, "x0");
-			/* --- Floating point (2026-09-16) ---
-			   On ARM64 a double is simply a 64-bit bit pattern: it travels in
-			   x0 over the stack and goes into a d register only for computing.
-			   Unlike on the 68k no emulation is needed for this -- the
-			   instructions are there. */
-			} else if (strcmp(op, "PUSHD") == 0 && x->argc == 2) {
-				unsigned long hi = strtoul(x->args[0], NULL, 10);
-				unsigned long lo = strtoul(x->args[1], NULL, 10);
-				fprintf(o, "\tmovz\tx0,#%lu\n", lo & 0xffffUL);
-				fprintf(o, "\tmovk\tx0,#%lu,lsl #16\n", (lo >> 16) & 0xffffUL);
-				fprintf(o, "\tmovk\tx0,#%lu,lsl #32\n", hi & 0xffffUL);
-				fprintf(o, "\tmovk\tx0,#%lu,lsl #48\n", (hi >> 16) & 0xffffUL);
-				push(o, "x0");
-			} else if (strcmp(op, "LOADD") == 0 && x->argc == 1) {
-				int ignored;
-				int off = arrayOffset(f, number(x->args[0], x->line), &ignored, x->line);
-				fprintf(o, "\tsub\tx1,x29,#%d\n\tldr\tx0,[x1]\n", off);
-				push(o, "x0");
-			} else if (strcmp(op, "STORED") == 0 && x->argc == 1) {
-				int ignored;
-				int off = arrayOffset(f, number(x->args[0], x->line), &ignored, x->line);
-				pop(o, "x0");
-				fprintf(o, "\tsub\tx1,x29,#%d\n\tstr\tx0,[x1]\n", off);
-			} else if ((strcmp(op, "LOADGD") == 0 || strcmp(op, "STOREGD") == 0) && x->argc == 1) {
-				if (findGlobal(x->args[0]) < 0) fatal("unknown global variable");
-				fprintf(o, "\tadrp\tx9,_tc_g_%s@PAGE\n", x->args[0]);
-				if (strcmp(op, "LOADGD") == 0) {
-					fprintf(o, "\tldr\tx0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]); push(o, "x0");
-				} else {
-					pop(o, "x0"); fprintf(o, "\tstr\tx0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]);
-				}
-			} else if (strcmp(op, "DADD") == 0 || strcmp(op, "DSUB") == 0 ||
-			           strcmp(op, "DMUL") == 0 || strcmp(op, "DDIV") == 0) {
-				const char* insn = strcmp(op, "DADD") == 0 ? "fadd" : strcmp(op, "DSUB") == 0 ? "fsub" :
-				                   strcmp(op, "DMUL") == 0 ? "fmul" : "fdiv";
-				pop(o, "x1"); pop(o, "x0");
-				fprintf(o, "\tfmov\td0,x0\n\tfmov\td1,x1\n\t%s\td0,d0,d1\n\tfmov\tx0,d0\n", insn);
-				push(o, "x0");
-			} else if (strcmp(op, "DNEG") == 0) {
-				pop(o, "x0");
-				fputs("\tfmov\td0,x0\n\tfneg\td0,d0\n\tfmov\tx0,d0\n", o);
-				push(o, "x0");
-			} else if (strcmp(op, "I2D") == 0) {
-				pop(o, "w0");
-				fputs("\tscvtf\td0,w0\n\tfmov\tx0,d0\n", o);
-				push(o, "x0");
-			} else if (strcmp(op, "I2DUNDER") == 0) {
-				/* The integer lies BELOW the double (see the 68k backend).
-				   A stack slot is 16 bytes wide here. */
-				fputs("\tldr\tw0,[sp,#16]\n\tscvtf\td0,w0\n\tfmov\tx0,d0\n\tstr\tx0,[sp,#16]\n", o);
-			} else if (strcmp(op, "D2I") == 0) {
-				/* fcvtzs truncates towards zero -- the same C rule as fintrz on
-				   the 68k. */
-				pop(o, "x0");
-				fputs("\tfmov\td0,x0\n\tfcvtzs\tw0,d0\n", o);
-				push(o, "w0");
-			} else if (strcmp(op, "DDUP") == 0) {
-				fputs("\tldr\tx0,[sp]\n", o); push(o, "x0");
-			} else if (strcmp(op, "DDROP") == 0) {
-				fputs("\tadd\tsp,sp,#16\n", o);
-			} else if (strncmp(op, "DCMP", 4) == 0) {
-				const char* cc = strcmp(op, "DCMPLT") == 0 ? "mi" : strcmp(op, "DCMPGT") == 0 ? "gt" :
-				                 strcmp(op, "DCMPLE") == 0 ? "ls" : strcmp(op, "DCMPGE") == 0 ? "ge" :
-				                 strcmp(op, "DCMPEQ") == 0 ? "eq" : strcmp(op, "DCMPNE") == 0 ? "ne" : NULL;
-				if (!cc) fatal("unknown floating-point comparison");
-				pop(o, "x1"); pop(o, "x0");
-				fprintf(o, "\tfmov\td0,x0\n\tfmov\td1,x1\n\tfcmp\td0,d1\n\tcset\tw0,%s\n", cc);
-				push(o, "w0");
-			} else if (strcmp(op, "DSWAP") == 0) {
-				/* Like SWAP: on this target a double also occupies exactly ONE
-				   stack element (64-bit bit pattern in a 16-byte slot), so the swap
-				   is the same. On the 68k the double lies on the stack as eight
-				   bytes and needs a form of its own -- that is why the opcode
-				   exists at all. */
-				fputs("\tldr\tx0,[sp]\n\tldr\tx1,[sp,#16]\n\tstr\tx1,[sp]\n\tstr\tx0,[sp,#16]\n", o);
-			/* --- long long (2026-09-23) ---
-			   MUCH simpler on ARM64 than on the 68k: a stack slot is 16 bytes
-			   wide everywhere anyway, so like double a long long fits into
-			   EXACTLY ONE slot, as a raw 64-bit pattern in x0 -- WITHOUT any
-			   fmov/FPU detour, because there is no format question at all here
-			   (unlike double, which moves to d0/d1 only briefly for COMPUTING).
-			   Arithmetic is NATIVE: the processor already knows
-			   add/sub/mul/sdiv on x registers, no software routine as on the
-			   68k needed. DDUP/DDROP/DSWAP are reused unchanged. */
-			} else if (strcmp(op, "PUSHQ") == 0 && x->argc == 2) {
-				unsigned long hi = strtoul(x->args[0], NULL, 10);
-				unsigned long lo = strtoul(x->args[1], NULL, 10);
-				fprintf(o, "\tmovz\tx0,#%lu\n", lo & 0xffffUL);
-				fprintf(o, "\tmovk\tx0,#%lu,lsl #16\n", (lo >> 16) & 0xffffUL);
-				fprintf(o, "\tmovk\tx0,#%lu,lsl #32\n", hi & 0xffffUL);
-				fprintf(o, "\tmovk\tx0,#%lu,lsl #48\n", (hi >> 16) & 0xffffUL);
-				push(o, "x0");
-			} else if (strcmp(op, "LOADQ") == 0 && x->argc == 1) {
-				int ignored;
-				int off = arrayOffset(f, number(x->args[0], x->line), &ignored, x->line);
-				fprintf(o, "\tsub\tx1,x29,#%d\n\tldr\tx0,[x1]\n", off);
-				push(o, "x0");
-			} else if (strcmp(op, "STOREQ") == 0 && x->argc == 1) {
-				int ignored;
-				int off = arrayOffset(f, number(x->args[0], x->line), &ignored, x->line);
-				pop(o, "x0");
-				fprintf(o, "\tsub\tx1,x29,#%d\n\tstr\tx0,[x1]\n", off);
-			} else if ((strcmp(op, "LOADGQ") == 0 || strcmp(op, "STOREGQ") == 0) && x->argc == 1) {
-				if (findGlobal(x->args[0]) < 0) fatal("unknown global variable");
-				fprintf(o, "\tadrp\tx9,_tc_g_%s@PAGE\n", x->args[0]);
-				if (strcmp(op, "LOADGQ") == 0) {
-					fprintf(o, "\tldr\tx0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]); push(o, "x0");
-				} else {
-					pop(o, "x0"); fprintf(o, "\tstr\tx0,[x9,_tc_g_%s@PAGEOFF]\n", x->args[0]);
-				}
-			} else if (strcmp(op, "QADD") == 0 || strcmp(op, "QSUB") == 0 || strcmp(op, "QMUL") == 0 || strcmp(op, "QDIV") == 0) {
-				pop(o, "x1"); pop(o, "x0");
-				fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QADD") == 0 ? "add" : strcmp(op, "QSUB") == 0 ? "sub" :
-				        strcmp(op, "QMUL") == 0 ? "mul" : "sdiv");
-				push(o, "x0");
-			} else if (strcmp(op, "QMOD") == 0) {
-				pop(o, "x1"); pop(o, "x0");
-				fputs("\tsdiv\tx2,x0,x1\n\tmsub\tx0,x2,x1,x0\n", o);
-				push(o, "x0");
-			} else if (strcmp(op, "QNEG") == 0) {
-				pop(o, "x0"); fputs("\tneg\tx0,x0\n", o); push(o, "x0");
-			} else if (strcmp(op, "QNOT") == 0) {
-				pop(o, "x0"); fputs("\tmvn\tx0,x0\n", o); push(o, "x0");
-			} else if (strcmp(op, "QAND") == 0 || strcmp(op, "QXOR") == 0 || strcmp(op, "QOR") == 0) {
-				pop(o, "x0"); fputs("\tmov\tx1,x0\n", o); pop(o, "x0");
-				fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QXOR") == 0 ? "eor" : "orr");
-				push(o, "x0");
-			} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0) {
-				/* The shift count stays a plain int (w), see tcShiftEnd in the
-				   frontend -- only the lowest 6 bits of x1 count for lslv/asrv on
-				   64 bits, so it does not matter that the upper 32 bits of x1 stay
-				   undefined when popping as w1. */
-				pop(o, "w1"); pop(o, "x0");
-				fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QSHL") == 0 ? "lslv" : "asrv");
-				push(o, "x0");
-			} else if (strncmp(op, "QCMP", 4) == 0) {
-				const char* cc = strcmp(op, "QCMPLT") == 0 ? "lt" : strcmp(op, "QCMPGT") == 0 ? "gt" :
-				                 strcmp(op, "QCMPLE") == 0 ? "le" : strcmp(op, "QCMPGE") == 0 ? "ge" :
-				                 strcmp(op, "QCMPEQ") == 0 ? "eq" : strcmp(op, "QCMPNE") == 0 ? "ne" : NULL;
-				if (!cc) fatal("unknown long long comparison");
-				pop(o, "x1"); pop(o, "x0");
-				fprintf(o, "\tcmp\tx0,x1\n\tcset\tw0,%s\n", cc);
-				push(o, "w0");
-			} else if (strcmp(op, "I2Q") == 0) {
-				pop(o, "w0");
-				fputs("\tsxtw\tx0,w0\n", o);
-				push(o, "x0");
-			} else if (strcmp(op, "I2QUNDER") == 0) {
-				/* The integer lies BELOW the long long (see I2DUNDER) -- a stack
-				   slot is always 16 bytes wide here, so "below" simply means
-				   offset +16, regardless of the logical type. */
-				fputs("\tldr\tw0,[sp,#16]\n\tsxtw\tx0,w0\n\tstr\tx0,[sp,#16]\n", o);
-			} else if (strcmp(op, "Q2I") == 0) {
-				pop(o, "x0");
-				push(o, "w0");
-			} else if (strcmp(op, "D2Q") == 0) {
-				/* fcvtzs converts double->int64 directly, truncating towards
-				   zero -- the same C rule as fintrz/fcvtzs for D2I, here without
-				   a detour on 64 bits instead of 32. */
-				pop(o, "x0");
-				fputs("\tfmov\td0,x0\n\tfcvtzs\tx0,d0\n", o);
-				push(o, "x0");
-			} else if (strcmp(op, "Q2D") == 0) {
-				pop(o, "x0");
-				fputs("\tscvtf\td0,x0\n\tfmov\tx0,d0\n", o);
-				push(o, "x0");
-			} else if (strcmp(op, "SWAP") == 0) {
-				/* Swap the top two stack values.
-				   CORRECTED 2026-09-16: #8 stood here, but a stack element is
-				   SIXTEEN bytes wide on this target (see push/pop:
-				   "str x,[sp,#-16]!"). The swap thus reached into the middle of
-				   the TOPMOST element instead of the second -- "s.n++" and
-				   "a[0]++" (the only places that emit SWAP) ended in a segfault
-				   natively, while the VM oracle was green. The bug affected EVERY
-				   type, not just double. */
-				fputs("\tldr\tx0,[sp]\n\tldr\tx1,[sp,#16]\n\tstr\tx1,[sp]\n\tstr\tx0,[sp,#16]\n", o);
-			} else if (strncmp(op, "CMP", 3) == 0) {
-				const char* cc = strcmp(op, "CMPLT") == 0 ? "lt" : strcmp(op, "CMPGT") == 0 ? "gt" : strcmp(op, "CMPLE") == 0 ? "le" :
-					strcmp(op, "CMPGE") == 0 ? "ge" : strcmp(op, "CMPULT") == 0 ? "lo" : strcmp(op, "CMPUGT") == 0 ? "hi" :
-					strcmp(op, "CMPULE") == 0 ? "ls" : strcmp(op, "CMPUGE") == 0 ? "hs" : strcmp(op, "CMPEQ") == 0 ? "eq" :
-					strcmp(op, "CMPNE") == 0 ? "ne" : NULL;
-				if (!cc) fatal("unknown comparison");
-				pop(o, "w1"); pop(o, "w0");
-				fprintf(o, "\tcmp\tw0,w1\n\tcset\tw0,%s\n", cc); push(o, "w0");
-			} else if (strncmp(op, "PCMP", 4) == 0) {
-				const char* cc = strcmp(op, "PCMPLT") == 0 ? "lo" : strcmp(op, "PCMPGT") == 0 ? "hi" : strcmp(op, "PCMPLE") == 0 ? "ls" :
-					strcmp(op, "PCMPGE") == 0 ? "hs" : strcmp(op, "PCMPEQ") == 0 ? "eq" : strcmp(op, "PCMPNE") == 0 ? "ne" : NULL;
-				if (!cc) fatal("unknown pointer comparison");
-				pop(o, "x1"); pop(o, "x0");
-				fprintf(o, "\tcmp\tx0,x1\n\tcset\tw0,%s\n", cc); push(o, "w0");
-			} else if (strcmp(op, "LABEL") == 0 && x->argc == 1) {
-				fprintf(o, "_tc_%s:\n", x->args[0]);
-			} else if (strcmp(op, "JMP") == 0 && x->argc == 1) {
-				fprintf(o, "\tb\t_tc_%s\n", x->args[0]);
-			} else if ((strcmp(op, "JZ") == 0 || strcmp(op, "JNZ") == 0) && x->argc == 1) {
-				pop(o, "w0");
-				fprintf(o, "\tcb%s\tw0,_tc_%s\n", strcmp(op, "JZ") == 0 ? "z" : "nz", x->args[0]);
-			} else if ((strcmp(op, "CALL") == 0 || strcmp(op, "CALLP") == 0) && x->argc == 2) {
-				int n = number(x->args[1], x->line);
-				if (findFunction(x->args[0]) < 0) fatal("unknown function");
-				fprintf(o, "\tbl\t_tc_%s\n", x->args[0]);
-				if (n) fprintf(o, "\tadd\tsp,sp,#%d\n", n * 16);
-				if (strcmp(op, "CALLP") == 0) push(o, "x0"); else push(o, "w0");
-			} else if (strcmp(op, "RET") == 0 || strcmp(op, "RETP") == 0) {
-				if (strcmp(op, "RETP") == 0) pop(o, "x0"); else pop(o, "w0");
-				fputs("\tmov\tsp,x29\n\tldp\tx29,x30,[sp],#16\n\tret\n", o);
-			} else if (strcmp(op, "DROP") == 0) {
-				fputs("\tadd\tsp,sp,#16\n", o);
-			} else if (strcmp(op, "PRINT") == 0) {
-				pop(o, "w0"); fputs("\tbl\t_tc_putint\n", o);
-			} else if (strcmp(op, "PRINTU") == 0) {
-				pop(o, "w0"); fputs("\tbl\t_tc_putuint\n", o);
-			} else if (strcmp(op, "PRINTC") == 0) {
-				pop(o, "w0"); fputs("\tbl\t_tc_putchar\n", o);
-			} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 || strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 || strcmp(op, "GINITADDR") == 0) {
-				/* Static locals were handled by collectGlobals(); this occurrence in
-				   the function body is a no-op. */
 			} else {
-				sprintf(msg, "IR line %d: unknown opcode %s", x->line, op);
-				fatal(msg);
+				fputs("\tldr\tw0,[x9]\n", o);
+				push(o, "w0");
+			}
+		} else if (strcmp(op, "LARRAY") == 0 && x->argc == 3) {
+			/* Frame layout only; no code is emitted. */
+		} else if (strcmp(op, "PUSHADDR") == 0 && x->argc == 2) {
+			int ignored;
+			if (strcmp(x->args[0], "L") == 0) {
+				int slotN = number(x->args[1], x->line);
+				if (slotN < f->nargs) {
+					int off = slotByteOffset(slotN, f, x->line);
+					emitFpOffsetAddr(o, "x0", off);
+				} else {
+					int off = arrayOffset(f, slotN, &ignored, x->line);
+					emitFpOffsetAddr(o, "x0", -off);
+				}
+			} else if (strcmp(x->args[0], "P") == 0) {
+				int off = slotByteOffset(number(x->args[1], x->line), f, x->line);
+				emitLoadFpSlot(o, "", "x0", off);
+			} else if (strcmp(x->args[0], "G") == 0) {
+				int gi = findGlobal(x->args[1]);
+				if (gi < 0) fatal("unknown array");
+				emitGlobalAddr(o, "x0", gi);
+			} else {
+				fatal("unknown array");
+			}
+			push(o, "x0");
+		} else if ((strcmp(op, "LOADIDX") == 0 || strcmp(op, "STOREIDX") == 0 || strcmp(op, "STOREIDXKEEP") == 0) && x->argc == 3) {
+			int isWide = strcmp(x->args[2], "p") == 0 || strcmp(x->args[2], "d") == 0 || strcmp(x->args[2], "q") == 0;
+			int keepValue = strcmp(op, "STOREIDXKEEP") == 0;
+			if (strcmp(x->args[2], "i") != 0 && strcmp(x->args[2], "u") != 0 &&
+			    !isByteWord(x->args[2]) && !isShortWord(x->args[2]) && !isWide)
+				fatal("unknown array type");
+			if (strcmp(op, "STOREIDX") == 0 || keepValue) { if (isWide) pop(o, "x0"); else pop(o, "w0"); }
+			pop(o, "w1");
+			if (strcmp(x->args[0], "L") == 0) {
+				int ignored;
+				int off = arrayOffset(f, number(x->args[1], x->line), &ignored, x->line);
+				emitFpOffsetAddr(o, "x9", -off);
+			} else if (strcmp(x->args[0], "P") == 0) {
+				int off = slotByteOffset(number(x->args[1], x->line), f, x->line);
+				emitLoadFpSlot(o, "", "x9", off);
+			} else if (strcmp(x->args[0], "G") == 0) {
+				int gi = findGlobal(x->args[1]);
+				if (gi < 0) fatal("unknown array");
+				emitGlobalAddr(o, "x9", gi);
+			} else {
+				fatal("unknown array");
+			}
+			fprintf(o, "\tadd\tx9,x9,w1,sxtw%s", scaleSuffix(x->args[2]));
+			if (strcmp(op, "LOADIDX") == 0) {
+				fprintf(o, "\tldr%s\t%s,[x9]\n", elemSuffix(x->args[2]), isWide ? "x0" : "w0");
+				if (isWide) push(o, "x0"); else push(o, "w0");
+			} else {
+				fprintf(o, "\tstr%s\t%s,[x9]\n", elemSuffix(x->args[2]), isWide ? "x0" : "w0");
+				if (isByteWord(x->args[2]) && keepValue) fputs("\tuxtb\tw0,w0\n", o);
+				else if (isShortWord(x->args[2]) && keepValue) fputs("\tuxth\tw0,w0\n", o);
+				if (keepValue) { if (isWide) push(o, "x0"); else push(o, "w0"); }
+			}
+		} else if ((strcmp(op, "LOADG") == 0 || strcmp(op, "STOREG") == 0) && x->argc == 1) {
+			int gi = findGlobal(x->args[0]);
+			if (gi < 0) fatal("unknown global variable");
+			emitGlobalAddr(o, "x9", gi);
+			if (strcmp(op, "LOADG") == 0) { fputs("\tldr\tw0,[x9]\n", o); push(o, "w0"); }
+			else { pop(o, "w0"); fputs("\tstr\tw0,[x9]\n", o); }
+		} else if ((strcmp(op, "LOADGC") == 0 || strcmp(op, "STOREGC") == 0) && x->argc == 1) {
+			int gi = findGlobal(x->args[0]);
+			if (gi < 0) fatal("unknown global variable");
+			emitGlobalAddr(o, "x9", gi);
+			if (strcmp(op, "LOADGC") == 0) { fputs("\tldrb\tw0,[x9]\n", o); push(o, "w0"); }
+			else { pop(o, "w0"); fputs("\tstrb\tw0,[x9]\n", o); }
+		} else if ((strcmp(op, "LOADGH") == 0 || strcmp(op, "STOREGH") == 0) && x->argc == 1) {
+			int gi = findGlobal(x->args[0]);
+			if (gi < 0) fatal("unknown global variable");
+			emitGlobalAddr(o, "x9", gi);
+			if (strcmp(op, "LOADGH") == 0) { fputs("\tldrh\tw0,[x9]\n", o); push(o, "w0"); }
+			else { pop(o, "w0"); fputs("\tstrh\tw0,[x9]\n", o); }
+		} else if ((strcmp(op, "LOADGP") == 0 || strcmp(op, "STOREGP") == 0) && x->argc == 1) {
+			int gi = findGlobal(x->args[0]);
+			if (gi < 0) fatal("unknown global variable");
+			emitGlobalAddr(o, "x9", gi);
+			if (strcmp(op, "LOADGP") == 0) { fputs("\tldr\tx0,[x9]\n", o); push(o, "x0"); }
+			else { pop(o, "x0"); fputs("\tstr\tx0,[x9]\n", o); }
+		} else if (strcmp(op, "PTRINDEX") == 0 && x->argc == 1) {
+			pop(o, "x0"); pop(o, "w1");
+			fprintf(o, "\tadd\tx0,x0,w1,sxtw%s", scaleSuffix(x->args[0]));
+			push(o, "x0");
+		} else if ((strcmp(op, "LOADIND") == 0 || strcmp(op, "STOREIND") == 0 || strcmp(op, "STOREINDKEEP") == 0) && x->argc == 1) {
+			int ptr = strcmp(x->args[0], "p") == 0 || strcmp(x->args[0], "d") == 0 || strcmp(x->args[0], "q") == 0;
+			int keepValue = strcmp(op, "STOREINDKEEP") == 0;
+			if (strcmp(op, "LOADIND") == 0) {
+				pop(o, "x9");
+				fprintf(o, "\tldr%s\t%s,[x9]\n", elemSuffix(x->args[0]), ptr ? "x0" : "w0");
+				if (ptr) push(o, "x0"); else push(o, "w0");
+			} else {
+				if (ptr) pop(o, "x0"); else pop(o, "w0");
+				pop(o, "x9");
+				fprintf(o, "\tstr%s\t%s,[x9]\n", elemSuffix(x->args[0]), ptr ? "x0" : "w0");
+				if (isByteWord(x->args[0]) && keepValue) fputs("\tuxtb\tw0,w0\n", o);
+				else if (isShortWord(x->args[0]) && keepValue) fputs("\tuxth\tw0,w0\n", o);
+				if (keepValue) { if (ptr) push(o, "x0"); else push(o, "w0"); }
+			}
+		} else if (strcmp(op, "BFLOAD") == 0 && x->argc == 3) {
+			/* MSB-first bitfield matching qccvm.py and 68k bfextu/bfexts. */
+			int bitoff = number(x->args[0], x->line);
+			int width = number(x->args[1], x->line);
+			int isSigned = number(x->args[2], x->line) != 0;
+			int unitBytes = (bitoff + width <= 8) ? 1 : (bitoff + width <= 16) ? 2 : 4;
+			int shift = unitBytes * 8 - bitoff - width;
+			pop(o, "x9");
+			if (unitBytes == 1) {
+				fputs("\tldrb\tw0,[x9]\n", o);
+			} else if (unitBytes == 2) {
+				fputs("\tldrh\tw0,[x9]\n\trev16\tw0,w0\n", o);
+			} else {
+				fputs("\tldr\tw0,[x9]\n\trev\tw0,w0\n", o);
+			}
+			fprintf(o, "\t%s\tw0,w0,#%d,#%d\n", isSigned ? "sbfx" : "ubfx", shift, width);
+			push(o, "w0");
+		} else if ((strcmp(op, "BFSTORE") == 0 || strcmp(op, "BFSTOREKEEP") == 0) && x->argc == 3) {
+			int bitoff = number(x->args[0], x->line);
+			int width = number(x->args[1], x->line);
+			int isSigned = number(x->args[2], x->line) != 0;
+			int keep = strcmp(op, "BFSTOREKEEP") == 0;
+			int unitBytes = (bitoff + width <= 8) ? 1 : (bitoff + width <= 16) ? 2 : 4;
+			int shift = unitBytes * 8 - bitoff - width;
+			pop(o, "w1");
+			pop(o, "x9");
+			if (unitBytes == 1) {
+				fputs("\tldrb\tw0,[x9]\n", o);
+				fprintf(o, "\tbfi\tw0,w1,#%d,#%d\n", shift, width);
+				fputs("\tstrb\tw0,[x9]\n", o);
+			} else if (unitBytes == 2) {
+				fputs("\tldrh\tw0,[x9]\n\trev16\tw0,w0\n", o);
+				fprintf(o, "\tbfi\tw0,w1,#%d,#%d\n", shift, width);
+				fputs("\trev16\tw0,w0\n\tstrh\tw0,[x9]\n", o);
+			} else {
+				fputs("\tldr\tw0,[x9]\n\trev\tw0,w0\n", o);
+				fprintf(o, "\tbfi\tw0,w1,#%d,#%d\n", shift, width);
+				fputs("\trev\tw0,w0\n\tstr\tw0,[x9]\n", o);
+			}
+			if (keep) {
+				fprintf(o, "\t%s\tw1,w1,#0,#%d\n", isSigned ? "sbfx" : "ubfx", width);
+				push(o, "w1");
+			}
+		} else if ((strcmp(op, "PADD") == 0 || strcmp(op, "PSUB") == 0) && x->argc == 1) {
+			pop(o, "w1"); pop(o, "x0");
+			fprintf(o, "\t%s\tx0,x0,w1,sxtw%s", strcmp(op, "PADD") == 0 ? "add" : "sub", scaleSuffix(x->args[0]));
+			push(o, "x0");
+		} else if (strcmp(op, "IPADD") == 0 && x->argc == 1) {
+			pop(o, "x0"); pop(o, "w1");
+			fprintf(o, "\tadd\tx0,x0,w1,sxtw%s", scaleSuffix(x->args[0]));
+			push(o, "x0");
+		} else if (strcmp(op, "IPADDN") == 0 && x->argc == 1) {
+			unsigned int sz = (unsigned int)number(x->args[0], x->line);
+			pop(o, "x0"); pop(o, "w1");
+			emitMovImm32(o, "w2", sz);
+			fputs("\tmul\tw1,w1,w2\n\tadd\tx0,x0,w1,sxtw\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "PDIFF") == 0 && x->argc == 1) {
+			pop(o, "x1"); pop(o, "x0");
+			fputs("\tsub\tx0,x0,x1\n", o);
+			if (!isByteWord(x->args[0])) {
+				int shift = (strcmp(x->args[0], "p") == 0 || strcmp(x->args[0], "d") == 0 || strcmp(x->args[0], "q") == 0) ? 3
+				            : isShortWord(x->args[0]) ? 1 : 2;
+				fprintf(o, "\tasr\tx0,x0,#%d\n", shift);
+			}
+			push(o, "w0");
+		} else if (strcmp(op, "ADD") == 0 || strcmp(op, "SUB") == 0 || strcmp(op, "MUL") == 0 || strcmp(op, "DIV") == 0 || strcmp(op, "UDIV") == 0) {
+			pop(o, "w1"); pop(o, "w0");
+			fprintf(o, "\t%s\tw0,w0,w1\n", strcmp(op, "ADD") == 0 ? "add" : strcmp(op, "SUB") == 0 ? "sub" : strcmp(op, "MUL") == 0 ? "mul" : strcmp(op, "DIV") == 0 ? "sdiv" : "udiv");
+			push(o, "w0");
+		} else if (strcmp(op, "MOD") == 0 || strcmp(op, "UMOD") == 0) {
+			pop(o, "w1"); pop(o, "w0");
+			fprintf(o, "\t%s\tw2,w0,w1\n\tmsub\tw0,w2,w1,w0\n", strcmp(op, "MOD") == 0 ? "sdiv" : "udiv");
+			push(o, "w0");
+		} else if (strcmp(op, "NEG") == 0) {
+			pop(o, "w0"); fputs("\tneg\tw0,w0\n", o); push(o, "w0");
+		} else if (strcmp(op, "NOT") == 0) {
+			pop(o, "w0"); fputs("\tcmp\tw0,#0\n\tcset\tw0,eq\n", o); push(o, "w0");
+		} else if (strcmp(op, "NOTBIT") == 0) {
+			pop(o, "w0"); fputs("\tmvn\tw0,w0\n", o); push(o, "w0");
+		} else if (strcmp(op, "BAND") == 0 || strcmp(op, "BXOR") == 0 || strcmp(op, "BOR") == 0) {
+			pop(o, "w0"); fputs("\tmov\tw1,w0\n", o); pop(o, "w0");
+			fprintf(o, "\t%s\tw0,w0,w1\n", strcmp(op, "BAND") == 0 ? "and" : strcmp(op, "BXOR") == 0 ? "eor" : "orr");
+			push(o, "w0");
+		} else if (strcmp(op, "SHL") == 0 || strcmp(op, "SHR") == 0 || strcmp(op, "USHR") == 0) {
+			pop(o, "w0"); fputs("\tmov\tw1,w0\n", o); pop(o, "w0");
+			fprintf(o, "\t%s\tw0,w0,w1\n", strcmp(op, "SHL") == 0 ? "lslv" : strcmp(op, "SHR") == 0 ? "asrv" : "lsrv");
+			push(o, "w0");
+		} else if (strcmp(op, "NARROWC") == 0) {
+			pop(o, "w0"); fputs("\tand\tw0,w0,#255\n", o); push(o, "w0");
+		} else if (strcmp(op, "NARROWH") == 0) {
+			pop(o, "w0"); fputs("\tand\tw0,w0,#65535\n", o); push(o, "w0");
+		} else if (strcmp(op, "DUP") == 0) {
+			fputs("\tldr\tw0,[sp]\n", o); push(o, "w0");
+		} else if (strcmp(op, "DUPP") == 0) {
+			fputs("\tldr\tx0,[sp]\n", o); push(o, "x0");
+		/* --- Floating point (double) --- */
+		} else if (strcmp(op, "PUSHD") == 0 && x->argc == 2) {
+			unsigned long hi = strtoul(x->args[0], NULL, 10);
+			unsigned long lo = strtoul(x->args[1], NULL, 10);
+			fprintf(o, "\tmovz\tx0,#%lu\n", lo & 0xffffUL);
+			fprintf(o, "\tmovk\tx0,#%lu,lsl #16\n", (lo >> 16) & 0xffffUL);
+			fprintf(o, "\tmovk\tx0,#%lu,lsl #32\n", hi & 0xffffUL);
+			fprintf(o, "\tmovk\tx0,#%lu,lsl #48\n", (hi >> 16) & 0xffffUL);
+			push(o, "x0");
+		} else if (strcmp(op, "LOADD") == 0 && x->argc == 1) {
+			int ignored;
+			int off = arrayOffset(f, number(x->args[0], x->line), &ignored, x->line);
+			emitFpOffsetAddr(o, "x1", -off);
+			fputs("\tldr\tx0,[x1]\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "STORED") == 0 && x->argc == 1) {
+			int ignored;
+			int off = arrayOffset(f, number(x->args[0], x->line), &ignored, x->line);
+			pop(o, "x0");
+			emitFpOffsetAddr(o, "x1", -off);
+			fputs("\tstr\tx0,[x1]\n", o);
+		} else if ((strcmp(op, "LOADGD") == 0 || strcmp(op, "STOREGD") == 0) && x->argc == 1) {
+			int gi = findGlobal(x->args[0]);
+			if (gi < 0) fatal("unknown global variable");
+			emitGlobalAddr(o, "x9", gi);
+			if (strcmp(op, "LOADGD") == 0) { fputs("\tldr\tx0,[x9]\n", o); push(o, "x0"); }
+			else { pop(o, "x0"); fputs("\tstr\tx0,[x9]\n", o); }
+		} else if (strcmp(op, "DADD") == 0 || strcmp(op, "DSUB") == 0 ||
+		           strcmp(op, "DMUL") == 0 || strcmp(op, "DDIV") == 0) {
+			const char* insn = strcmp(op, "DADD") == 0 ? "fadd" : strcmp(op, "DSUB") == 0 ? "fsub" :
+			                   strcmp(op, "DMUL") == 0 ? "fmul" : "fdiv";
+			pop(o, "x1"); pop(o, "x0");
+			fprintf(o, "\tfmov\td0,x0\n\tfmov\td1,x1\n\t%s\td0,d0,d1\n\tfmov\tx0,d0\n", insn);
+			push(o, "x0");
+		} else if (strcmp(op, "DNEG") == 0) {
+			pop(o, "x0");
+			fputs("\tfmov\td0,x0\n\tfneg\td0,d0\n\tfmov\tx0,d0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "I2D") == 0) {
+			pop(o, "w0");
+			fputs("\tscvtf\td0,w0\n\tfmov\tx0,d0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "I2DUNDER") == 0) {
+			fputs("\tldr\tw0,[sp,#16]\n\tscvtf\td0,w0\n\tfmov\tx0,d0\n\tstr\tx0,[sp,#16]\n", o);
+		} else if (strcmp(op, "D2I") == 0) {
+			pop(o, "x0");
+			fputs("\tfmov\td0,x0\n\tfcvtzs\tw0,d0\n", o);
+			push(o, "w0");
+		} else if (strcmp(op, "DDUP") == 0) {
+			fputs("\tldr\tx0,[sp]\n", o); push(o, "x0");
+		} else if (strcmp(op, "DDROP") == 0) {
+			fputs("\tadd\tsp,sp,#16\n", o);
+		} else if (strncmp(op, "DCMP", 4) == 0) {
+			const char* cc = strcmp(op, "DCMPLT") == 0 ? "mi" : strcmp(op, "DCMPGT") == 0 ? "gt" :
+			                 strcmp(op, "DCMPLE") == 0 ? "ls" : strcmp(op, "DCMPGE") == 0 ? "ge" :
+			                 strcmp(op, "DCMPEQ") == 0 ? "eq" : strcmp(op, "DCMPNE") == 0 ? "ne" : NULL;
+			if (!cc) fatal("unknown floating-point comparison");
+			pop(o, "x1"); pop(o, "x0");
+			fprintf(o, "\tfmov\td0,x0\n\tfmov\td1,x1\n\tfcmp\td0,d1\n\tcset\tw0,%s\n", cc);
+			push(o, "w0");
+		} else if (strcmp(op, "DSWAP") == 0) {
+			fputs("\tldr\tx0,[sp]\n\tldr\tx1,[sp,#16]\n\tstr\tx1,[sp]\n\tstr\tx0,[sp,#16]\n", o);
+		/* --- 64-bit integer (long long) --- */
+		} else if (strcmp(op, "PUSHQ") == 0 && x->argc == 2) {
+			unsigned long hi = strtoul(x->args[0], NULL, 10);
+			unsigned long lo = strtoul(x->args[1], NULL, 10);
+			fprintf(o, "\tmovz\tx0,#%lu\n", lo & 0xffffUL);
+			fprintf(o, "\tmovk\tx0,#%lu,lsl #16\n", (lo >> 16) & 0xffffUL);
+			fprintf(o, "\tmovk\tx0,#%lu,lsl #32\n", hi & 0xffffUL);
+			fprintf(o, "\tmovk\tx0,#%lu,lsl #48\n", (hi >> 16) & 0xffffUL);
+			push(o, "x0");
+		} else if (strcmp(op, "LOADQ") == 0 && x->argc == 1) {
+			int ignored;
+			int off = arrayOffset(f, number(x->args[0], x->line), &ignored, x->line);
+			emitFpOffsetAddr(o, "x1", -off);
+			fputs("\tldr\tx0,[x1]\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "STOREQ") == 0 && x->argc == 1) {
+			int ignored;
+			int off = arrayOffset(f, number(x->args[0], x->line), &ignored, x->line);
+			pop(o, "x0");
+			emitFpOffsetAddr(o, "x1", -off);
+			fputs("\tstr\tx0,[x1]\n", o);
+		} else if ((strcmp(op, "LOADGQ") == 0 || strcmp(op, "STOREGQ") == 0) && x->argc == 1) {
+			int gi = findGlobal(x->args[0]);
+			if (gi < 0) fatal("unknown global variable");
+			emitGlobalAddr(o, "x9", gi);
+			if (strcmp(op, "LOADGQ") == 0) { fputs("\tldr\tx0,[x9]\n", o); push(o, "x0"); }
+			else { pop(o, "x0"); fputs("\tstr\tx0,[x9]\n", o); }
+		} else if (strcmp(op, "QADD") == 0 || strcmp(op, "QSUB") == 0 || strcmp(op, "QMUL") == 0 || strcmp(op, "QDIV") == 0) {
+			pop(o, "x1"); pop(o, "x0");
+			fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QADD") == 0 ? "add" : strcmp(op, "QSUB") == 0 ? "sub" :
+			        strcmp(op, "QMUL") == 0 ? "mul" : "sdiv");
+			push(o, "x0");
+		} else if (strcmp(op, "QMOD") == 0) {
+			pop(o, "x1"); pop(o, "x0");
+			fputs("\tsdiv\tx2,x0,x1\n\tmsub\tx0,x2,x1,x0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "QNEG") == 0) {
+			pop(o, "x0"); fputs("\tneg\tx0,x0\n", o); push(o, "x0");
+		} else if (strcmp(op, "QNOT") == 0) {
+			pop(o, "x0"); fputs("\tmvn\tx0,x0\n", o); push(o, "x0");
+		} else if (strcmp(op, "QAND") == 0 || strcmp(op, "QXOR") == 0 || strcmp(op, "QOR") == 0) {
+			pop(o, "x0"); fputs("\tmov\tx1,x0\n", o); pop(o, "x0");
+			fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QXOR") == 0 ? "eor" : "orr");
+			push(o, "x0");
+		} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0) {
+			pop(o, "w1"); pop(o, "x0");
+			fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QSHL") == 0 ? "lslv" : "asrv");
+			push(o, "x0");
+		} else if (strncmp(op, "QCMP", 4) == 0) {
+			const char* cc = strcmp(op, "QCMPLT") == 0 ? "lt" : strcmp(op, "QCMPGT") == 0 ? "gt" :
+			                 strcmp(op, "QCMPLE") == 0 ? "le" : strcmp(op, "QCMPGE") == 0 ? "ge" :
+			                 strcmp(op, "QCMPEQ") == 0 ? "eq" : strcmp(op, "QCMPNE") == 0 ? "ne" : NULL;
+			if (!cc) fatal("unknown long long comparison");
+			pop(o, "x1"); pop(o, "x0");
+			fprintf(o, "\tcmp\tx0,x1\n\tcset\tw0,%s\n", cc);
+			push(o, "w0");
+		} else if (strcmp(op, "I2Q") == 0) {
+			pop(o, "w0");
+			fputs("\tsxtw\tx0,w0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "I2QUNDER") == 0) {
+			fputs("\tldr\tw0,[sp,#16]\n\tsxtw\tx0,w0\n\tstr\tx0,[sp,#16]\n", o);
+		} else if (strcmp(op, "Q2I") == 0) {
+			pop(o, "x0");
+			push(o, "w0");
+		} else if (strcmp(op, "D2Q") == 0) {
+			pop(o, "x0");
+			fputs("\tfmov\td0,x0\n\tfcvtzs\tx0,d0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "Q2D") == 0) {
+			pop(o, "x0");
+			fputs("\tscvtf\td0,x0\n\tfmov\tx0,d0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "SWAP") == 0) {
+			fputs("\tldr\tx0,[sp]\n\tldr\tx1,[sp,#16]\n\tstr\tx1,[sp]\n\tstr\tx0,[sp,#16]\n", o);
+		} else if (strncmp(op, "CMP", 3) == 0) {
+			const char* cc = strcmp(op, "CMPLT") == 0 ? "lt" : strcmp(op, "CMPGT") == 0 ? "gt" : strcmp(op, "CMPLE") == 0 ? "le" :
+				strcmp(op, "CMPGE") == 0 ? "ge" : strcmp(op, "CMPULT") == 0 ? "lo" : strcmp(op, "CMPUGT") == 0 ? "hi" :
+				strcmp(op, "CMPULE") == 0 ? "ls" : strcmp(op, "CMPUGE") == 0 ? "hs" : strcmp(op, "CMPEQ") == 0 ? "eq" :
+				strcmp(op, "CMPNE") == 0 ? "ne" : NULL;
+			if (!cc) fatal("unknown comparison");
+			pop(o, "w1"); pop(o, "w0");
+			fprintf(o, "\tcmp\tw0,w1\n\tcset\tw0,%s\n", cc); push(o, "w0");
+		} else if (strncmp(op, "PCMP", 4) == 0) {
+			const char* cc = strcmp(op, "PCMPLT") == 0 ? "lo" : strcmp(op, "PCMPGT") == 0 ? "hi" : strcmp(op, "PCMPLE") == 0 ? "ls" :
+				strcmp(op, "PCMPGE") == 0 ? "hs" : strcmp(op, "PCMPEQ") == 0 ? "eq" : strcmp(op, "PCMPNE") == 0 ? "ne" : NULL;
+			if (!cc) fatal("unknown pointer comparison");
+			pop(o, "x1"); pop(o, "x0");
+			fprintf(o, "\tcmp\tx0,x1\n\tcset\tw0,%s\n", cc); push(o, "w0");
+		} else if (strcmp(op, "LABEL") == 0 && x->argc == 1) {
+			fprintf(o, "%stc_%s:\n", pfx, x->args[0]);
+		} else if (strcmp(op, "JMP") == 0 && x->argc == 1) {
+			fprintf(o, "\tb\t%stc_%s\n", pfx, x->args[0]);
+		} else if ((strcmp(op, "JZ") == 0 || strcmp(op, "JNZ") == 0) && x->argc == 1) {
+			pop(o, "w0");
+			fprintf(o, "\tcb%s\tw0,%stc_%s\n", strcmp(op, "JZ") == 0 ? "z" : "nz", pfx, x->args[0]);
+		} else if ((strcmp(op, "CALL") == 0 || strcmp(op, "CALLP") == 0) && x->argc == 2) {
+			int n = number(x->args[1], x->line);
+			if (findFunction(x->args[0]) < 0) fatal("unknown function");
+			fprintf(o, "\tbl\t%stc_%s\n", pfx, x->args[0]);
+			emitAddSp(o, n * 16);
+			if (strcmp(op, "CALLP") == 0) push(o, "x0"); else push(o, "w0");
+		} else if (strcmp(op, "PUSHFN") == 0 && x->argc == 1) {
+			char fullSym[128];
+			if (findFunction(x->args[0]) < 0) fatal("unknown function in PUSHFN");
+			sprintf(fullSym, "%stc_%s", pfx, x->args[0]);
+			emitCodeSymAddr(o, "x0", fullSym);
+			push(o, "x0");
+		} else if (strcmp(op, "PUSHFNEXT") == 0 && x->argc == 1) {
+			char fullSym[128];
+			sprintf(fullSym, "%s%s", pfx, x->args[0]);
+			emitCodeSymAddr(o, "x0", fullSym);
+			push(o, "x0");
+		} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && x->argc == 1) {
+			int n = number(x->args[0], x->line);
+			int ptrOff = n * 16;
+			if (ptrOff <= 32760) {
+				fprintf(o, "\tldr\tx9,[sp,#%d]\n", ptrOff);
+			} else {
+				emitMovImm32(o, "w10", (unsigned int)ptrOff);
+				fputs("\tldr\tx9,[sp,x10]\n", o);
+			}
+			/* Also preload x0..x7 for up to 8 arguments in case the pointer targets an
+			   external AAPCS64 C library function (e.g. strcmp passed to qsort).
+			   Internal QCC functions ignore x0..x7 and read from [x29,#16+...]. */
+			{
+				int ai;
+				int regArgs = n < 8 ? n : 8;
+				for (ai = 0; ai < regArgs; ai++) {
+					int argOff = (n - 1 - ai) * 16;
+					fprintf(o, "\tldr\tx%d,[sp,#%d]\n", ai, argOff);
+				}
+			}
+			fputs("\tblr\tx9\n", o);
+			emitAddSp(o, (n + 1) * 16);
+			if (strcmp(op, "CALLINDP") == 0) push(o, "x0"); else push(o, "w0");
+		} else if ((strcmp(op, "CALLEXT") == 0 || strcmp(op, "CALLEXTP") == 0 || strcmp(op, "CALLEXTD") == 0) &&
+		           (x->argc == 3 || x->argc == 4)) {
+			/* External C function call using AAPCS64 (x0..x7 for up to 8 args, stack for extra). */
+			int n = number(x->args[1], x->line);
+			int ai;
+			int stackArgs = n > 8 ? (n - 8) : 0;
+			int stackPad = ((stackArgs * 8) + 15) & ~15;
+			if (n > 16) fatal("too many arguments for CALLEXT (max 16)");
+			/* Load first up to 8 arguments into x0..x7 (preserving 64-bit pointer/long long/double bits). */
+			for (ai = 0; ai < n && ai < 8; ai++) {
+				int argOff = (n - 1 - ai) * 16;
+				fprintf(o, "\tldr\tx%d,[sp,#%d]\n", ai, argOff);
+			}
+			if (stackArgs > 0) {
+				/* Copy overflow arguments into a 16-byte aligned outgoing stack area. */
+				emitSubSp(o, stackPad);
+				for (ai = 8; ai < n; ai++) {
+					int srcOff = stackPad + (n - 1 - ai) * 16;
+					int dstOff = (ai - 8) * 8;
+					fprintf(o, "\tldr\tx9,[sp,#%d]\n\tstr\tx9,[sp,#%d]\n", srcOff, dstOff);
+				}
+			}
+			fprintf(o, "\tbl\t%s%s\n", pfx, x->args[0]);
+			emitAddSp(o, stackPad + n * 16);
+			if (strcmp(op, "CALLEXTD") == 0) {
+				fputs("\tfmov\tx0,d0\n", o);
+				push(o, "x0");
+			} else if (strcmp(op, "CALLEXTP") == 0) {
+				push(o, "x0");
+			} else {
+				push(o, "w0");
+			}
+		} else if (strcmp(op, "RET") == 0 || strcmp(op, "RETP") == 0) {
+			if (strcmp(op, "RETP") == 0) pop(o, "x0"); else pop(o, "w0");
+			if (f->conv == FUNC_ATTR_CONV_NAKED) {
+				fputs("\tret\n", o);
+			} else {
+				fputs("\tmov\tsp,x29\n\tldp\tx29,x30,[sp],#16\n\tret\n", o);
+			}
+		} else if (strcmp(op, "DROP") == 0) {
+			fputs("\tadd\tsp,sp,#16\n", o);
+		} else if (strcmp(op, "PRINT") == 0) {
+			pop(o, "w0"); fprintf(o, "\tbl\t%stc_putint\n", pfx);
+		} else if (strcmp(op, "PRINTU") == 0) {
+			pop(o, "w0"); fprintf(o, "\tbl\t%stc_putuint\n", pfx);
+		} else if (strcmp(op, "PRINTC") == 0) {
+			pop(o, "w0"); fprintf(o, "\tbl\t%stc_putchar\n", pfx);
+		} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 ||
+		           strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 ||
+		           strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 ||
+		           strcmp(op, "GINITADDR") == 0) {
+			/* Static locals were handled in pass 1. */
+		} else {
+			sprintf(msg, "IR line %d: unknown opcode %s", x->line, op);
+			fatal(msg);
+		}
+	}
+	fputs("\n", o);
+}
+
+/* ================================================================ Global Data Emission */
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    assignQ9DataOffsets
+ * Description: Compute x28-relative byte offsets for all non-declOnly globals in Q9-OS ABI mode
+ *              (initialized data first, then BSS).
+ * Parameter:   int* idataBytesOut                    receives total initialized data size
+ *              int* totalBytesOut                    receives total data + BSS size
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void assignQ9DataOffsets(int* idataBytesOut, int* totalBytesOut) {
+	int gi, off = 0;
+	/* Pass A: initialized globals */
+	for (gi = 0; gi < globalCount; gi++) {
+		Global* g = &globals[gi];
+		int align, sz;
+		if (g->declOnly) continue;
+		if (!((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0))) continue;
+		align = 1 << globalAlignP2(g);
+		sz = globalElemSize(g) * g->length;
+		off = (off + align - 1) & ~(align - 1);
+		g->q9DataOff = off;
+		off += sz;
+	}
+	*idataBytesOut = (off + 7) & ~7;
+	off = *idataBytesOut;
+	/* Pass B: zero-initialized (BSS) globals */
+	for (gi = 0; gi < globalCount; gi++) {
+		Global* g = &globals[gi];
+		int align, sz;
+		if (g->declOnly) continue;
+		if ((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0)) continue;
+		align = 1 << globalAlignP2(g);
+		sz = globalElemSize(g) * g->length;
+		off = (off + align - 1) & ~(align - 1);
+		g->q9DataOff = off;
+		off += sz;
+	}
+	*totalBytesOut = (off + 15) & ~15;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitInitializedArray
+ * Description: Emit an initialized global array from its sparse GInitNode list without allocating
+ *              fixed per-global 4096-element buffers.
+ * Parameter:   FILE* o                               output file
+ *              const Global* g                       global array descriptor
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitInitializedArray(FILE* o, const Global* g) {
+	const char* pfx = symPrefix();
+	int e;
+
+	if (g->isDouble || g->isLongLong) {
+		unsigned int* hiVals = (unsigned int*)calloc((size_t)g->length, sizeof(unsigned int));
+		unsigned int* loVals = (unsigned int*)calloc((size_t)g->length, sizeof(unsigned int));
+		GInitNode* nd;
+		if (!hiVals || !loVals) fatal("out of memory emitting 64-bit global array");
+		for (nd = g->initHead; nd != NULL; nd = nd->next) {
+			if (nd->kind == INIT_QUAD && nd->idx >= 0 && nd->idx < g->length) {
+				hiVals[nd->idx] = nd->hi;
+				loVals[nd->idx] = nd->lo;
 			}
 		}
-		fputs("\n", o);
+		for (e = 0; e < g->length; e++) {
+			unsigned long long v = ((unsigned long long)hiVals[e] << 32) | (unsigned long long)loVals[e];
+			fprintf(o, "\t.quad\t0x%016llx\n", v);
+		}
+		free(hiVals);
+		free(loVals);
+		return;
 	}
 
 	{
-		int gi, hasData = 0;
+		int* vals = (int*)calloc((size_t)g->length, sizeof(int));
+		const char** syms = (const char**)calloc((size_t)g->length, sizeof(const char*));
+		GInitNode* nd;
+		if (!vals || !syms) fatal("out of memory emitting global array");
+		for (nd = g->initHead; nd != NULL; nd = nd->next) {
+			if (nd->kind == INIT_SCALAR && nd->idx >= 0 && nd->idx < g->length) {
+				vals[nd->idx] = nd->val;
+			} else if (nd->kind == INIT_AT) {
+				/* Little-endian byte decomposition for struct/packed GINITAT. */
+				int b;
+				for (b = 0; b < nd->fsz && (nd->idx + b) < g->length; b++) {
+					vals[nd->idx + b] = (int)(((unsigned int)nd->val >> (8 * b)) & 0xffu);
+				}
+			} else if (nd->kind == INIT_ADDR && nd->idx >= 0 && nd->idx < g->length) {
+				syms[nd->idx] = nd->sym;
+			}
+		}
+		for (e = 0; e < g->length; e++) {
+			if (syms[e] != NULL) {
+				fprintf(o, "\t.quad\t%stc_g_%s\n", pfx, syms[e]);
+			} else {
+				fprintf(o, "\t.%s\t%d\n",
+					g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long",
+					vals[e]);
+			}
+		}
+		free(vals);
+		free(syms);
+	}
+}
+
+static void emitGlobals(FILE* o) {
+	int gi, hasData = 0, hasBss = 0;
+	const char* pfx = symPrefix();
+
+	for (gi = 0; gi < globalCount; gi++) {
+		Global* g = &globals[gi];
+		if (g->declOnly) continue;
+		if ((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0)) {
+			hasData = 1;
+		} else {
+			hasBss = 1;
+		}
+	}
+
+	if (targetMode == TARGET_DARWIN) {
 		for (gi = 0; gi < globalCount; gi++) {
 			Global* g = &globals[gi];
-			if (g->declOnly) continue; /* Defined in another file; no allocation here. */
-			// Scalars and (since 2026-07-25) arrays without any GINIT use zerofill.
-			// Real BSS needs only the total byte size, allowing arbitrarily large
-			// zero-initialized arrays without one .byte/.long line per element.
-			if (!g->isArray && g->initialValue == 0) {
-				if (!g->isStatic) fprintf(o, "\t.globl\t_tc_g_%s\n", g->name);
-				fprintf(o, "\t.zerofill\t__DATA,__bss,_tc_g_%s,%d,%d\n", g->name,
-					globalElemSize(g) * g->length, globalAlignP2(g));
-			} else if (g->isArray && !g->hasGinit) {
+			if (g->declOnly) continue;
+			if ((!g->isArray && g->initialValue == 0) || (g->isArray && !g->hasGinit)) {
 				if (!g->isStatic) fprintf(o, "\t.globl\t_tc_g_%s\n", g->name);
 				fprintf(o, "\t.zerofill\t__DATA,__bss,_tc_g_%s,%d,%d\n", g->name,
 					globalElemSize(g) * g->length, globalAlignP2(g));
 			}
-			hasData |= (g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0);
 		}
 		if (hasData) {
 			fputs("\t.section\t__DATA,__data\n\t.p2align\t2\n", o);
@@ -1197,52 +1663,174 @@ static void emit(FILE* o) {
 				Global* g = &globals[gi];
 				if (g->declOnly) continue;
 				if ((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0)) {
-					int e;
-					if (g->isShort) fputs("\t.p2align\t1\n", o);
-					else if (!g->isChar) fputs("\t.p2align\t2\n", o);
-					if (g->isPointer || g->isDouble || g->isLongLong) fputs("\t.p2align\t3\n", o);
+					int p2 = globalAlignP2(g);
+					if (p2 > 0) fprintf(o, "\t.p2align\t%d\n", p2);
 					if (!g->isStatic) fprintf(o, "\t.globl\t_tc_g_%s\n", g->name);
 					fprintf(o, "_tc_g_%s:\n", g->name);
 					if (!g->isArray) {
-						fprintf(o, "\t.%s\t%d\n", g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long", g->initialValue);
+						fprintf(o, "\t.%s\t%d\n",
+							g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long",
+							g->initialValue);
 					} else {
-						if (g->isDouble || g->isLongLong) {
-							/* A double/long long is a 64-bit bit pattern here;
-							   .quad stores it little-endian, exactly as ldr reads
-							   it. The value is formed from the two halves (hi
-							   first in init[]) only at this point -- the order in
-							   memory is the target's business. For long long
-							   deliberately the same line as for double: both are
-							   just a raw 64-bit pattern here, .quad knows no type
-							   interpretation. */
-							for (e = 0; e < g->length; e++) {
-								unsigned long long dhi = (unsigned long long)(unsigned int)g->init[2 * e];
-								unsigned long long dlo = (unsigned long long)(unsigned int)g->init[2 * e + 1];
-								fprintf(o, "\t.quad\t0x%016llx\n", (dhi << 32) | dlo);
-							}
-						} else
-						for (e = 0; e < g->length; e++) {
-							int ai;
-							const char* sym = 0;
-							for (ai = 0; ai < initAddrCount; ai++) {
-								if (initAddrGidx[ai] == gi && initAddrIdx[ai] == e) { sym = initAddrSym[ai]; break; }
-							}
-							/* The address of another global -- the linker resolves
-							   it, without the initialized-reference machinery
-							   the 68k module format needs for it. */
-							if (sym) fprintf(o, "\t.quad\t_tc_g_%s\n", sym);
-							else fprintf(o, "\t.%s\t%d\n", g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long", g->init[e]);
-						}
+						emitInitializedArray(o, g);
 					}
+				}
+			}
+		}
+	} else {
+		/* Q9-OS ARM64 ABI: .data (m_idata) and .bss (x28-relative offsets). */
+		if (hasData) {
+			fputs("\t.data\n\t.p2align\t3\n", o);
+			for (gi = 0; gi < globalCount; gi++) {
+				Global* g = &globals[gi];
+				if (g->declOnly) continue;
+				if ((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0)) {
+					int p2 = globalAlignP2(g);
+					if (p2 > 0) fprintf(o, "\t.p2align\t%d\n", p2);
+					if (!g->isStatic) fprintf(o, "\t.globl\t%stc_g_%s\n", pfx, g->name);
+					fprintf(o, "// x28+%d\n%stc_g_%s:\n", g->q9DataOff, pfx, g->name);
+					if (!g->isArray) {
+						fprintf(o, "\t.%s\t%d\n",
+							g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long",
+							g->initialValue);
+					} else {
+						emitInitializedArray(o, g);
+					}
+				}
+			}
+		}
+		if (hasBss) {
+			fputs("\t.bss\n\t.p2align\t3\n", o);
+			for (gi = 0; gi < globalCount; gi++) {
+				Global* g = &globals[gi];
+				if (g->declOnly) continue;
+				if ((!g->isArray && g->initialValue == 0) || (g->isArray && !g->hasGinit)) {
+					int p2 = globalAlignP2(g);
+					if (p2 > 0) fprintf(o, "\t.p2align\t%d\n", p2);
+					if (!g->isStatic) fprintf(o, "\t.globl\t%stc_g_%s\n", pfx, g->name);
+					fprintf(o, "// x28+%d\n%stc_g_%s:\n\t.zero\t%d\n",
+						g->q9DataOff, pfx, g->name, globalElemSize(g) * g->length);
 				}
 			}
 		}
 	}
 }
 
+/* ================================================================ Pass 2: Streaming Emit */
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    pass2Emit
+ * Description: Second streaming pass over the IR file. Reads one function at a time into fnArena,
+ *              emits its ARM64 assembly immediately, resets fnArena, and finally emits globals.
+ * Parameter:   const char* irPath                    IR input path
+ *              FILE* o                               assembly output stream
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void pass2Emit(const char* irPath, FILE* o) {
+	FILE* fp;
+	char raw[LINE_LEN];
+	char op[OP_LEN];
+	const char* args[MAX_ARGS];
+	char argsBuf[MAX_ARGS][32];
+	int argc;
+	int line = 0;
+	int curFuncIdx = -1;
+	int q9Idata = 0, q9TotalData = 0;
+	const CpuProfile* cpu = &cpuProfiles[cpuProfileIdx];
+
+	if (!partMode && findFunction("main") < 0 && !hasModHeader) {
+		fatal("IR: function main is missing");
+	}
+
+	if (targetMode == TARGET_Q9) {
+		assignQ9DataOffsets(&q9Idata, &q9TotalData);
+		fprintf(o, "// QCC ARM64/Q9-OS -- CPU: %s (%s)\n", cpu->name, cpu->desc);
+		fprintf(o, "// Q9A64ABI 0xa647, x28-relative private data (idata=%d, total=%d)\n",
+			q9Idata, q9TotalData);
+		fprintf(o, "\t.arch\t%s\n", cpu->archStr);
+		if (hasModHeader) {
+			fprintf(o, "// MODHEADER name=%s type=%s attr=%s edition=%d stack=%ld\n",
+				modName ? modName : "unnamed",
+				modType ? modType : "PROGRAM",
+				modAttr ? modAttr : "0xa0",
+				modEdition, modStack);
+		}
+		if (modEntry) fprintf(o, "// ENTRY %s\n", modEntry);
+		if (dispatchCount > 0) {
+			int di;
+			fputs("// DISPATCHTAB", o);
+			for (di = 0; di < dispatchCount; di++) fprintf(o, " %s", dispatchTab[di]);
+			fputs("\n", o);
+		}
+		fputs("\t.text\n\t.p2align\t2\n", o);
+	} else {
+		fprintf(o, "// QCC ARM64/Darwin -- CPU: %s (%s)\n", cpu->name, cpu->desc);
+		fputs("\t.text\n\t.p2align\t2\n", o);
+	}
+
+	fp = fopen(irPath, "r");
+	if (!fp) fatal("cannot reopen IR for pass 2");
+
+	while (fgets(raw, sizeof(raw), fp)) {
+		line++;
+		if (!parseIRLine(raw, line, op, args, argsBuf, &argc)) continue;
+
+		if (strcmp(op, "FUNC") == 0) {
+			curFuncIdx = findFunction(args[0]);
+			if (curFuncIdx < 0) fatal("internal error: FUNC missing from pass 1");
+			arenaReset(&fnArena);
+			fnIrCount = 0;
+		} else if (strcmp(op, "ENDFUNC") == 0) {
+			if (curFuncIdx < 0) fatal("internal error: ENDFUNC without FUNC");
+			if (fnIrCount > maxFnIrCount) maxFnIrCount = fnIrCount;
+			emitFunction(o, &funcs[curFuncIdx]);
+			arenaReset(&fnArena);
+			fnIrCount = 0;
+			curFuncIdx = -1;
+		} else if (curFuncIdx >= 0) {
+			Instr* ins = pushFnInstr();
+			int ai;
+			strcpy(ins->op, op);
+			ins->line = line;
+			ins->argc = argc;
+			for (ai = 0; ai < argc && ai < MAX_ARGS; ai++) {
+				ins->args[ai] = arenaStrdup(&fnArena, args[ai]);
+			}
+		} else if (strcmp(op, "Q9SRC") == 0 && argc >= 2) {
+			fprintf(o, "// @Q9SRC %s %s\n", args[0], args[1]);
+		}
+	}
+	fclose(fp);
+
+	emitGlobals(o);
+}
+
+/* ================================================================ CLI & Entry */
+
+static int findCpuProfile(const char* name) {
+	int i;
+	for (i = 0; i < CPU_PROFILE_COUNT; i++) {
+		if (strcmp(cpuProfiles[i].name, name) == 0) return i;
+	}
+	return -1;
+}
+
+static void printUsage(const char* prog) {
+	int i;
+	fprintf(stderr, "usage: %s <input.ir> <output.s> [options]\n", prog);
+	fprintf(stderr, "  -part                multi-file module (no main required)\n");
+	fprintf(stderr, "  -target=darwin|q9    output ABI (default: darwin)\n");
+	fprintf(stderr, "  -mcpu=<cpu>          target CPU profile:\n");
+	for (i = 0; i < CPU_PROFILE_COUNT; i++) {
+		fprintf(stderr, "                         %-14s %s\n", cpuProfiles[i].name, cpuProfiles[i].desc);
+	}
+	fprintf(stderr, "  --stats              print arena memory and IR statistics to stderr\n");
+}
+
 /*-------------------------------------------------------------------------------------------------
  * Function:    main
- * Description: Command line entry: qirarm64 <input.ir> <output.s> [-part].
+ * Description: Command line entry: qirarm64 <input.ir> <output.s> [-part] [-target=...] [-mcpu=...]
+ *              [--stats].
  * Parameter:   int argc                              argument count
  *              char* argv[]                          arguments
  * Return:      int                                   0 on success, 2 on a usage error
@@ -1250,23 +1838,73 @@ static void emit(FILE* o) {
 int main(int argc, char* argv[]) {
 	FILE* out;
 	int i;
+
 	if (argc < 3) {
-		fprintf(stderr, "usage: %s <input.ir> <output.s> [-part]\n", argv[0]);
-		fprintf(stderr, "  -part: this file is ONE PART of a multi-file program (no\n");
-		fprintf(stderr, "         main of its own needed) -- for a real multi-file link\n");
-		fprintf(stderr, "         with clang/ld against other -part modules.\n");
+		printUsage(argv[0]);
 		return 2;
 	}
+
 	for (i = 3; i < argc; i++) {
-		if (strcmp(argv[i], "-part") == 0) partMode = 1;
-		else { fprintf(stderr, "unknown option: %s\n", argv[i]); return 2; }
+		if (strcmp(argv[i], "-part") == 0) {
+			partMode = 1;
+		} else if (strcmp(argv[i], "--stats") == 0) {
+			showStats = 1;
+		} else if (strncmp(argv[i], "-target=", 8) == 0) {
+			const char* t = argv[i] + 8;
+			if (strcmp(t, "darwin") == 0) targetMode = TARGET_DARWIN;
+			else if (strcmp(t, "q9") == 0) targetMode = TARGET_Q9;
+			else { fprintf(stderr, "unknown target: %s\n", t); return 2; }
+		} else if (strncmp(argv[i], "-mcpu=", 6) == 0 || strncmp(argv[i], "--cpu=", 6) == 0) {
+			const char* c = argv[i] + 6;
+			cpuProfileIdx = findCpuProfile(c);
+			if (cpuProfileIdx < 0) {
+				fprintf(stderr, "unknown CPU profile: %s\n", c);
+				printUsage(argv[0]);
+				return 2;
+			}
+		} else {
+			fprintf(stderr, "unknown option: %s\n", argv[i]);
+			return 2;
+		}
 	}
-	readIR(argv[1]);
-	collectGlobals();
-	collectFunctions();
+
+	if (cpuProfileIdx < 0) {
+		cpuProfileIdx = findCpuProfile(targetMode == TARGET_Q9 ? "cortex-a72" : "apple-silicon");
+	}
+
+	arenaInit(&permArena, ARENA_CHUNK_BYTES);
+	arenaInit(&fnArena, ARENA_CHUNK_BYTES);
+	initTables();
+
+	pass1Collect(argv[1]);
+
 	out = fopen(argv[2], "w");
 	if (!out) fatal("cannot write output");
-	emit(out);
+	pass2Emit(argv[1], out);
 	fclose(out);
+
+	if (showStats) {
+		size_t tablesBytes = (size_t)funcCap * sizeof(Function) +
+		                     (size_t)globalCap * sizeof(Global) +
+		                     (size_t)fnIrCap * sizeof(Instr);
+		size_t totalAlloc = permArena.allocBytes + fnArena.allocBytes + tablesBytes;
+		fprintf(stderr,
+			"qirarm64 stats: target=%s cpu=%s ir_lines=%ld funcs=%d globals=%d max_fn_ir=%d\n"
+			"  permArena: live=%zu B peak=%zu B alloc=%zu B\n"
+			"  fnArena:   peak=%zu B alloc=%zu B\n"
+			"  tables:    %zu B  total_heap=%zu B (%.1f KB)\n",
+			targetMode == TARGET_Q9 ? "q9" : "darwin",
+			cpuProfiles[cpuProfileIdx].name,
+			totalIrLines, funcCount, globalCount, maxFnIrCount,
+			permArena.liveBytes, permArena.peakBytes, permArena.allocBytes,
+			fnArena.peakBytes, fnArena.allocBytes,
+			tablesBytes, totalAlloc, (double)totalAlloc / 1024.0);
+	}
+
+	arenaFree(&fnArena);
+	arenaFree(&permArena);
+	free(fnIr);
+	free(funcs);
+	free(globals);
 	return 0;
 }
