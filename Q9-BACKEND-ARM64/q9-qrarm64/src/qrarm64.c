@@ -11,7 +11,7 @@
  *
  *              Usage: qrarm64 <input.s> <output.r> [-mcpu=<cpu>] [--stats]
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,9 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-03| 0.10| Initial AArch64 ROF64 assembler with arena memory management             | agy
+ * 26-12-03| 0.11| Compilable by QCC itself: 64-bit values as int64_t with the q9_rof64.h   | ada
+ *         |     | helpers, own number parser instead of strtoll; typedef after struct, no  |
+ *         |     | offsetof, casts for free/realloc (KNOWN_BUGS 18, 20, 23, 26, 28)         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -36,12 +39,18 @@
 
 /* ================================================================ Chunked Arena */
 
-typedef struct ArenaChunk {
+/* Struct first, typedef after: QCC cannot yet resolve a self-reference inside
+   "typedef struct X { struct X *next; } X;" (KNOWN_BUGS 23). */
+struct ArenaChunk {
 	struct ArenaChunk* next;
 	size_t cap;
 	size_t used;
 	unsigned char data[1];
-} ArenaChunk;
+};
+typedef struct ArenaChunk ArenaChunk;
+/* Bytes before the chunk data. sizeof covers ARENA_CHUNK_HEAD plus at most
+   the tail padding; QCC has no offsetof yet (KNOWN_BUGS 18). */
+#define ARENA_CHUNK_HEAD sizeof(ArenaChunk)
 
 typedef struct {
 	ArenaChunk* head;
@@ -77,12 +86,12 @@ static void* arenaAlloc(Arena* a, size_t n) {
 	if (aligned == 0) aligned = 8;
 	if (c == NULL || c->used + aligned > c->cap) {
 		size_t cap = aligned > a->chunkSize ? aligned : a->chunkSize;
-		ArenaChunk* fresh = (ArenaChunk*)malloc(offsetof(ArenaChunk, data) + cap);
+		ArenaChunk* fresh = (ArenaChunk*)malloc(ARENA_CHUNK_HEAD + cap);
 		if (!fresh) fatal("out of memory in arenaAlloc");
 		fresh->next = NULL;
 		fresh->cap = cap;
 		fresh->used = 0;
-		a->allocBytes += offsetof(ArenaChunk, data) + cap;
+		a->allocBytes += ARENA_CHUNK_HEAD + cap;
 		if (a->cur != NULL) a->cur->next = fresh;
 		else a->head = fresh;
 		a->cur = fresh;
@@ -107,7 +116,7 @@ static void arenaFree(Arena* a) {
 	ArenaChunk* c = a->head;
 	while (c != NULL) {
 		ArenaChunk* next = c->next;
-		free(c);
+		free((char *)c);
 		c = next;
 	}
 	a->head = NULL;
@@ -134,7 +143,7 @@ static void bufReserve(ByteBuf* b, size_t extra) {
 		size_t newCap = b->cap == 0 ? 4096 : b->cap * 2;
 		unsigned char* p;
 		while (newCap < b->len + extra) newCap *= 2;
-		p = (unsigned char*)realloc(b->data, newCap);
+		p = (unsigned char*)realloc((char *)b->data, newCap);
 		if (!p) fatal("out of memory growing section buffer");
 		b->data = p;
 		b->cap = newCap;
@@ -160,9 +169,9 @@ static void bufPutLE32(ByteBuf* b, uint32_t v) {
 	b->data[b->len++] = (unsigned char)((v >> 24) & 0xFFu);
 }
 
-static void bufPutLE64(ByteBuf* b, uint64_t v) {
-	bufPutLE32(b, (uint32_t)(v & 0xFFFFFFFFu));
-	bufPutLE32(b, (uint32_t)((v >> 32) & 0xFFFFFFFFu));
+static void bufPutLE64(ByteBuf* b, int64_t v) {
+	bufPutLE32(b, (uint32_t)(v & I64_LOW32));
+	bufPutLE32(b, (uint32_t)((v >> 32) & I64_LOW32));
 }
 
 static void bufPutZero(ByteBuf* b, size_t n) {
@@ -172,7 +181,7 @@ static void bufPutZero(ByteBuf* b, size_t n) {
 }
 
 static void bufFree(ByteBuf* b) {
-	free(b->data);
+	free((char *)b->data);
 	b->data = NULL;
 	b->len = 0;
 	b->cap = 0;
@@ -184,7 +193,7 @@ typedef struct {
 	const char* name;
 	uint8_t section;
 	uint8_t binding;
-	uint64_t value;
+	int64_t value;
 	uint32_t size;
 	uint32_t strOff;
 	int hashNext;
@@ -252,7 +261,7 @@ static uint32_t getOrAddSym(const char* name) {
 	if (existing >= 0) return (uint32_t)existing;
 	if (symCount >= symCap) {
 		uint32_t newCap = symCap == 0 ? 128 : symCap * 2;
-		Symbol* p = (Symbol*)realloc(syms, (size_t)newCap * sizeof(Symbol));
+		Symbol* p = (Symbol*)realloc((char *)syms, (size_t)newCap * sizeof(Symbol));
 		if (!p) fatal("out of memory growing syms[]");
 		syms = p;
 		symCap = newCap;
@@ -271,7 +280,7 @@ static uint32_t getOrAddSym(const char* name) {
 static void addReloc(uint8_t sec, uint8_t type, uint32_t offset, uint32_t symIdx, int64_t addend) {
 	if (relocCount >= relocCap) {
 		uint32_t newCap = relocCap == 0 ? 128 : relocCap * 2;
-		Reloc* p = (Reloc*)realloc(relocs, (size_t)newCap * sizeof(Reloc));
+		Reloc* p = (Reloc*)realloc((char *)relocs, (size_t)newCap * sizeof(Reloc));
 		if (!p) fatal("out of memory growing relocs[]");
 		relocs = p;
 		relocCap = newCap;
@@ -352,19 +361,49 @@ static int parseFpReg(const char* s) {
 	return -1;
 }
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    parseNumber
+ * Description: Read a whole token as a number like strtoll(s, &end, 0): optional sign, then
+ *              0x hexadecimal, a leading 0 octal, otherwise decimal. QCC's library has no strtoll.
+ * Parameter:   const char* s                         token
+ *              int64_t* valOut                       value (two's complement on overflow)
+ * Return:      int                                   1 if the whole token is a number, else 0
+ *-------------------------------------------------------------------------------------------------*/
+#define NUM_BASE_OCT   8
+#define NUM_BASE_DEC   10
+#define NUM_BASE_HEX   16
+#define NUM_DIGIT_A    10                 /* value of the hex digit a/A */
+static int parseNumber(const char* s, int64_t* valOut) {
+	int64_t v = 0;
+	int negative = 0;
+	int base = NUM_BASE_DEC;
+	int digits = 0;
+	int d;
+	if (*s == '-' || *s == '+') { negative = *s == '-'; s++; }
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { base = NUM_BASE_HEX; s += 2; }
+	else if (s[0] == '0') base = NUM_BASE_OCT;
+	for (; *s != '\0'; s++) {
+		if (*s >= '0' && *s <= '9') d = *s - '0';
+		else if (*s >= 'a' && *s <= 'f') d = *s - 'a' + NUM_DIGIT_A;
+		else if (*s >= 'A' && *s <= 'F') d = *s - 'A' + NUM_DIGIT_A;
+		else return 0;
+		if (d >= base) return 0;
+		v = v * base + d;
+		digits++;
+	}
+	if (digits == 0) return 0;
+	*valOut = negative ? -v : v;
+	return 1;
+}
+
 static int parseImm(const char* s, int64_t* valOut) {
-	char* end;
-	long long v;
 	if (s[0] == '#') s++;
 	if (s[0] == '\'' && s[1] != '\0' && s[2] == '\'' && s[3] == '\0') {
 		*valOut = (unsigned char)s[1];
 		return 1;
 	}
 	if (s[0] == '\0') return 0;
-	v = strtoll(s, &end, 0);
-	if (*end != '\0') return 0;
-	*valOut = (int64_t)v;
-	return 1;
+	return parseNumber(s, valOut);
 }
 
 static int parseCond(const char* s) {
@@ -437,12 +476,12 @@ static void emitInsn32(int pass, uint32_t word) {
 /* ================================================================ AArch64 Instruction Encoder */
 
 /* Encode logical bitmask immediate of form (1<<k)-1 (used for AND #255, #65535, etc.). */
-static int encodeContigMask(uint64_t val, int is64, uint32_t* nOut, uint32_t* immrOut, uint32_t* immsOut) {
-	uint64_t mask = is64 ? ~0ULL : 0xFFFFFFFFULL;
+static int encodeContigMask(int64_t val, int is64, uint32_t* nOut, uint32_t* immrOut, uint32_t* immsOut) {
+	int64_t mask = is64 ? I64_ALL : I64_LOW32;
 	int k = 0;
-	uint64_t v = val & mask;
+	int64_t v = val & mask;
 	if (v == 0 || v == mask) return 0;
-	while ((v & 1ULL) != 0) { k++; v >>= 1; }
+	while ((v & 1) != 0) { k++; v = I64_SHR1(v); }
 	if (v != 0) return 0;
 	*nOut = (uint32_t)(is64 ? 1 : 0);
 	*immrOut = 0;
@@ -628,21 +667,21 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 			return;
 		}
 		if (parseImm(ops[1], &imm)) {
-			uint64_t uv = s0 ? (uint64_t)imm : ((uint64_t)imm & 0xFFFFFFFFULL);
-			uint64_t inv = s0 ? ~uv : (~uv & 0xFFFFFFFFULL);
-			if ((uv & ~0xFFFFULL) == 0) {
+			int64_t uv = s0 ? imm : (imm & I64_LOW32);
+			int64_t inv = s0 ? ~uv : (~uv & I64_LOW32);
+			if ((uv & ~I64_LOW16) == 0) {
 				emitInsn32(pass, ((uint32_t)s0 << 31) | 0x52800000u | ((uint32_t)(uv & 0xFFFFu) << 5) | (uint32_t)r0);
 				return;
 			}
-			if ((uv & ~0xFFFF0000ULL) == 0) {
+			if ((uv & ~I64_MID16) == 0) {
 				emitInsn32(pass, ((uint32_t)s0 << 31) | 0x52A00000u | ((uint32_t)((uv >> 16) & 0xFFFFu) << 5) | (uint32_t)r0);
 				return;
 			}
-			if ((inv & ~0xFFFFULL) == 0) {
+			if ((inv & ~I64_LOW16) == 0) {
 				emitInsn32(pass, ((uint32_t)s0 << 31) | 0x12800000u | ((uint32_t)(inv & 0xFFFFu) << 5) | (uint32_t)r0);
 				return;
 			}
-			if ((inv & ~0xFFFF0000ULL) == 0) {
+			if ((inv & ~I64_MID16) == 0) {
 				emitInsn32(pass, ((uint32_t)s0 << 31) | 0x12A00000u | ((uint32_t)((inv >> 16) & 0xFFFFu) << 5) | (uint32_t)r0);
 				return;
 			}
@@ -794,7 +833,7 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		if (r0 < 0 || r1 < 0 || s0 != s1) fatalLine(line, "invalid bitwise op");
 		if (strcmp(mnem, "and") == 0 && parseImm(ops[2], &imm)) {
 			uint32_t N, immr, imms;
-			if (!encodeContigMask((uint64_t)imm, s0, &N, &immr, &imms))
+			if (!encodeContigMask(imm, s0, &N, &immr, &imms))
 				fatalLine(line, "unsupported and immediate bitmask");
 			emitInsn32(pass, ((uint32_t)s0 << 31) | 0x12000000u | (N << 22) | (immr << 16) | (imms << 10) | ((uint32_t)r1 << 5) | (uint32_t)r0);
 			return;
@@ -824,7 +863,7 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		r1 = parseGpReg(ops[1], &s1, &sp1);
 		if (r0 < 0 || r1 < 0 || s0 != s1) fatalLine(line, "invalid shift immediate");
 		W = s0 ? 64u : 32u;
-		if (imm < 0 || (uint64_t)imm >= W) fatalLine(line, "shift immediate out of range");
+		if (imm < 0 || imm >= (int64_t)W) fatalLine(line, "shift immediate out of range");
 		if (strcmp(mnem, "lsl") == 0) {
 			base = 0x53000000u;
 			immr = (W - (uint32_t)imm) & (W - 1u);
@@ -1115,7 +1154,7 @@ static void runPass(const char* path, int pass) {
 					uint32_t sidx = getOrAddSym(lbl);
 					if (pass == 1) {
 						syms[sidx].section = (uint8_t)curSection;
-						syms[sidx].value = (uint64_t)curPos();
+						syms[sidx].value = (int64_t)curPos();
 					}
 				}
 				p = trim(colon + 1);
@@ -1216,7 +1255,7 @@ static void runPass(const char* path, int pass) {
 						if (width == 1) bufPutByte(dst, (unsigned int)v);
 						else if (width == 2) bufPutLE16(dst, (unsigned int)v);
 						else if (width == 4) bufPutLE32(dst, (uint32_t)v);
-						else bufPutLE64(dst, (uint64_t)v);
+						else bufPutLE64(dst, v);
 					}
 				} else {
 					/* Symbolic relocation (.quad sym or .long sym) */
@@ -1328,7 +1367,7 @@ static void writeROF64(const char* outPath) {
 		bufPutLE16(&rb, 0);
 		bufPutLE32(&rb, relocs[i].offset);
 		bufPutLE32(&rb, relocs[i].symIdx);
-		bufPutLE64(&rb, (uint64_t)relocs[i].addend);
+		bufPutLE64(&rb, relocs[i].addend);
 		if (fwrite(rb.data, 1, rb.len, fp) != rb.len) fatal("write error (reloc)");
 		bufFree(&rb);
 	}
@@ -1397,7 +1436,7 @@ int main(int argc, char* argv[]) {
 	bufFree(&textBuf);
 	bufFree(&dataBuf);
 	arenaFree(&strArena);
-	free(syms);
-	free(relocs);
+	free((char *)syms);
+	free((char *)relocs);
 	return 0;
 }

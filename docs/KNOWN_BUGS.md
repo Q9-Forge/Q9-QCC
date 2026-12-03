@@ -31,6 +31,9 @@ these are the most urgent.
 | 24 | ARM64: structure size without tail padding | `struct { char *p; int a, b, c; }` | `sizeof` 20 instead of 24 (clang): arrays of such structures differ from the C library and from clang code | **silent** |
 | 26 | `stdlib.h` declares the memory functions without `void *` | `free(p)` with `struct S *p` | message "argument expects char*, got struct S*": `malloc`/`calloc`/`realloc` return `char *`, `free`/`realloc` take `char *` (C89: `void *`) | reported |
 | 27 | ARM64: `long` and `long long` differ from clang | `sizeof(long)`; a `long long` argument or result | `long` is 4 bytes (clang on ARM64: 8); `long long` goes by pointer and comes back through the global `__llRet` instead of in `x0`: structures with `long`, `printf("%ld")` and calls with `long long` between QCC and clang code do not match | **silent** |
+| 28 | Integer suffix `LL`/`ULL` | `long long v = 5LL;` | `FAIL`; without the suffix (`(long long)5`) it works | **silent** |
+| 29 | Member of an indexed member through a pointer | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | message "chained member access is not supported in this form"; `&a[i].m[k]` ends with `FAIL` | reported |
+| 30 | ARM64 `printf`: no `%l` and no floating point | `printf("%ld %.1f", n, x)` | the formatter takes the wrong arguments and the process faults (`qoarm64 --stats`) | **silent** |
 
 ## Notes
 
@@ -63,6 +66,12 @@ for `free`/`realloc` (26). Each workaround carries a comment with its number; re
 the entry is fixed. Plan for 16 and 17: lay out the initializer data per field (padding,
 pointers of the target size: 4 bytes on 68k and x86, 8 bytes on ARM64) and evaluate
 constant expressions in initializers.
+
+**20, 28, 29 in qrarm64 and qlarm64.** Both tools keep 64-bit values in `int64_t` with the
+helpers in `Q9-BACKEND-ARM64/include/q9_rof64.h` (`I64_LOW32`, `I64_SHR1`, `U32_TO_I64`, …),
+parse numbers themselves instead of `strtoll`, and use an intermediate pointer for
+`p->a[i].m` (29). Once QCC has `unsigned long long` and `LL`/`ULL`, go back to `uint64_t`
+and remove the helpers. `Q9-DEFS/include/stdint.h` defines no `uint64_t` until then.
 
 **22 Structure assignment through a pointer.** Affects every backend and is silent.
 Workaround: `memcpy(&a[i], &s, sizeof(s))`. Reproducer with the expected output:

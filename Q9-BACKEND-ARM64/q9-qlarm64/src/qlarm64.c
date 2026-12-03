@@ -15,7 +15,7 @@
  *              Usage: qlarm64 [-o <out.mod>] [-n <name>] [-s <stack>] [-e <entry>]
  *                             [-l <lib.l>] [--stats] <obj1.r> [obj2.r ...]
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -24,6 +24,9 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-03| 0.10| Initial Q9 ARM64 ROF64 linker                                            | agy
+ * 26-12-03| 0.11| Compilable by QCC itself: 64-bit values as int64_t with the q9_rof64.h   | ada
+ *         |     | helpers; typedef after struct, no offsetof, casts for free/realloc,      |
+ *         |     | intermediate pointers for p->a[i].m (KNOWN_BUGS 18, 20, 23, 26, 28, 29)  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -39,19 +42,25 @@
 #define Q9_MOD_EXEC_OFF   88u
 #define Q9_MOD_PREFIX_SZ  24u
 #define Q9_MOD_CODE_BASE  (Q9_MOD_EXEC_OFF + Q9_MOD_PREFIX_SZ) /* 0x70 */
-#define Q9_MOD_ABI_TAG    0x000000000000A647ULL
+#define Q9_MOD_ABI_TAG    ((int64_t)0xA647)
 #define Q9_CRC_RESIDUE    0x800FE3u
 #define ARENA_CHUNK_BYTES 32768
 #define HASH_BUCKETS      2048
 
 /* ================================================================ Chunked Arena */
 
-typedef struct ArenaChunk {
+/* Struct first, typedef after: QCC cannot yet resolve a self-reference inside
+   "typedef struct X { struct X *next; } X;" (KNOWN_BUGS 23). */
+struct ArenaChunk {
 	struct ArenaChunk* next;
 	size_t cap;
 	size_t used;
 	unsigned char data[1];
-} ArenaChunk;
+};
+typedef struct ArenaChunk ArenaChunk;
+/* Bytes before the chunk data. sizeof covers ARENA_CHUNK_HEAD plus at most
+   the tail padding; QCC has no offsetof yet (KNOWN_BUGS 18). */
+#define ARENA_CHUNK_HEAD sizeof(ArenaChunk)
 
 typedef struct {
 	ArenaChunk* head;
@@ -80,12 +89,12 @@ static void* arenaAlloc(Arena* a, size_t n) {
 	if (aligned == 0) aligned = 8;
 	if (c == NULL || c->used + aligned > c->cap) {
 		size_t cap = aligned > a->chunkSize ? aligned : a->chunkSize;
-		ArenaChunk* fresh = (ArenaChunk*)malloc(offsetof(ArenaChunk, data) + cap);
+		ArenaChunk* fresh = (ArenaChunk*)malloc(ARENA_CHUNK_HEAD + cap);
 		if (!fresh) fatal("out of memory in arenaAlloc");
 		fresh->next = NULL;
 		fresh->cap = cap;
 		fresh->used = 0;
-		a->allocBytes += offsetof(ArenaChunk, data) + cap;
+		a->allocBytes += ARENA_CHUNK_HEAD + cap;
 		if (a->cur != NULL) a->cur->next = fresh;
 		else a->head = fresh;
 		a->cur = fresh;
@@ -109,7 +118,7 @@ static void arenaFree(Arena* a) {
 	ArenaChunk* c = a->head;
 	while (c != NULL) {
 		ArenaChunk* next = c->next;
-		free(c);
+		free((char *)c);
 		c = next;
 	}
 	a->head = NULL;
@@ -126,8 +135,8 @@ static uint32_t rdLE32(const unsigned char* p) {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static uint64_t rdLE64(const unsigned char* p) {
-	return (uint64_t)rdLE32(p) | ((uint64_t)rdLE32(p + 4) << 32);
+static int64_t rdLE64(const unsigned char* p) {
+	return U32_TO_I64(rdLE32(p)) | (U32_TO_I64(rdLE32(p + 4)) << 32);
 }
 
 static void wrLE16(unsigned char* p, uint16_t v) {
@@ -142,9 +151,9 @@ static void wrLE32(unsigned char* p, uint32_t v) {
 	p[3] = (unsigned char)((v >> 24) & 0xFFu);
 }
 
-static void wrLE64(unsigned char* p, uint64_t v) {
-	wrLE32(p, (uint32_t)(v & 0xFFFFFFFFu));
-	wrLE32(p + 4, (uint32_t)((v >> 32) & 0xFFFFFFFFu));
+static void wrLE64(unsigned char* p, int64_t v) {
+	wrLE32(p, (uint32_t)(v & I64_LOW32));
+	wrLE32(p + 4, (uint32_t)((v >> 32) & I64_LOW32));
 }
 
 typedef struct {
@@ -161,7 +170,7 @@ static void bufReserve(ByteBuf* b, size_t extra) {
 		size_t newCap = b->cap == 0 ? 4096 : b->cap * 2;
 		unsigned char* p;
 		while (newCap < b->len + extra) newCap *= 2;
-		p = (unsigned char*)realloc(b->data, newCap);
+		p = (unsigned char*)realloc((char *)b->data, newCap);
 		if (!p) fatal("out of memory growing buffer");
 		b->data = p;
 		b->cap = newCap;
@@ -194,13 +203,13 @@ static void bufPutLE32(ByteBuf* b, uint32_t v) {
 	bufAppend(b, t, 4);
 }
 
-static void bufPutLE64(ByteBuf* b, uint64_t v) {
+static void bufPutLE64(ByteBuf* b, int64_t v) {
 	unsigned char t[8];
 	wrLE64(t, v);
 	bufAppend(b, t, 8);
 }
 
-static void bufFree(ByteBuf* b) { free(b->data); b->data = NULL; b->len = 0; b->cap = 0; }
+static void bufFree(ByteBuf* b) { free((char *)b->data); b->data = NULL; b->len = 0; b->cap = 0; }
 
 /* ================================================================ Loaded ROF64 Objects & Global Symbols */
 
@@ -208,7 +217,7 @@ typedef struct {
 	const char* name;
 	uint8_t section;
 	uint8_t binding;
-	uint64_t value;
+	int64_t value;
 	uint32_t size;
 } ObjSym;
 
@@ -247,7 +256,7 @@ typedef struct {
 	const char* name;
 	uint8_t section;
 	int objIdx;
-	uint64_t finalAddr; /* TEXT: file offset in module; DATA/BSS: x28-relative offset */
+	int64_t finalAddr; /* TEXT: file offset in module; DATA/BSS: x28-relative offset */
 	int hashNext;
 } GlobalSym;
 
@@ -291,7 +300,7 @@ static void registerGsym(const char* name, uint8_t sec, int objIdx) {
 	}
 	if (gsymCount >= gsymCap) {
 		int newCap = gsymCap == 0 ? 128 : gsymCap * 2;
-		GlobalSym* p = (GlobalSym*)realloc(gsyms, (size_t)newCap * sizeof(GlobalSym));
+		GlobalSym* p = (GlobalSym*)realloc((char *)gsyms, (size_t)newCap * sizeof(GlobalSym));
 		if (!p) fatal("out of memory growing gsyms[]");
 		gsyms = p;
 		gsymCap = newCap;
@@ -326,7 +335,7 @@ static int parseRofAt(const unsigned char* buf, size_t bufLen, size_t* posIO, in
 
 	if (objCount >= objCap) {
 		int newCap = objCap == 0 ? 16 : objCap * 2;
-		RofObj* p = (RofObj*)realloc(objs, (size_t)newCap * sizeof(RofObj));
+		RofObj* p = (RofObj*)realloc((char *)objs, (size_t)newCap * sizeof(RofObj));
 		if (!p) fatal("out of memory growing objs[]");
 		objs = p;
 		objCap = newCap;
@@ -374,12 +383,13 @@ static int parseRofAt(const unsigned char* buf, size_t bufLen, size_t* posIO, in
 		if (!o->syms) fatal("out of memory copying syms");
 		for (i = 0; i < symN; i++) {
 			uint32_t nameOff = rdLE32(buf + pos);
+			ObjSym* sym = o->syms + i;   /* QCC: no "o->syms[i].x =" yet (KNOWN_BUGS 29) */
 			if (nameOff >= strSz) fatal("symbol name offset out of strtab");
-			o->syms[i].name = arenaStrdup(&strArena, (const char*)(strtab + nameOff));
-			o->syms[i].section = buf[pos + 4];
-			o->syms[i].binding = buf[pos + 5];
-			o->syms[i].value = rdLE64(buf + pos + 8);
-			o->syms[i].size = rdLE32(buf + pos + 16);
+			sym->name = arenaStrdup(&strArena, (const char*)(strtab + nameOff));
+			sym->section = buf[pos + 4];
+			sym->binding = buf[pos + 5];
+			sym->value = rdLE64(buf + pos + 8);
+			sym->size = rdLE32(buf + pos + 16);
 			pos += ROF64_SYM_SIZE;
 		}
 	}
@@ -388,11 +398,12 @@ static int parseRofAt(const unsigned char* buf, size_t bufLen, size_t* posIO, in
 		o->relocs = (ObjReloc*)malloc((size_t)relN * sizeof(ObjReloc));
 		if (!o->relocs) fatal("out of memory copying relocs");
 		for (i = 0; i < relN; i++) {
-			o->relocs[i].section = buf[pos];
-			o->relocs[i].type = buf[pos + 1];
-			o->relocs[i].offset = rdLE32(buf + pos + 4);
-			o->relocs[i].symIdx = rdLE32(buf + pos + 8);
-			o->relocs[i].addend = (int64_t)rdLE64(buf + pos + 12);
+			ObjReloc* rel = o->relocs + i;   /* KNOWN_BUGS 29 */
+			rel->section = buf[pos];
+			rel->type = buf[pos + 1];
+			rel->offset = rdLE32(buf + pos + 4);
+			rel->symIdx = rdLE32(buf + pos + 8);
+			rel->addend = rdLE64(buf + pos + 12);
 			pos += ROF64_RELOC_SIZE;
 		}
 	}
@@ -425,7 +436,7 @@ static void loadRofFile(const char* path, int isLib) {
 	while (pos < (size_t)fsz) {
 		parseRofAt(raw, (size_t)fsz, &pos, !isLib);
 	}
-	free(raw);
+	free((char *)raw);
 }
 
 /* ================================================================ Library Resolution */
@@ -438,7 +449,7 @@ static void resolveLibraries(void) {
 	for (oi = 0; oi < objCount; oi++) {
 		if (!objs[oi].selected) continue;
 		for (si = 0; si < objs[oi].symCount; si++) {
-			ObjSym* s = &objs[oi].syms[si];
+			ObjSym* s = objs[oi].syms + si;   /* KNOWN_BUGS 29 */
 			if (s->binding == ROF64_BIND_GLOBAL && s->section != ROF64_SEC_UNDEF) {
 				registerGsym(s->name, s->section, oi);
 			}
@@ -451,7 +462,7 @@ static void resolveLibraries(void) {
 		for (oi = 0; oi < objCount; oi++) {
 			if (!objs[oi].selected) continue;
 			for (si = 0; si < objs[oi].symCount; si++) {
-				ObjSym* s = &objs[oi].syms[si];
+				ObjSym* s = objs[oi].syms + si;   /* KNOWN_BUGS 29 */
 				if (s->section != ROF64_SEC_UNDEF) continue;
 				if (findGsym(s->name) >= 0) continue;
 				/* Search unselected library objects for a global definition. */
@@ -461,7 +472,7 @@ static void resolveLibraries(void) {
 						uint32_t lsi;
 						if (objs[li].selected) continue;
 						for (lsi = 0; lsi < objs[li].symCount; lsi++) {
-							ObjSym* ls = &objs[li].syms[lsi];
+							ObjSym* ls = objs[li].syms + lsi;   /* KNOWN_BUGS 29 */
 							if (ls->binding == ROF64_BIND_GLOBAL &&
 							    ls->section != ROF64_SEC_UNDEF &&
 							    strcmp(ls->name, s->name) == 0) {
@@ -469,7 +480,7 @@ static void resolveLibraries(void) {
 								{
 									uint32_t k;
 									for (k = 0; k < objs[li].symCount; k++) {
-										ObjSym* ks = &objs[li].syms[k];
+										ObjSym* ks = objs[li].syms + k;   /* KNOWN_BUGS 29 */
 										if (ks->binding == ROF64_BIND_GLOBAL && ks->section != ROF64_SEC_UNDEF) {
 											registerGsym(ks->name, ks->section, li);
 										}
@@ -529,15 +540,15 @@ static void appendRefList(ByteBuf* out, uint32_t* offsets, size_t count) {
 
 /* ================================================================ Link & Emit Q9 ARM64 Module */
 
-static int resolveSymTarget(int oi, uint32_t symIdx, uint8_t* targetSecOut, uint64_t* targetAddrOut) {
+static int resolveSymTarget(int oi, uint32_t symIdx, uint8_t* targetSecOut, int64_t* targetAddrOut) {
 	ObjSym* s;
 	if (symIdx >= objs[oi].symCount) fatal("relocation symbol index out of range");
-	s = &objs[oi].syms[symIdx];
+	s = objs[oi].syms + symIdx;   /* KNOWN_BUGS 29 */
 	if (s->section != ROF64_SEC_UNDEF) {
 		*targetSecOut = s->section;
-		if (s->section == ROF64_SEC_TEXT) *targetAddrOut = (uint64_t)objs[oi].textBase + s->value;
-		else if (s->section == ROF64_SEC_DATA) *targetAddrOut = (uint64_t)objs[oi].dataBase + s->value;
-		else *targetAddrOut = (uint64_t)objs[oi].bssBase + s->value;
+		if (s->section == ROF64_SEC_TEXT) *targetAddrOut = U32_TO_I64(objs[oi].textBase) + s->value;
+		else if (s->section == ROF64_SEC_DATA) *targetAddrOut = U32_TO_I64(objs[oi].dataBase) + s->value;
+		else *targetAddrOut = U32_TO_I64(objs[oi].bssBase) + s->value;
 		return 1;
 	}
 	{
@@ -606,16 +617,17 @@ static void linkAndEmit(const char* outPath, const char* modName, const char* en
 
 	/* 2. Finalize global symbol addresses */
 	for (gi = 0; gi < gsymCount; gi++) {
-		RofObj* o = &objs[gsyms[gi].objIdx];
+		RofObj* o = objs + gsyms[gi].objIdx;   /* KNOWN_BUGS 29 */
 		uint32_t si;
 		for (si = 0; si < o->symCount; si++) {
-			if (strcmp(o->syms[si].name, gsyms[gi].name) == 0 && o->syms[si].section != ROF64_SEC_UNDEF) {
-				if (o->syms[si].section == ROF64_SEC_TEXT)
-					gsyms[gi].finalAddr = (uint64_t)o->textBase + o->syms[si].value;
-				else if (o->syms[si].section == ROF64_SEC_DATA)
-					gsyms[gi].finalAddr = (uint64_t)o->dataBase + o->syms[si].value;
+			ObjSym* os = o->syms + si;   /* QCC: no "o->syms[si].x" yet (KNOWN_BUGS 29) */
+			if (strcmp(os->name, gsyms[gi].name) == 0 && os->section != ROF64_SEC_UNDEF) {
+				if (os->section == ROF64_SEC_TEXT)
+					gsyms[gi].finalAddr = U32_TO_I64(o->textBase) + os->value;
+				else if (os->section == ROF64_SEC_DATA)
+					gsyms[gi].finalAddr = U32_TO_I64(o->dataBase) + os->value;
 				else
-					gsyms[gi].finalAddr = (uint64_t)o->bssBase + o->syms[si].value;
+					gsyms[gi].finalAddr = U32_TO_I64(o->bssBase) + os->value;
 				break;
 			}
 		}
@@ -675,21 +687,21 @@ static void linkAndEmit(const char* outPath, const char* modName, const char* en
 		RofObj* o = &objs[oi];
 		if (!o->selected) continue;
 		for (ri = 0; ri < o->relocCount; ri++) {
-			ObjReloc* r = &o->relocs[ri];
+			ObjReloc* r = o->relocs + ri;   /* KNOWN_BUGS 29 */
 			uint8_t tsec = 0;
-			uint64_t taddr = 0;
+			int64_t taddr = 0;
 			resolveSymTarget(oi, r->symIdx, &tsec, &taddr);
-			taddr = (uint64_t)((int64_t)taddr + r->addend);
+			taddr = taddr + r->addend;
 
 			if (r->section == ROF64_SEC_TEXT) {
 				uint32_t place = o->textBase + r->offset;
 				uint32_t insn = rdLE32(mod.data + place);
 				if (r->type == R_Q9A64_CALL26) {
-					int64_t diff = (int64_t)taddr - (int64_t)place;
+					int64_t diff = taddr - U32_TO_I64(place);
 					insn = (insn & 0xFC000000u) | (((uint32_t)(diff / 4)) & 0x3FFFFFFu);
 					wrLE32(mod.data + place, insn);
 				} else if (r->type == R_Q9A64_CONDBR19) {
-					int64_t diff = (int64_t)taddr - (int64_t)place;
+					int64_t diff = taddr - U32_TO_I64(place);
 					insn = (insn & 0xFF00001Fu) | ((((uint32_t)(diff / 4)) & 0x7FFFFu) << 5);
 					wrLE32(mod.data + place, insn);
 				} else if (r->type == R_Q9A64_ADR_PREL_PG_HI21) {
@@ -699,7 +711,7 @@ static void linkAndEmit(const char* outPath, const char* modName, const char* en
 						uint32_t page = (uint32_t)(taddr >> 12) & 0xFFFu;
 						wrLE32(mod.data + place, 0x91400000u | (page << 10) | (28u << 5) | rd);
 					} else {
-						int64_t pgDiff = (int64_t)(taddr & ~4095ULL) - (int64_t)(place & ~4095u);
+						int64_t pgDiff = (taddr & I64_PAGE_MASK) - U32_TO_I64(place & ~4095u);
 						int64_t imm = pgDiff >> 12;
 						uint32_t immlo = (uint32_t)imm & 3u;
 						uint32_t immhi = ((uint32_t)imm >> 2) & 0x7FFFFu;
@@ -720,7 +732,7 @@ static void linkAndEmit(const char* outPath, const char* modName, const char* en
 					if (tsec == ROF64_SEC_TEXT) {
 						if (codeRefN >= codeRefCap) {
 							size_t nc = codeRefCap == 0 ? 64 : codeRefCap * 2;
-							codeRefs = (uint32_t*)realloc(codeRefs, nc * sizeof(uint32_t));
+							codeRefs = (uint32_t*)realloc((char *)codeRefs, nc * sizeof(uint32_t));
 							if (!codeRefs) fatal("out of memory growing codeRefs");
 							codeRefCap = nc;
 						}
@@ -728,7 +740,7 @@ static void linkAndEmit(const char* outPath, const char* modName, const char* en
 					} else {
 						if (dataRefN >= dataRefCap) {
 							size_t nc = dataRefCap == 0 ? 64 : dataRefCap * 2;
-							dataRefs = (uint32_t*)realloc(dataRefs, nc * sizeof(uint32_t));
+							dataRefs = (uint32_t*)realloc((char *)dataRefs, nc * sizeof(uint32_t));
 							if (!dataRefs) fatal("out of memory growing dataRefs");
 							dataRefCap = nc;
 						}
@@ -822,8 +834,8 @@ static void linkAndEmit(const char* outPath, const char* modName, const char* en
 			objCount, gsymCount, codeRefN, dataRefN, strArena.allocBytes);
 	}
 
-	free(codeRefs);
-	free(dataRefs);
+	free((char *)codeRefs);
+	free((char *)dataRefs);
 	bufFree(&dataAll);
 	bufFree(&mod);
 }
@@ -897,13 +909,13 @@ int main(int argc, char* argv[]) {
 	linkAndEmit(outPath, modName, entryOverride, stackOverride, showStats);
 
 	for (i = 0; i < objCount; i++) {
-		free(objs[i].code);
-		free(objs[i].data);
-		free(objs[i].syms);
-		free(objs[i].relocs);
+		free((char *)objs[i].code);
+		free((char *)objs[i].data);
+		free((char *)objs[i].syms);
+		free((char *)objs[i].relocs);
 	}
-	free(objs);
-	free(gsyms);
+	free((char *)objs);
+	free((char *)gsyms);
 	arenaFree(&strArena);
 	return 0;
 }

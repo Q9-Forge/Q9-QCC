@@ -31,6 +31,9 @@ sind am dringendsten.
 | 24 | ARM64: Strukturgröße ohne Auffüllen am Ende | `struct { char *p; int a, b, c; }` | `sizeof` 20 statt 24 (clang): Arrays solcher Strukturen sind anders angeordnet als in der C-Bibliothek und in clang-Code | **still** |
 | 26 | `stdlib.h` deklariert die Speicherfunktionen ohne `void *` | `free(p)` mit `struct S *p` | Meldung „argument expects char*, got struct S*“: `malloc`/`calloc`/`realloc` liefern `char *`, `free`/`realloc` nehmen `char *` (C89: `void *`) | gemeldet |
 | 27 | ARM64: `long` und `long long` anders als bei clang | `sizeof(long)`; ein `long long`-Argument oder -Ergebnis | `long` hat 4 Byte (clang auf ARM64: 8); `long long` geht als Zeiger hinein und kommt über die globale Variable `__llRet` zurück statt in `x0`: Strukturen mit `long`, `printf("%ld")` und Aufrufe mit `long long` zwischen QCC- und clang-Code passen nicht zusammen | **still** |
+| 28 | Ganzzahl-Suffix `LL`/`ULL` | `long long v = 5LL;` | `FAIL`; ohne Suffix (`(long long)5`) geht es | **still** |
+| 29 | Member eines indizierten Members über einen Zeiger | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | Meldung „chained member access is not supported in this form“; `&a[i].m[k]` endet mit `FAIL` | gemeldet |
+| 30 | ARM64-`printf`: kein `%l` und keine Gleitkommazahlen | `printf("%ld %.1f", n, x)` | der Formatierer nimmt die falschen Argumente, der Prozess stürzt ab (`qoarm64 --stats`) | **still** |
 
 ## Hinweise
 
@@ -65,6 +68,12 @@ flacher Argumentpuffer (19), die zwei 32-Bit-Hälften direkt ausgegeben (20),
 ihrer Nummer; sie wird entfernt, sobald der Eintrag behoben ist. Plan für 16 und 17: die
 Initialisierungsdaten feldweise anlegen (Auffüllbytes, Zeiger in Zielgröße: 4 Byte auf 68k
 und x86, 8 Byte auf ARM64) und konstante Ausdrücke in Initialisierungen auswerten.
+
+**20, 28, 29 in qrarm64 und qlarm64.** Beide Werkzeuge halten 64-Bit-Werte in `int64_t` mit
+den Hilfen in `Q9-BACKEND-ARM64/include/q9_rof64.h` (`I64_LOW32`, `I64_SHR1`, `U32_TO_I64`, …),
+lesen Zahlen selbst statt mit `strtoll` und nutzen einen Zwischenzeiger für `p->a[i].m` (29).
+Sobald QCC `unsigned long long` und `LL`/`ULL` kann, zurück zu `uint64_t` und die Hilfen
+entfernen. `Q9-DEFS/include/stdint.h` definiert bis dahin kein `uint64_t`.
 
 **22 Strukturzuweisung über einen Zeiger.** Betrifft alle Backends und ist still.
 Umgehung: `memcpy(&a[i], &s, sizeof(s))`. Testfall mit erwarteter Ausgabe:
