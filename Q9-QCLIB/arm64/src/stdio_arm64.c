@@ -6,7 +6,7 @@
  *              Q9-OS ARM64 I/O system calls (Q9A_I_OPEN, Q9A_I_CREATE, Q9A_I_READ, Q9A_I_WRITE,
  *              Q9A_I_SEEK, Q9A_I_CLOSE).
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.12
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,7 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-03| 0.10| Initial ARM64 stdio runtime                                              | agy
  * 26-12-03| 0.11| fread/fwrite split blocks into calls of at most Q9A_IO_MAX bytes        | ada
+ * 26-12-04| 0.12| printf: flags, * width/precision, hh h ll, e f g, 64-bit and %p digits   | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
@@ -307,6 +308,39 @@ void perror(const char *s) {
 }
 
 /* Minimal printf/fprintf/sprintf core supporting %d, %i, %u, %x, %X, %o, %c, %s, %p, %%. */
+/* ================================================================ Formatted output (printf) */
+#define FMT_LEFT        1                 /* '-': pad on the right */
+#define FMT_PLUS        2                 /* '+': sign for positive numbers */
+#define FMT_SPACE       4                 /* ' ': blank for positive numbers */
+#define FMT_ZERO        8                 /* '0': pad with zeros after sign and prefix */
+#define FMT_ALT         16                /* '#': 0 / 0x prefix, keep point and zeros of %g */
+#define FMT_LEN_NONE    0                 /* no length letter: int */
+#define FMT_LEN_CHAR    1                 /* hh */
+#define FMT_LEN_SHORT   2                 /* h */
+#define FMT_LEN_LLONG   3                 /* ll (l is the same as none: long has 4 bytes in QCC) */
+#define FMT_NUM_LEN     96                /* longest number text */
+#define FMT_PREC_NONE   (-1)
+#define FMT_PREC_DOUBLE 6                 /* default precision of %e %f %g */
+#define FMT_PREC_MAX    40                /* more decimals than a double holds */
+#define FMT_FIXED_MAX   1e40              /* %f above: written in %e style (FMT_NUM_LEN) */
+#define FMT_G_EXP_MIN   (-4)              /* %g switches to %e below 10^-4 */
+#define FMT_EXP_DIGITS  2                 /* at least two exponent digits */
+#define FMT_OCT         8
+#define FMT_DEC         10
+#define FMT_HEX         16
+#define FMT_TEN         10.0
+#define FMT_HALF        0.5
+#define FMT_EXACT_MAX   1e15              /* below, a scaled double holds its digits exactly */
+#define FMT_BYTE_MASK   0xff
+#define FMT_SHORT_MASK  0xffff
+#define FMT_SHORT_SIGN  0x8000
+#define FMT_SHORT_RANGE 0x10000
+#define FMT_CHAR_SIGN   0x80
+#define FMT_CHAR_RANGE  0x100
+/* Bit that a signed shift right copies; clearing it makes the shift logical. QCC has no
+   unsigned long long (KNOWN_BUGS 20), so 64-bit magnitudes are long long read as unsigned. */
+#define FMT_NO_SIGN     (~(((long long)1) << 63))
+
 static int q9a_fmt_emit(FILE *fp, char **bufp, int c) {
 	if (fp != NULL) {
 		fputc(c, fp);
@@ -318,89 +352,522 @@ static int q9a_fmt_emit(FILE *fp, char **bufp, int c) {
 	return 1;
 }
 
-static int q9a_fmt_uint(FILE *fp, char **bufp, unsigned long v, int base, int upper, int width, int zero_pad) {
-	char tmp[32];
-	const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-	int len = 0;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_fmt_pad
+ * Description: Emit a character n times.
+ * Parameter:   FILE *fp / char **bufp                 destination (stream or string)
+ *              int c                                 character
+ *              int n                                 count (none if <= 0)
+ * Return:      int                                   characters emitted
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_fmt_pad(FILE *fp, char **bufp, int c, int n) {
 	int out = 0;
-	if (v == 0) {
-		tmp[len++] = '0';
-	} else {
-		while (v != 0 && len < 31) {
-			tmp[len++] = digits[v % (unsigned long)base];
-			v /= (unsigned long)base;
-		}
-	}
-	while (len < width) {
-		out += q9a_fmt_emit(fp, bufp, zero_pad ? '0' : ' ');
-		width--;
-	}
-	while (len > 0) {
-		out += q9a_fmt_emit(fp, bufp, tmp[--len]);
+	while (n > 0) {
+		out = out + q9a_fmt_emit(fp, bufp, c);
+		n = n - 1;
 	}
 	return out;
 }
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_fmt_field
+ * Description: Emit one converted field: blanks (right-aligned), prefix (sign, 0x), zero fill
+ *              (flag 0), extra zeros (integer precision), body, blanks (flag -).
+ * Parameter:   FILE *fp / char **bufp                 destination
+ *              const char *prefix                    sign and base prefix, may be ""
+ *              const char *body                      digits or text
+ *              int len                               length of body
+ *              int width                             minimum field width
+ *              int flags                             FMT_* flags
+ *              int zeros                             zeros before the body
+ * Return:      int                                   characters emitted
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_fmt_field(FILE *fp, char **bufp, const char *prefix, const char *body, int len,
+                         int width, int flags, int zeros) {
+	int plen = (int)strlen(prefix);
+	int fill = width - plen - len - zeros;
+	int out = 0;
+	int i;
+	if (fill < 0) fill = 0;
+	if ((flags & FMT_LEFT) == 0 && (flags & FMT_ZERO) == 0) out = out + q9a_fmt_pad(fp, bufp, ' ', fill);
+	for (i = 0; i < plen; i++) out = out + q9a_fmt_emit(fp, bufp, prefix[i] & FMT_BYTE_MASK);
+	if ((flags & FMT_LEFT) == 0 && (flags & FMT_ZERO) != 0) out = out + q9a_fmt_pad(fp, bufp, '0', fill);
+	out = out + q9a_fmt_pad(fp, bufp, '0', zeros);
+	for (i = 0; i < len; i++) out = out + q9a_fmt_emit(fp, bufp, body[i] & FMT_BYTE_MASK);
+	if ((flags & FMT_LEFT) != 0) out = out + q9a_fmt_pad(fp, bufp, ' ', fill);
+	return out;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_fmt_u64
+ * Description: Digits of v read as an unsigned 64-bit number, most significant first. A
+ *              division by 10 starts with a logical shift right by one ((v / 2) / 5 = v / 10).
+ * Parameter:   char *out                             receives the digits (no terminator)
+ *              const long long *pv                   value, read as unsigned (by pointer: a
+ *                                                    long long parameter would make QCC define
+ *                                                    __llArg_* here, KNOWN_BUGS 32)
+ *              int base                              8, 10 or 16
+ *              int upper                             1: A-F instead of a-f
+ * Return:      int                                   number of digits (0 for v == 0)
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_fmt_u64(char *out, const long long *pv, int base, int upper) {
+	char tmp[FMT_NUM_LEN];
+	const char *digits = "0123456789abcdef";
+	int len = 0;
+	int n = 0;
+	long long v = *pv;
+	long long q;
+	if (upper != 0) digits = "0123456789ABCDEF";
+	while (v != 0) {
+		if (base == FMT_DEC) {
+			q = ((v >> 1) & FMT_NO_SIGN) / (FMT_DEC / 2);
+			tmp[len] = digits[(int)(v - q * FMT_DEC)];
+		} else if (base == FMT_HEX) {
+			q = ((v >> 1) & FMT_NO_SIGN) >> 3;
+			tmp[len] = digits[(int)(v & (FMT_HEX - 1))];
+		} else {
+			q = ((v >> 1) & FMT_NO_SIGN) >> 2;
+			tmp[len] = digits[(int)(v & (FMT_OCT - 1))];
+		}
+		len = len + 1;
+		v = q;
+	}
+	while (len > 0) {
+		len = len - 1;
+		out[n] = tmp[len];
+		n = n + 1;
+	}
+	return n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_fmt_digit
+ * Description: Next decimal digit of a double in 0 <= v < 10, clamped against rounding errors.
+ * Parameter:   const double *pv                      value (by pointer: a double parameter would
+ *                                                    make QCC define __dblArg_* here, KNOWN_BUGS 32)
+ * Return:      int                                   digit 0..9
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_fmt_digit(const double *pv) {
+	int d = (int)*pv;
+	if (d < 0) d = 0;
+	if (d > FMT_DEC - 1) d = FMT_DEC - 1;
+	return d;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_fmt_round
+ * Description: Round v >= 0 for prec decimals before the digits are cut: add half a unit of the
+ *              last place, except on an exact tie with an even last digit (round half to even,
+ *              as the host C library does for 1.25 -> "1.2").
+ * Parameter:   double *v                             value, rounded in place
+ *              int prec                              decimals
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void q9a_fmt_round(double *v, int prec) {
+	double r = FMT_HALF;
+	double scaled = *v;
+	long long k;
+	int i;
+	for (i = 0; i < prec; i++) {
+		r = r / FMT_TEN;
+		scaled = scaled * FMT_TEN;
+	}
+	if (scaled < FMT_EXACT_MAX) {
+		k = (long long)scaled;
+		if (scaled - (double)k == FMT_HALF && (k & 1) == 0) return;
+	}
+	*v = *v + r;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_fmt_fixed
+ * Description: %f text of a finite v >= 0 with prec decimals, rounded half up.
+ * Parameter:   char *out                             receives the text
+ *              const double *pv                      value (by pointer, KNOWN_BUGS 32)
+ *              int prec                              decimals
+ *              int alt                               1: keep the point when prec is 0
+ * Return:      int                                   length of the text
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_fmt_fixed(char *out, const double *pv, int prec, int alt) {
+	double v = *pv;
+	double t;
+	double scale = 1.0;
+	int digits = 1;
+	int n = 0;
+	int i;
+	int d;
+	q9a_fmt_round(&v, prec);
+	while (v / scale >= FMT_TEN) {
+		scale = scale * FMT_TEN;
+		digits = digits + 1;
+	}
+	for (i = 0; i < digits; i++) {
+		t = v / scale;
+		d = q9a_fmt_digit(&t);
+		out[n] = (char)('0' + d);
+		n = n + 1;
+		v = v - d * scale;
+		if (v < 0.0) v = 0.0;
+		scale = scale / FMT_TEN;
+	}
+	if (prec > 0 || alt != 0) {
+		out[n] = '.';
+		n = n + 1;
+	}
+	for (i = 0; i < prec; i++) {
+		v = v * FMT_TEN;
+		d = q9a_fmt_digit(&v);
+		out[n] = (char)('0' + d);
+		n = n + 1;
+		v = v - d;
+	}
+	return n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_fmt_norm
+ * Description: Scale a finite v >= 0 to 1 <= v < 10 and round it to prec decimals.
+ * Parameter:   double *v                             value in, mantissa out
+ *              int prec                              decimals after the point
+ * Return:      int                                   decimal exponent
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_fmt_norm(double *v, int prec) {
+	double x = *v;
+	int e = 0;
+	if (x != 0.0) {
+		while (x >= FMT_TEN) { x = x / FMT_TEN; e = e + 1; }
+		while (x < 1.0) { x = x * FMT_TEN; e = e - 1; }
+	}
+	q9a_fmt_round(&x, prec);
+	if (x >= FMT_TEN) { x = x / FMT_TEN; e = e + 1; }
+	*v = x;
+	return e;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_fmt_exp
+ * Description: %e text of a finite v >= 0: one digit, point, prec decimals, e, sign, exponent.
+ * Parameter:   char *out                             receives the text
+ *              const double *pv                      value (by pointer, KNOWN_BUGS 32)
+ *              int prec                              decimals
+ *              int upper                             1: E instead of e
+ *              int alt                               1: keep the point when prec is 0
+ * Return:      int                                   length of the text
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_fmt_exp(char *out, const double *pv, int prec, int upper, int alt) {
+	char expText[FMT_NUM_LEN];
+	long long ev;
+	double v = *pv;
+	int e = q9a_fmt_norm(&v, prec);
+	int n = 0;
+	int en;
+	int i;
+	int d = q9a_fmt_digit(&v);
+	out[n] = (char)('0' + d);
+	n = n + 1;
+	v = v - d;
+	if (prec > 0 || alt != 0) {
+		out[n] = '.';
+		n = n + 1;
+	}
+	for (i = 0; i < prec; i++) {
+		v = v * FMT_TEN;
+		d = q9a_fmt_digit(&v);
+		out[n] = (char)('0' + d);
+		n = n + 1;
+		v = v - d;
+	}
+	if (upper != 0) out[n] = 'E'; else out[n] = 'e';
+	n = n + 1;
+	if (e < 0) { out[n] = '-'; e = -e; } else out[n] = '+';
+	n = n + 1;
+	ev = e;
+	en = q9a_fmt_u64(expText, &ev, FMT_DEC, 0);
+	for (i = en; i < FMT_EXP_DIGITS; i++) {
+		out[n] = '0';
+		n = n + 1;
+	}
+	for (i = 0; i < en; i++) {
+		out[n] = expText[i];
+		n = n + 1;
+	}
+	return n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_fmt_strip
+ * Description: %g without '#': drop trailing zeros of the fraction and a point left alone,
+ *              in front of an exponent part if there is one.
+ * Parameter:   char *text                            text, changed in place
+ *              int n                                 length
+ * Return:      int                                   new length
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_fmt_strip(char *text, int n) {
+	int point = -1;
+	int expAt = n;
+	int end;
+	int i;
+	for (i = 0; i < n; i++) {
+		if (text[i] == '.') point = i;
+		if (text[i] == 'e' || text[i] == 'E') expAt = i;
+	}
+	if (point < 0) return n;
+	end = expAt;
+	while (end > point + 1 && text[end - 1] == '0') end = end - 1;
+	if (end == point + 1) end = point;
+	for (i = expAt; i < n; i++) {
+		text[end] = text[i];
+		end = end + 1;
+	}
+	return end;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_fmt_double
+ * Description: Text of a double for e E f F g G (without sign); "inf"/"nan" when not finite.
+ * Parameter:   char *out                             receives the text
+ *              const double *pv                      value >= 0 or not finite (by pointer,
+ *                                                    KNOWN_BUGS 32)
+ *              int conv                              conversion letter
+ *              int prec                              precision or FMT_PREC_NONE
+ *              int alt                               '#' flag
+ * Return:      int                                   length of the text
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_fmt_double(char *out, const double *pv, int conv, int prec, int alt) {
+	int upper = conv == 'E' || conv == 'F' || conv == 'G';
+	double v = *pv;
+	double m;
+	int x;
+	int n;
+	if (v != v || v - v != 0.0) {
+		const char *t = "nan";
+		if (v == v) t = "inf";
+		if (upper != 0 && v == v) t = "INF";
+		if (upper != 0 && v != v) t = "NAN";
+		strcpy(out, t);
+		return (int)strlen(t);
+	}
+	if (prec == FMT_PREC_NONE) prec = FMT_PREC_DOUBLE;
+	if (prec > FMT_PREC_MAX) prec = FMT_PREC_MAX;
+	if (conv == 'f' || conv == 'F') {
+		if (v >= FMT_FIXED_MAX) return q9a_fmt_exp(out, &v, prec, upper, alt);
+		return q9a_fmt_fixed(out, &v, prec, alt);
+	}
+	if (conv == 'e' || conv == 'E') return q9a_fmt_exp(out, &v, prec, upper, alt);
+	if (prec == 0) prec = 1;
+	m = v;
+	x = q9a_fmt_norm(&m, prec - 1);
+	if (x < prec && x >= FMT_G_EXP_MIN && v < FMT_FIXED_MAX) n = q9a_fmt_fixed(out, &v, prec - 1 - x, alt);
+	else n = q9a_fmt_exp(out, &v, prec - 1, upper, alt);
+	if (alt == 0) n = q9a_fmt_strip(out, n);
+	return n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_vformat
+ * Description: C89 printf engine: flags - + space 0 #, width and precision (also *), length
+ *              hh h l ll L, conversions d i u o x X p c s n % e E f F g G. Writes to a stream or
+ *              into a string.
+ * Parameter:   FILE *fp                              stream, or NULL for a string
+ *              char *buf                             string (NUL-terminated at the end), or NULL
+ *              const char *fmt                       format
+ *              va_list ap                            arguments
+ * Return:      int                                   characters written
+ *-------------------------------------------------------------------------------------------------*/
 static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 	char *bp = buf;
 	int count = 0;
+	char num[FMT_NUM_LEN];
+	char sign[2];
+	const char *prefix;
+	int flags;
+	int width;
+	int prec;
+	int lenmod;
+	int conv;
+	int n;
+	int zeros;
+	int iv;
+	long long v;
+	double d;
+	void *ptr;
+	void *slot;
+	const char *s;
+	int *countOut;
+
 	while (*fmt != '\0') {
 		if (*fmt != '%') {
-			count += q9a_fmt_emit(fp, &bp, (unsigned char)*fmt++);
-			continue;
-		}
-		fmt++;
-		if (*fmt == '%') {
-			count += q9a_fmt_emit(fp, &bp, '%');
+			count = count + q9a_fmt_emit(fp, &bp, *fmt & FMT_BYTE_MASK);
 			fmt++;
 			continue;
 		}
-		{
-			int zero_pad = 0;
-			int width = 0;
-			if (*fmt == '0') { zero_pad = 1; fmt++; }
+		fmt++;
+		flags = 0;
+		width = 0;
+		prec = FMT_PREC_NONE;
+		lenmod = FMT_LEN_NONE;
+		for (;;) {
+			if (*fmt == '-') flags = flags | FMT_LEFT;
+			else if (*fmt == '+') flags = flags | FMT_PLUS;
+			else if (*fmt == ' ') flags = flags | FMT_SPACE;
+			else if (*fmt == '0') flags = flags | FMT_ZERO;
+			else if (*fmt == '#') flags = flags | FMT_ALT;
+			else break;
+			fmt++;
+		}
+		if (*fmt == '*') {
+			width = va_arg(ap, int);
+			if (width < 0) {
+				flags = flags | FMT_LEFT;
+				width = -width;
+			}
+			fmt++;
+		} else {
 			while (*fmt >= '0' && *fmt <= '9') {
-				width = width * 10 + (*fmt - '0');
+				width = width * FMT_DEC + (*fmt - '0');
 				fmt++;
 			}
-			if (*fmt == 'l') fmt++;
-			if (*fmt == 'd' || *fmt == 'i') {
-				int val = va_arg(ap, int);
-				unsigned long uv;
-				if (val < 0) {
-					count += q9a_fmt_emit(fp, &bp, '-');
-					if (width > 0) width--;
-					uv = (unsigned long)(-(long)val);
-				} else {
-					uv = (unsigned long)val;
+		}
+		if (*fmt == '.') {
+			fmt++;
+			prec = 0;
+			if (*fmt == '*') {
+				prec = va_arg(ap, int);
+				if (prec < 0) prec = FMT_PREC_NONE;
+				fmt++;
+			} else {
+				while (*fmt >= '0' && *fmt <= '9') {
+					prec = prec * FMT_DEC + (*fmt - '0');
+					fmt++;
 				}
-				count += q9a_fmt_uint(fp, &bp, uv, 10, 0, width, zero_pad);
-			} else if (*fmt == 'u') {
-				unsigned int val = (unsigned int)va_arg(ap, int);
-				count += q9a_fmt_uint(fp, &bp, (unsigned long)val, 10, 0, width, zero_pad);
-			} else if (*fmt == 'x' || *fmt == 'X') {
-				unsigned int val = (unsigned int)va_arg(ap, int);
-				count += q9a_fmt_uint(fp, &bp, (unsigned long)val, 16, *fmt == 'X', width, zero_pad);
-			} else if (*fmt == 'o') {
-				unsigned int val = (unsigned int)va_arg(ap, int);
-				count += q9a_fmt_uint(fp, &bp, (unsigned long)val, 8, 0, width, zero_pad);
-			} else if (*fmt == 'p') {
-				void *p = va_arg(ap, void *);
-				count += q9a_fmt_emit(fp, &bp, '0');
-				count += q9a_fmt_emit(fp, &bp, 'x');
-				count += q9a_fmt_uint(fp, &bp, (unsigned long)p, 16, 0, 0, 0);
-			} else if (*fmt == 'c') {
-				int ch = va_arg(ap, int);
-				count += q9a_fmt_emit(fp, &bp, ch);
-			} else if (*fmt == 's') {
-				const char *s = va_arg(ap, char *);
-				int slen;
-				if (s == NULL) s = "(null)";
-				slen = (int)strlen(s);
-				while (slen < width) { count += q9a_fmt_emit(fp, &bp, ' '); width--; }
-				while (*s != '\0') count += q9a_fmt_emit(fp, &bp, (unsigned char)*s++);
 			}
-			if (*fmt != '\0') fmt++;
+		}
+		if (*fmt == 'h') {
+			lenmod = FMT_LEN_SHORT;
+			fmt++;
+			if (*fmt == 'h') {
+				lenmod = FMT_LEN_CHAR;
+				fmt++;
+			}
+		} else if (*fmt == 'l') {
+			fmt++;
+			if (*fmt == 'l') {
+				lenmod = FMT_LEN_LLONG;
+				fmt++;
+			}
+		} else if (*fmt == 'L' || *fmt == 'z' || *fmt == 't' || *fmt == 'j') {
+			fmt++;
+		}
+		conv = *fmt & FMT_BYTE_MASK;
+		if (conv == 0) break;
+		fmt++;
+		if ((flags & FMT_LEFT) != 0) flags = flags & ~FMT_ZERO;
+		sign[0] = 0;
+		sign[1] = 0;
+
+		if (conv == 'd' || conv == 'i') {
+			if (lenmod == FMT_LEN_LLONG) {
+				/* A long long or double argument arrives by value in its 8-byte slot from
+				   compiled callers (CALLEXT); va_arg(ap, long long) would read it as QCC's
+				   internal pointer (KNOWN_BUGS 33). Take the slot and copy its bytes. */
+				slot = va_arg(ap, void *);
+				memcpy(&v, &slot, sizeof(v));
+			} else {
+				iv = va_arg(ap, int);
+				if (lenmod == FMT_LEN_SHORT) {
+					iv = iv & FMT_SHORT_MASK;
+					if ((iv & FMT_SHORT_SIGN) != 0) iv = iv - FMT_SHORT_RANGE;
+				} else if (lenmod == FMT_LEN_CHAR) {
+					iv = iv & FMT_BYTE_MASK;
+					if ((iv & FMT_CHAR_SIGN) != 0) iv = iv - FMT_CHAR_RANGE;
+				}
+				v = iv;
+			}
+			if (v < 0) {
+				sign[0] = '-';
+				v = -v;
+			} else if ((flags & FMT_PLUS) != 0) {
+				sign[0] = '+';
+			} else if ((flags & FMT_SPACE) != 0) {
+				sign[0] = ' ';
+			}
+			n = q9a_fmt_u64(num, &v, FMT_DEC, 0);
+			zeros = 0;
+			if (prec != FMT_PREC_NONE) {
+				flags = flags & ~FMT_ZERO;
+				if (prec > n) zeros = prec - n;
+			} else if (n == 0) {
+				num[0] = '0';
+				n = 1;
+			}
+			count = count + q9a_fmt_field(fp, &bp, sign, num, n, width, flags, zeros);
+		} else if (conv == 'u' || conv == 'o' || conv == 'x' || conv == 'X') {
+			int base = FMT_DEC;
+			if (conv == 'o') base = FMT_OCT;
+			if (conv == 'x' || conv == 'X') base = FMT_HEX;
+			if (lenmod == FMT_LEN_LLONG) {
+				slot = va_arg(ap, void *);   /* KNOWN_BUGS 33, see above */
+				memcpy(&v, &slot, sizeof(v));
+			} else {
+				iv = va_arg(ap, int);
+				if (lenmod == FMT_LEN_SHORT) iv = iv & FMT_SHORT_MASK;
+				else if (lenmod == FMT_LEN_CHAR) iv = iv & FMT_BYTE_MASK;
+				/* zero-extend the 32 bits: (v >> 1) is non-negative, then double it */
+				v = ((long long)((unsigned int)iv >> 1) << 1) | (long long)(iv & 1);
+			}
+			n = q9a_fmt_u64(num, &v, base, conv == 'X');
+			zeros = 0;
+			prefix = "";
+			if ((flags & FMT_ALT) != 0 && base == FMT_HEX && v != 0) {
+				if (conv == 'X') prefix = "0X"; else prefix = "0x";
+			}
+			if (prec != FMT_PREC_NONE) {
+				flags = flags & ~FMT_ZERO;
+				if (prec > n) zeros = prec - n;
+			} else if (n == 0) {
+				num[0] = '0';
+				n = 1;
+			}
+			if ((flags & FMT_ALT) != 0 && base == FMT_OCT && zeros == 0 && (n == 0 || num[0] != '0')) zeros = 1;
+			count = count + q9a_fmt_field(fp, &bp, prefix, num, n, width, flags, zeros);
+		} else if (conv == 'p') {
+			ptr = va_arg(ap, void *);
+			v = 0;
+			memcpy(&v, &ptr, sizeof(ptr));   /* QCC cannot cast a pointer to long long (KNOWN_BUGS 31) */
+			n = q9a_fmt_u64(num, &v, FMT_HEX, 0);
+			if (n == 0) {
+				num[0] = '0';
+				n = 1;
+			}
+			count = count + q9a_fmt_field(fp, &bp, "0x", num, n, width, flags & ~FMT_ZERO, 0);
+		} else if (conv == 'c') {
+			num[0] = (char)va_arg(ap, int);
+			count = count + q9a_fmt_field(fp, &bp, "", num, 1, width, flags & ~FMT_ZERO, 0);
+		} else if (conv == 's') {
+			s = va_arg(ap, char *);
+			if (s == NULL) s = "(null)";
+			n = 0;
+			while (s[n] != '\0' && (prec == FMT_PREC_NONE || n < prec)) n = n + 1;
+			count = count + q9a_fmt_field(fp, &bp, "", s, n, width, flags & ~FMT_ZERO, 0);
+		} else if (conv == 'e' || conv == 'E' || conv == 'f' || conv == 'F' || conv == 'g' || conv == 'G') {
+			slot = va_arg(ap, void *);   /* the double's bits in its slot (KNOWN_BUGS 33) */
+			memcpy(&d, &slot, sizeof(d));
+			if (d < 0.0) {
+				sign[0] = '-';
+				d = -d;
+			} else if ((flags & FMT_PLUS) != 0) {
+				sign[0] = '+';
+			} else if ((flags & FMT_SPACE) != 0) {
+				sign[0] = ' ';
+			}
+			n = q9a_fmt_double(num, &d, conv, prec, (flags & FMT_ALT) != 0);
+			if (num[0] < '0' || num[0] > '9') flags = flags & ~FMT_ZERO;   /* inf, nan */
+			count = count + q9a_fmt_field(fp, &bp, sign, num, n, width, flags, 0);
+		} else if (conv == 'n') {
+			countOut = va_arg(ap, int *);
+			*countOut = count;
+		} else {
+			count = count + q9a_fmt_emit(fp, &bp, conv);   /* %% and unknown letters */
 		}
 	}
 	if (buf != NULL) *bp = '\0';
