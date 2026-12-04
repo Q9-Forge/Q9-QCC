@@ -4,7 +4,9 @@
 
 Stand: 2026-12-03. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
 heißt: `qcir` endet mit `FAIL` oder liefert ein falsches Ergebnis ohne Meldung; diese Fälle
-sind am dringendsten.
+sind am dringendsten. Seit 2026-12-04 nennt ein `FAIL` wenigstens die Stelle: qcc meldet
+`Datei:Zeile: syntax error near '...'` für die Quelldatei. Einen Grund nennt es weiterhin nicht,
+deshalb bleiben diese Einträge **still**.
 
 | # | Konstrukt | Testfall | Ergebnis | Art |
 |---|---|---|---|---|

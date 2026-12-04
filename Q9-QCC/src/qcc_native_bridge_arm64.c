@@ -9,7 +9,7 @@
  *              get the same form. Also copies files with stdio, because the image has no copy
  *              command, and makes a linked module executable.
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.12
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,7 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-04| 0.10| Initial version: Q$Fork/Q$Wait bridge, stdout redirect, stdio file copy  | ada
  * 26-12-04| 0.11| chmod takes the attribute byte of modes.h, as on 68k                     | ada
+ * 26-12-04| 0.12| q9_exec_module_quiet: standard error into a file that is removed again   | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -39,6 +40,7 @@ extern int chmod(const char *name, int mode);
 #define Q9A_MODE_WRITE       2
 #define Q9A_PERM_DEFAULT     0x113   /* owner read/write, group/public read */
 #define Q9_STDOUT_PATH       1
+#define Q9_STDERR_PATH       2
 #define Q9_STANDARD_PATHS    3       /* stdin, stdout, stderr go to the child */
 #define BRIDGE_PARAMS_MAX    4096    /* Q9A_MAX_PARAMS */
 #define BRIDGE_COPY_CHUNK    4096
@@ -139,6 +141,90 @@ int q9_exec_module(const char *module, char **argv, char **environment)
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    q9_bridge_redirect
+ * Description: Connect a standard path to a new file. I$Dup returns the lowest free path, so the
+ *              standard path is closed first and the duplicate of the file takes its number.
+ * Parameter:   int std_path                          standard path (stdout or stderr)
+ *              const char *path                      file to create
+ * Return:      int                                   duplicate of the former standard path for
+ *                                                    q9_bridge_restore, or -1 on an error
+ *-------------------------------------------------------------------------------------------------*/
+static int q9_bridge_redirect(int std_path, const char *path)
+{
+	int file;
+	int saved;
+	int installed;
+	file = q9a_svc4(Q9A_I_CREATE, path, Q9A_MODE_WRITE, Q9A_PERM_DEFAULT, 0);
+	if (file < 0) return -1;
+	saved = q9a_svc2(Q9A_I_DUP, std_path, 0);
+	if (saved < 0) {
+		q9a_svc2(Q9A_I_CLOSE, file, 0);
+		return -1;
+	}
+	q9a_svc2(Q9A_I_CLOSE, std_path, 0);
+	installed = q9a_svc2(Q9A_I_DUP, file, 0);
+	q9a_svc2(Q9A_I_CLOSE, file, 0);
+	if (installed != std_path) {
+		if (installed >= 0) q9a_svc2(Q9A_I_CLOSE, installed, 0);
+		q9a_svc2(Q9A_I_DUP, saved, 0);
+		q9a_svc2(Q9A_I_CLOSE, saved, 0);
+		return -1;
+	}
+	return saved;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9_bridge_restore
+ * Description: Give a standard path back its former target after q9_bridge_redirect.
+ * Parameter:   int std_path                          standard path
+ *              int saved                             duplicate from q9_bridge_redirect
+ * Return:      int                                   0, or -1 on an error
+ *-------------------------------------------------------------------------------------------------*/
+static int q9_bridge_restore(int std_path, int saved)
+{
+	int installed;
+	q9a_svc2(Q9A_I_CLOSE, std_path, 0);
+	installed = q9a_svc2(Q9A_I_DUP, saved, 0);
+	q9a_svc2(Q9A_I_CLOSE, saved, 0);
+	return installed == std_path ? 0 : -1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9_exec_module_outputs
+ * Description: Like q9_exec_module, with standard output and optionally standard error
+ *              redirected into new files.
+ * Parameter:   const char *module                    module name or path
+ *              char **argv                           NULL-terminated argument vector
+ *              char **environment                    passed on to q9_exec_module
+ *              const char *out_path                  file that receives standard output
+ *              const char *err_path                  file that receives standard error, or NULL
+ * Return:      int                                   child exit status, negative on error
+ *-------------------------------------------------------------------------------------------------*/
+static int q9_exec_module_outputs(const char *module, char **argv, char **environment,
+				  const char *out_path, const char *err_path)
+{
+	int saved_out;
+	int saved_err = -1;
+	int result;
+	if (out_path == NULL) return -1;
+	fflush(stdout);
+	fflush(stderr);
+	saved_out = q9_bridge_redirect(Q9_STDOUT_PATH, out_path);
+	if (saved_out < 0) return -1;
+	if (err_path != NULL) {
+		saved_err = q9_bridge_redirect(Q9_STDERR_PATH, err_path);
+		if (saved_err < 0) {
+			q9_bridge_restore(Q9_STDOUT_PATH, saved_out);
+			return -1;
+		}
+	}
+	result = q9_exec_module(module, argv, environment);
+	if (err_path != NULL && q9_bridge_restore(Q9_STDERR_PATH, saved_err) != 0) result = -1;
+	if (q9_bridge_restore(Q9_STDOUT_PATH, saved_out) != 0) result = -1;
+	return result;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    q9_exec_module_stdout
  * Description: Like q9_exec_module, with standard output redirected into a new file.
  * Parameter:   const char *module                    module name or path
@@ -149,28 +235,25 @@ int q9_exec_module(const char *module, char **argv, char **environment)
  *-------------------------------------------------------------------------------------------------*/
 int q9_exec_module_stdout(const char *module, char **argv, char **environment, const char *path)
 {
-	int file;
-	int saved;
-	int installed;
-	int result;
-	if (path == NULL) return -1;
-	fflush(stdout);
-	file = q9a_svc4(Q9A_I_CREATE, path, Q9A_MODE_WRITE, Q9A_PERM_DEFAULT, 0);
-	if (file < 0) return -1;
-	saved = q9a_svc2(Q9A_I_DUP, Q9_STDOUT_PATH, 0);
-	if (saved < 0) {
-		q9a_svc2(Q9A_I_CLOSE, file, 0);
-		return -1;
-	}
-	q9a_svc2(Q9A_I_CLOSE, Q9_STDOUT_PATH, 0);
-	installed = q9a_svc2(Q9A_I_DUP, file, 0);
-	q9a_svc2(Q9A_I_CLOSE, file, 0);
-	if (installed != Q9_STDOUT_PATH) result = -1;
-	else result = q9_exec_module(module, argv, environment);
-	q9a_svc2(Q9A_I_CLOSE, Q9_STDOUT_PATH, 0);
-	installed = q9a_svc2(Q9A_I_DUP, saved, 0);
-	q9a_svc2(Q9A_I_CLOSE, saved, 0);
-	if (installed != Q9_STDOUT_PATH) return -1;
+	return q9_exec_module_outputs(module, argv, environment, path, NULL);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9_exec_module_quiet
+ * Description: Like q9_exec_module_stdout, but standard error is discarded: it goes into
+ *              err_path, which is removed afterwards (the system has no null device).
+ * Parameter:   const char *module                    module name or path
+ *              char **argv                           NULL-terminated argument vector
+ *              char **environment                    passed on to q9_exec_module
+ *              const char *out_path                  file that receives standard output
+ *              const char *err_path                  temporary file for standard error
+ * Return:      int                                   child exit status, negative on error
+ *-------------------------------------------------------------------------------------------------*/
+int q9_exec_module_quiet(const char *module, char **argv, char **environment,
+			 const char *out_path, const char *err_path)
+{
+	int result = q9_exec_module_outputs(module, argv, environment, out_path, err_path);
+	remove(err_path);
 	return result;
 }
 

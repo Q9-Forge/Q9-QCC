@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.44
+ * Version:     0.45
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -27,6 +27,7 @@
  *         |     | putchar (stdio.h) calls the library                                      |
  * 26-12-03| 0.44| Struct copy scratch __structCopySrc/Dst declared as pointers (tag p):    | ada
  *         |     | as int they overlapped on 64-bit targets                                 |
+ * 26-12-04| 0.45| tcErrAt honours #line markers: diagnostics name the source file and line | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
