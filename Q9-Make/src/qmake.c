@@ -6,7 +6,7 @@
  *              [host:], [target:] and [letters:] sections), expands variables, recurses into
  *              SUBDIRS and rebuilds outdated targets.
  * Owner:       afoe / cla
- * Version:     0.21
+ * Version:     0.22
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,6 +21,9 @@
  * 26-11-29| 0.20| Header layout as in all files, function headers                          | cla
  * 26-12-02| 0.21| Configurations composed from [host:], [target:] and [letters:] blocks;   | cla
  *         |     | --dump-config                                                            |
+ * 26-12-04| 0.22| Compilable by QCC for Q9 ARM64: typedefs after their structs, free cast  | ada
+ *         |     | (KNOWN_BUGS 9, 23, 26); on Q9 the configuration's HOST_ARCH must match   |
+ *         |     | the CPU qmake was built for (68k, x86, arm64)                            |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -39,16 +42,17 @@
 #define MAX_DEPTH 16
 #define MAX_CONFIGS 16
 
-typedef struct Variable Variable;
+/* Each typedef follows its struct: QCC cannot yet use a typedef of a struct that is defined
+   later (KNOWN_BUGS 9) or a self-reference through it (KNOWN_BUGS 23). */
 struct Variable { char name[MAX_VAR_NAME]; char value[MAX_COMMAND]; int command_line;
                   int layer; char source[MAX_NAME]; int conflict; char other[MAX_NAME]; };
+typedef struct Variable Variable;
 
-typedef struct Rule Rule;
-typedef struct Recipe Recipe;
 struct Recipe {
-    Recipe *next;
+    struct Recipe *next;
     char command[1];
 };
+typedef struct Recipe Recipe;
 
 struct Rule {
     char target[MAX_NAME];
@@ -56,6 +60,7 @@ struct Rule {
     Recipe *recipes, *last_recipe;
     int dep_count, command_count, state, global_rule, explicit_global_rule;
 };
+typedef struct Rule Rule;
 
 static Rule rules[MAX_RULES];
 static int rule_count, verbosity, dry_run, errors;
@@ -225,6 +230,26 @@ static const char *host_platform(void)
     return "linux";
 #else
     return "unknown";
+#endif
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    host_arch
+ * Description: On Q9, name the CPU qmake was built for; Q9 runs on exactly this (emulated) CPU.
+ *              The preprocessor defines __Q9_ARM64__ or __Q9_X86__ for those targets.
+ * Parameter:   none
+ * Return:      const char *                          "arm64", "x86" or "68k"; "" off Q9
+ *-------------------------------------------------------------------------------------------------*/
+static const char *host_arch(void)
+{
+#if defined(_Q9OS) && defined(__Q9_ARM64__)
+    return "arm64";
+#elif defined(_Q9OS) && defined(__Q9_X86__)
+    return "x86";
+#elif defined(_Q9OS)
+    return "68k";
+#else
+    return "";
 #endif
 }
 
@@ -1135,7 +1160,7 @@ static void reset_description(void)
         Recipe *recipe = rules[i].recipes;
         while (recipe != (Recipe *)0) {
             Recipe *next = recipe->next;
-            free(recipe);
+            free((char *)recipe);   /* stdlib.h: free(char *) (KNOWN_BUGS 26) */
             recipe = next;
         }
     }
@@ -1517,6 +1542,24 @@ static int process_directory(const char *requested_target, int depth)
             if (verbosity > 0)
                 printf("qmake: skipping configuration '%s' (requires host %s; current host: %s)\n",
                        active_section, required_host, host_platform());
+            return 1;
+        }
+    }
+    {
+        /* On Q9 the CPU decides too: a Q9/68k configuration must not run on Q9/ARM64. Other
+           hosts keep comparing the platform only. */
+        const char *required_arch = variable_value("HOST_ARCH");
+        if (host_arch()[0] != '\0' && required_arch[0] != '\0' &&
+            strcmp(required_arch, host_arch()) != 0) {
+            if (selected_section[0] != '\0') {
+                fprintf(stderr,
+                        "qmake: configuration '%s' requires host CPU '%s' (current host CPU: '%s')\n",
+                        active_section, required_arch, host_arch());
+                return 0;
+            }
+            if (verbosity > 0)
+                printf("qmake: skipping configuration '%s' (requires host CPU %s; current host CPU: %s)\n",
+                       active_section, required_arch, host_arch());
             return 1;
         }
     }

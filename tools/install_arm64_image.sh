@@ -6,10 +6,11 @@
 #              Q9 itself. Every tool is compiled on the host with qcc --target Q9-ARM64 (the same
 #              sources as the host tools), then the headers, the ARM64 C library and the driver
 #              configuration are copied:
-#                /dd/CMDS      qcc qcpp qcir qirarm64 qoarm64 qrarm64 qlarm64
+#                /dd/CMDS      qcc qcpp qcir qirarm64 qoarm64 qrarm64 qlarm64 qmake
 #                /dd/DEFS/Q9   Q9-DEFS/include
 #                /dd/LIBS/Q9   q9_start.r qclib.l (Q9-QCLIB/arm64/build)
-#                /dd/SYS       qcc.conf (target Q9-ARM64)
+#                /dd/SYS       qcc.conf (target Q9-ARM64), qmake.conf (Q9-Make/toolchains)
+#                /dd/CMDS_QCC  output directory of qmake -P MQM (created empty)
 #              The driver also starts del and makdir; they come with the system tools (Q9-Tools)
 #              and are only checked here.
 #              Usage: tools/install_arm64_image.sh [DD directory] [CPU]
@@ -18,7 +19,7 @@
 #              The DD directory must not be in use by a running emulator.
 #              Exit status: 0 installed, 1 a tool did not build, 2 setup error.
 # Owner:       afoe / cla
-# Version:     0.10
+# Version:     0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -27,6 +28,7 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-04| 0.10| Initial version                                                          | ada
+# 26-12-04| 0.11| qmake (Q9-Make with the ARM64 platform adapter), qmake.conf, CMDS_QCC    | ada
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -49,6 +51,7 @@ TOOLS=(
 	"qoarm64    Q9-BACKEND-ARM64/q9-qoarm64/src/qoarm64.c"
 	"qrarm64    Q9-BACKEND-ARM64/q9-qrarm64/src/qrarm64.c"
 	"qlarm64    Q9-BACKEND-ARM64/q9-qlarm64/src/qlarm64.c"
+	"qmake      Q9-Make/src/qmake_arm64.c"
 )
 
 #-------------------------------------------------------------------------------------------------
@@ -71,7 +74,7 @@ if command -v pgrep >/dev/null 2>&1 && pgrep -f "q9-dhf,root=$(cd "$DD" && pwd)"
 	die "an emulator is running with $DD as its /dd; stop it first"
 fi
 
-mkdir -p "$DD/CMDS" "$DD/DEFS/Q9" "$DD/LIBS/Q9" "$DD/SYS" || die "cannot create directories in $DD"
+mkdir -p "$DD/CMDS" "$DD/CMDS_QCC" "$DD/DEFS/Q9" "$DD/LIBS/Q9" "$DD/SYS" || die "cannot create directories in $DD"
 
 failed=0
 cd "$REPO/Q9-QCC" || die "cannot enter $REPO/Q9-QCC"
@@ -90,6 +93,7 @@ done
 
 cp -R "$DEFS/." "$DD/DEFS/Q9/" || die "cannot copy the headers"
 cp "$LIB/q9_start.r" "$LIB/qclib.l" "$DD/LIBS/Q9/" || die "cannot copy the C library"
+cp "$REPO/Q9-Make/toolchains/qmake.conf" "$DD/SYS/qmake.conf" || die "cannot copy qmake.conf"
 cat > "$DD/SYS/qcc.conf" <<EOF || die "cannot write qcc.conf"
 [global]
 target=Q9-ARM64

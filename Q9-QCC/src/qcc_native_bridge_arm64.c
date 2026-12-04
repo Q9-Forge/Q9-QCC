@@ -9,7 +9,7 @@
  *              get the same form. Also copies files with stdio, because the image has no copy
  *              command, and makes a linked module executable.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,10 +18,12 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-04| 0.10| Initial version: Q$Fork/Q$Wait bridge, stdout redirect, stdio file copy  | ada
+ * 26-12-04| 0.11| chmod takes the attribute byte of modes.h, as on 68k                     | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <string.h>
+#include <modes.h>
 
 extern int q9a_svc2(int code, int a, int b);
 extern int q9a_svc2_pi(int code, const void *a, int b);
@@ -40,7 +42,7 @@ extern int chmod(const char *name, int mode);
 #define Q9_STANDARD_PATHS    3       /* stdin, stdout, stderr go to the child */
 #define BRIDGE_PARAMS_MAX    4096    /* Q9A_MAX_PARAMS */
 #define BRIDGE_COPY_CHUNK    4096
-#define BRIDGE_EXEC_MODE     0755    /* rwxr-xr-x for a linked module */
+#define BRIDGE_EXEC_MODE     (S_IREAD | S_IWRITE | S_IEXEC | S_IOREAD | S_IOEXEC)  /* linked module */
 
 /* struct q9a_fork_request of the ARM64 kernel ABI (abi.h): 32 bytes. */
 struct q9_fork_request {
