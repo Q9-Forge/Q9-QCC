@@ -22,10 +22,12 @@ Das Skript übersetzt jedes Werkzeug mit `qcc --target Q9-ARM64 --stack 64K` und
 
 | Pfad | Inhalt |
 |---|---|
-| `/dd/CMDS` | `qcc qcpp qcir qirarm64 qoarm64 qrarm64 qlarm64`. `qcir` ist der erzeugte Parser `qcc_p.c` |
+| `/dd/CMDS` | `qcc qcpp qcir qirarm64 qoarm64 qrarm64 qlarm64 qmake`. `qcir` ist der erzeugte Parser `qcc_p.c` |
 | `/dd/DEFS/Q9` | `Q9-DEFS/include` |
 | `/dd/LIBS/Q9` | `q9_start.r`, `qclib.l` aus `Q9-QCLIB/arm64/build` |
 | `/dd/SYS/qcc.conf` | Ziel `Q9-ARM64` und die Werkzeugnamen |
+| `/dd/SYS/qmake.conf` | `Q9-Make/toolchains/qmake.conf` |
+| `/dd/CMDS_QCC` | leer; Ausgabeverzeichnis von `qmake -P MQM` |
 
 Der Treiber startet außerdem `del` und `makdir` aus den Systemwerkzeugen (Q9-Tools). Seine
 temporären Dateien liegen in `build/qcc-tmp` unter dem aktuellen Datenverzeichnis.
@@ -49,6 +51,21 @@ Der ARM64-Kernel von Q9-OS braucht diese Änderungen:
   Quelltext mit ihrer Nummer aus [KNOWN_BUGS_de.md](KNOWN_BUGS_de.md) markiert; sie wird entfernt,
   sobald der Eintrag behoben ist.
 
+## qmake
+
+`qmake` (Q9-Make mit `src/platform_arm64.c`) läuft auf Q9 ARM64. Es liest `./q9makefile`, sein
+Konfigurationsverzeichnis ist `/dd/SYS`. Die Konfiguration für Q9 ARM64 ist `[MQM]` (Systembuchstabe
+M, Ausgabe nach `/dd/CMDS_QCC`); `[AQM]`, `[LQM]` und `[RQM]` bauen von macOS und Linux aus für Q9
+ARM64. Auf Q9 vergleicht qmake zusätzlich `HOST_ARCH` mit der CPU, für die es gebaut ist, ein
+Q9/68k-Abschnitt wird auf Q9 ARM64 also übersprungen. Eine Rezeptzeile darf Befehle enthalten, die mit `&&`
+verknüpft sind, aber keine Pipes, Umleitungen oder Shell-Variablen. Die Projektdateien des SDK sind
+noch für eine Host-Shell geschrieben (`PATH=...`, `mkdir -p`) und brauchen erst Q9-Abschnitte, bevor
+sie auf Q9 laufen.
+
+qmake liest die Änderungszeiten aus dem Dateideskriptor (I$GetStt SS_FD, minutengenau), auch auf
+dem DHF-Host-Dateisystem. Eine Ausgabe-Erfassung gibt es noch nicht (kein `tmpfile`), die Befehle
+laufen sichtbar.
+
 ## Bekannte Grenzen
 
 - Die Stufen brauchen `--stack 64K` (Parser und Backend arbeiten tief rekursiv).
@@ -56,3 +73,9 @@ Der ARM64-Kernel von Q9-OS braucht diese Änderungen:
   clang-Code passen bei diesen Typen deshalb nicht zusammen (KNOWN_BUGS 24, 27, 33).
 - Ein Programm kann höchstens 64 Speicherblöcke gleichzeitig halten, weil jedes `malloc` ein
   eigener Kernel-Block ist.
+- Dateirechte: Programme nutzen wie auf 68k das Attributbyte aus `modes.h`; `stat` liest es aus dem
+  Dateideskriptor. Der Kernel erwartet ein Rechte-Wort mit einer Gruppe. Die Bibliothek gibt der
+  Gruppe die öffentlichen Rechte, weil das Attributbyte keine Gruppe kennt.
+- Der Kernel hat keinen Umbenennen-Dienst. `rename` kopiert die Datei innerhalb ihres Verzeichnisses
+  (die Attribute bleiben, Änderungs- und Erstellungsdatum werden neu gesetzt) und löscht die alte; Verzeichnisse lassen
+  sich nicht umbenennen.

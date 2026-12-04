@@ -6,7 +6,7 @@
 #              conflicts, precedence of an explicit section, and the equivalence of
 #              toolchains/qmake.blocks.conf with toolchains/qmake.conf.
 # Owner:       afoe / cla
-# Version:     0.10
+# Version:     0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -15,6 +15,7 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-02| 0.10| Initial version                                                          | cla
+# 26-12-04| 0.11| Q9 ARM64 configurations AQM, LQM, RQM, MQM in the equivalence check     | ada
 #---------+-----+--------------------------------------------------------------------------+------
 
 #-------------------------------------------------------------------------------------------------
@@ -90,7 +91,7 @@ cp "$here/toolchains/qmake.conf" old/qmake.conf
 cp "$here/toolchains/qmake.blocks.conf" new/qmake.conf
 export Q9SDK=/SDK EXT_CC=/ext/cc EXT_DEFS=/ext/defs EXT_LIBS=/ext/libs
 checked=0
-for name in ACA ACI ICI LGL RGR HGH WCW AQQ IQQ LQQ RQQ WQQ QQQ AQP LQP WQP PQP QQP LQV QMQ; do
+for name in ACA ACI ICI LGL RGR HGH WCW AQQ IQQ LQQ RQQ WQQ QQQ AQP LQP WQP PQP QQP LQV QMQ AQM LQM RQM MQM; do
     "$qmake" -C old --dump-config -P "$name" > "old_$name.txt" 2>&1 || fail "old $name"
     "$qmake" -C new --dump-config -P "$name" > "new_$name.txt" 2>&1 || fail "new $name"
     while IFS= read -r line; do
@@ -98,6 +99,6 @@ for name in ACA ACI ICI LGL RGR HGH WCW AQQ IQQ LQQ RQQ WQQ QQQ AQP LQP WQP PQP 
     done < "old_$name.txt"
     checked=$((checked + 1))
 done
-[ "$checked" -eq 20 ] || fail "expected 20 equivalent configurations"
+[ "$checked" -eq 24 ] || fail "expected 24 equivalent configurations"
 echo "qmake blocks test: OK ($checked configurations equivalent)"
 

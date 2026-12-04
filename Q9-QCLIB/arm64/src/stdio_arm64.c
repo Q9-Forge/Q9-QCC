@@ -6,7 +6,7 @@
  *              Q9-OS ARM64 I/O system calls (Q9A_I_OPEN, Q9A_I_CREATE, Q9A_I_READ, Q9A_I_WRITE,
  *              Q9A_I_SEEK, Q9A_I_CLOSE).
  * Owner:       afoe / cla
- * Version:     0.12
+ * Version:     0.13
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,6 +17,7 @@
  * 26-12-03| 0.10| Initial ARM64 stdio runtime                                              | agy
  * 26-12-03| 0.11| fread/fwrite split blocks into calls of at most Q9A_IO_MAX bytes        | ada
  * 26-12-04| 0.12| printf: flags, * width/precision, hh h ll, e f g, 64-bit and %p digits   | ada
+ * 26-12-04| 0.13| tmpfile: placeholder returning NULL, as in the 68k library              | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
@@ -872,6 +873,17 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 	}
 	if (buf != NULL) *bp = '\0';
 	return count;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tmpfile
+ * Description: Temporary files are not provided yet (no deletion on close in the file
+ *              managers); callers must handle NULL, as with the 68k library.
+ * Parameter:   void
+ * Return:      FILE *                                always NULL
+ *-------------------------------------------------------------------------------------------------*/
+FILE *tmpfile(void) {
+	return NULL;
 }
 
 int fprintf(FILE *fp, const char *fmt, ...) {

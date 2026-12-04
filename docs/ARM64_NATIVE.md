@@ -22,10 +22,12 @@ The script compiles every tool with `qcc --target Q9-ARM64 --stack 64K` and inst
 
 | Path | Content |
 |---|---|
-| `/dd/CMDS` | `qcc qcpp qcir qirarm64 qoarm64 qrarm64 qlarm64`. `qcir` is the generated parser `qcc_p.c` |
+| `/dd/CMDS` | `qcc qcpp qcir qirarm64 qoarm64 qrarm64 qlarm64 qmake`. `qcir` is the generated parser `qcc_p.c` |
 | `/dd/DEFS/Q9` | `Q9-DEFS/include` |
 | `/dd/LIBS/Q9` | `q9_start.r`, `qclib.l` from `Q9-QCLIB/arm64/build` |
 | `/dd/SYS/qcc.conf` | target `Q9-ARM64` and its tool names |
+| `/dd/SYS/qmake.conf` | `Q9-Make/toolchains/qmake.conf` |
+| `/dd/CMDS_QCC` | empty; output directory of `qmake -P MQM` |
 
 The driver also starts `del` and `makdir` from the system tools (Q9-Tools). Its temporary files
 go to `build/qcc-tmp` below the current data directory.
@@ -47,6 +49,19 @@ The Q9-OS ARM64 kernel needs these changes:
 - The tool sources stay plain C, with workarounds for QCC gaps. Each workaround is marked in the
   source with its number in [KNOWN_BUGS.md](KNOWN_BUGS.md); remove it once the entry is fixed.
 
+## qmake
+
+`qmake` (Q9-Make with `src/platform_arm64.c`) runs on Q9 ARM64. It reads `./q9makefile`, and its
+configuration directory is `/dd/SYS`. The configuration for Q9 ARM64 is `[MQM]` (system letter M,
+output to `/dd/CMDS_QCC`); `[AQM]`, `[LQM]` and `[RQM]` build for Q9 ARM64 from macOS and Linux.
+On Q9, qmake also compares `HOST_ARCH` with the CPU it was built for, so a Q9/68k section is
+skipped on Q9 ARM64. A recipe line may contain commands joined by `&&`, but no
+pipes, redirection or shell variables. The project files of the SDK are still written for a host
+shell (`PATH=...`, `mkdir -p`), so they need Q9 sections before they run on Q9.
+
+qmake takes modification times from the file descriptor (I$GetStt SS_FD, to the minute), also on
+the DHF host filesystem. There is no output capture yet (no `tmpfile`), so commands run visibly.
+
 ## Known limits
 
 - Stages need `--stack 64K` (the parser and the backend recurse deeply).
@@ -54,3 +69,8 @@ The Q9-OS ARM64 kernel needs these changes:
   code therefore do not interoperate for these types (KNOWN_BUGS 24, 27, 33).
 - A program can hold at most 64 allocations at a time, because each `malloc` is a kernel
   memory block.
+- File permissions: programs use the attribute byte of `modes.h`, as on 68k; `stat` reads it from
+  the file descriptor. The kernel takes a permission word with a group class. The library gives
+  the group the public rights, because the attribute byte has no group.
+- The kernel has no rename service. `rename` copies the file within its directory (attributes
+  kept, change and creation dates set anew) and deletes the old one; directories cannot be renamed.
