@@ -5,7 +5,7 @@
  *              optimizer, the assembler and the linker as one configurable pipeline, either on a
  *              development host or natively on Q9.
  * Owner:       afoe / cla
- * Version:     0.32
+ * Version:     0.34
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -26,6 +26,11 @@
  * 26-12-02| 0.31| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
  * 26-12-04| 0.32| Native Q9-ARM64 stages (qirarm64/qrarm64/qlarm64 arguments), child       | ada
  *         |     | environment renamed (stdlib.h defines _environ), bridge file copy        |
+ * 26-12-04| 0.33| After a qcir error, preprocess once more with #line markers and run qcir  | ada
+ *         |     | again, so its messages name the source file and line; the first run's   |
+ *         |     | messages are discarded (host, Q9 ARM64). Successful runs are unchanged.  |
+ * 26-12-04| 0.34| Without -o the module is output.mod next to the C file (before: the     | ada
+ *         |     | tmpdir on the host, the current directory on Q9); -o=FILE as -o FILE    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -80,6 +85,24 @@ static int q9_host_exec(const char *module, char **args)
 #else
 #define TEXT 128
 #define COMMAND_SIZE 512
+#endif
+
+/* Error locations. Normal runs preprocess without #line markers: with them the IR grows many
+ * times over and the objects change. After a qcir error the driver preprocesses once more with
+ * markers into QCC_LINES_INPUT and runs qcir again, so that its messages name the source file and
+ * line. The first run's messages only name the preprocessor output; they are discarded where the
+ * driver can redirect standard error (host, Q9 ARM64), through QCC_DISCARD_FILE on Q9. */
+#define QCC_LINES_INPUT "input_lines.i"
+/* Name of the linked module without -o; it is written next to the C file. */
+#define QCC_DEFAULT_MODULE "output.mod"
+#define QCC_DISCARD_FILE "qcir_first.err"
+#if !defined(QCC_NATIVE) || defined(QCC_NATIVE_ARM64)
+#define QCC_SYNTAX_RETRY 1
+#endif
+#if defined(_WIN32) || defined(_WIN64)
+#define QCC_DISCARD_STDERR " 2>NUL"
+#else
+#define QCC_DISCARD_STDERR " 2>/dev/null"
 #endif
 
 /* Host and Q9 use different command names for the small file operations
@@ -305,6 +328,26 @@ static void fwd_slashes(char *s)
 static void copy_text(char *dst, const char *src) { strncpy(dst, src, TEXT - 1); dst[TEXT - 1] = '\0'; }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    default_module_path
+ * Description: Path of the linked module without -o: QCC_DEFAULT_MODULE in the directory of the
+ *              C file (the current directory when the file name has no directory part).
+ * Parameter:   const char *input                     C source path
+ *              char *out                             result, TEXT bytes
+ * Return:      int                                   0, or -1 when the path is too long
+ *-------------------------------------------------------------------------------------------------*/
+static int default_module_path(const char *input, char *out)
+{
+	int i;
+	int dir_len = -1;
+	for (i = 0; input[i] != '\0'; i++)
+		if (input[i] == '/' || input[i] == '\\') dir_len = i;
+	if (dir_len + 1 + (int)strlen(QCC_DEFAULT_MODULE) >= TEXT) return -1;
+	for (i = 0; i <= dir_len; i++) out[i] = input[i];
+	strcpy(out + dir_len + 1, QCC_DEFAULT_MODULE);
+	return 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    is_standalone_module
  * Description: Check whether the generated IR defines a standalone module (device driver or
  *              file manager) that has its own root psect and must not be linked with the
@@ -350,7 +393,8 @@ static void usage(const char *name)
 	printf("  --dry-run        show the pipeline only\n  --print-config   show the configuration\n");
 	printf("  --emit-ir        stop after Q9 stack IR\n  --tmpdir DIR     intermediate directory\n");
 	printf("  -g               emit source line information\n");
-	printf("  --keep           keep intermediate files\n  -o FILE          output file\n");
+	printf("  --keep           keep intermediate files\n");
+	printf("  -o FILE, -o=FILE output file (module default: output.mod next to the C file)\n");
 	printf("  --stack SIZE     module stack size (default: 8K), e.g. 512K\n");
 	printf("  --largedata      large data model for big programs\n");
 	printf("  -E               preprocess only\n  -S               generate assembly only\n  -c               generate object file only\n");
@@ -585,6 +629,7 @@ int main(int argc, char **argv)
 			else { copy_text(output, argv[++i]); fwd_slashes(output); }
 			continue;
 		}
+		if (strncmp(argv[i], "-o=", 3) == 0) { copy_text(output, argv[i] + 3); fwd_slashes(output); continue; }
 		if (strncmp(argv[i], "-mcpu=", 6) == 0) {
 			copy_text(cpu, argv[i] + 6);
 			continue;
@@ -619,6 +664,14 @@ int main(int argc, char **argv)
 		char command[COMMAND_SIZE];
 		#endif
 		const char *input = argv[argc - 1];
+		/* 1 after a qcir error: preprocess again with #line markers into QCC_LINES_INPUT. */
+		int lines_retry = 0;
+		const char *cpp_name;
+		if (output[0] == '\0' && !preprocess_only && !emit_ir && !assembly_only && !object_only &&
+		    default_module_path(input, output) != 0) {
+			fprintf(stderr, "qcc: path of the C file too long for %s\n", QCC_DEFAULT_MODULE);
+			return 2;
+		}
 		#if defined(QCC_NATIVE)
 		{
 			char input_i[TEXT]; char output_ir[TEXT];
@@ -658,6 +711,11 @@ int main(int argc, char **argv)
 			#endif
 		}
 		/*--- stage 1: preprocessor --------------------------------------------------------*/
+		#if defined(QCC_SYNTAX_RETRY)
+preprocess:
+		#endif
+		if (lines_retry) cpp_name = QCC_LINES_INPUT;
+		else cpp_name = "input.i";
 		#if defined(QCC_NATIVE)
 		{
 			char *qcpp_argv[72];
@@ -672,11 +730,11 @@ int main(int argc, char **argv)
 			if (inc_base == NULL || inc_base[0] == '\0')
 				inc_base = "/dd/DEFS/Q9";
 			sprintf(qcpp_include, "-I%s", inc_base);
-			sprintf(qcpp_output, "%s/input.i", tmpdir);
+			sprintf(qcpp_output, "%s/%s", tmpdir, cpp_name);
 			qcpp_argv[0] = (char *)qcpp_module;
-			qcpp_argv[1] = "-v";
-			cpp_n = 2;
-			if (source_debug) qcpp_argv[cpp_n++] = "-lines";
+			cpp_n = 1;
+			if (!lines_retry) qcpp_argv[cpp_n++] = "-v";
+			if (source_debug || lines_retry) qcpp_argv[cpp_n++] = "-lines";
 			qcpp_argv[cpp_n++] = qcpp_include;
 			if (strcmp(target, "Q9-ARM64") == 0) qcpp_argv[cpp_n++] = "-D__Q9_ARM64__=1";
             for (cpp_i = 0; cpp_i < cpp_count; cpp_i++) qcpp_argv[cpp_n++] = cpp_options[cpp_i];
@@ -697,9 +755,9 @@ int main(int argc, char **argv)
             if (!inc_base || !inc_base[0]) inc_base = "../Q9-DEFS/include";
             if (strlen(inc_base) >= sizeof(cpp_include) - 3) { fprintf(stderr, "qcc: include path too long\n"); return 2; }
             sprintf(cpp_include, "-I%s", inc_base);
-            sprintf(cpp_output, "%s/input.i", tmpdir);
+            sprintf(cpp_output, "%s/%s", tmpdir, cpp_name);
             cpp_argv[cpp_n++] = qcpp;
-            if (source_debug) cpp_argv[cpp_n++] = "-lines";
+            if (source_debug || lines_retry) cpp_argv[cpp_n++] = "-lines";
             for (cpp_i = 0; cpp_i < cpp_count; cpp_i++) cpp_argv[cpp_n++] = cpp_options[cpp_i];
             cpp_argv[cpp_n++] = cpp_include;
             cpp_argv[cpp_n++] = "-I../Q9-DEFS/include";
@@ -745,7 +803,8 @@ int main(int argc, char **argv)
 			char qcir_input[TEXT];
 			char qcir_response[TEXT];
 			char qcir_output[TEXT];
-			sprintf(qcir_input, "%s/input.i", tmpdir);
+			int qcir_status;
+			sprintf(qcir_input, "%s/%s", tmpdir, cpp_name);
 			sprintf(qcir_response, "@%s", qcir_input);
 			if (emit_ir && output[0] != '\0') sprintf(qcir_output, "%s", output);
 			else sprintf(qcir_output, "%s/output.ir", tmpdir);
@@ -757,16 +816,33 @@ int main(int argc, char **argv)
 			qcir_argv[0] = (char *)qcir;
 			qcir_argv[1] = qcir_response;
 			qcir_argv[2] = NULL;
-			if (q9_exec_stdout(qcir, qcir_argv, qcir_output) != 0) {
+			#if defined(QCC_NATIVE_ARM64)
+			if (!source_debug && !lines_retry) {
+				char qcir_errors[TEXT];
+				sprintf(qcir_errors, "%s/%s", tmpdir, QCC_DISCARD_FILE);
+				qcir_status = q9_exec_module_quiet(qcir, qcir_argv, q9_child_environ, qcir_output,
+								   qcir_errors);
+			} else
+			#endif
+			qcir_status = q9_exec_stdout(qcir, qcir_argv, qcir_output);
+			if (qcir_status != 0 || lines_retry) {
+				#if defined(QCC_SYNTAX_RETRY)
+				if (!source_debug && !lines_retry) { lines_retry = 1; goto preprocess; }
+				#endif
 				fprintf(stderr, "qcc: qcir failed\n");
 				return 4;
 			}
 		}
 		#else
-		sprintf(command, "%s @%s/input.i > %s/output.ir", qcir, tmpdir, tmpdir);
+		sprintf(command, "%s @%s/%s > %s/output.ir%s", qcir, tmpdir, cpp_name, tmpdir,
+			(!source_debug && !lines_retry) ? QCC_DISCARD_STDERR : "");
 		#endif
 		#if !defined(QCC_NATIVE)
-		if (q9_system(command) != 0) { fprintf(stderr, "qcc: qcir failed\n"); return 4; }
+		if (q9_system(command) != 0 || lines_retry) {
+			if (!source_debug && !lines_retry) { lines_retry = 1; goto preprocess; }
+			fprintf(stderr, "qcc: qcir failed\n");
+			return 4;
+		}
 		#endif
 		if (emit_ir) {
 			if (output[0] != '\0') {

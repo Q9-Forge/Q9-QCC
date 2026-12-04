@@ -4,7 +4,9 @@
 
 Status: 2026-12-03. Each entry was checked with `qcir` and `tools/qccvm.py`. A **silent**
 failure means that `qcir` ends with `FAIL` or produces a wrong result without a message;
-these are the most urgent.
+these are the most urgent. Since 2026-12-04 a `FAIL` at least names the place: qcc reports
+`file:line: syntax error near '...'` for the source file. It still gives no reason, so these
+entries stay **silent**.
 
 | # | Construct | Reproducer | Result | Kind |
 |---|---|---|---|---|

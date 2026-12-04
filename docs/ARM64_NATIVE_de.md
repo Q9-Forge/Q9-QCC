@@ -6,6 +6,10 @@ Der Compiler läuft auf Q9 ARM64 selbst. `qcc -o hello hello.c` in der Q9-Shell 
 Programm, das sofort startet. Modul, Objektdatei (`-c`) und Assembler (`-S`) sind byte-gleich
 mit dem, was der Host-`qcc --target Q9-ARM64` aus derselben Quelle erzeugt.
 
+`-o=hello` wirkt wie `-o hello`. Ohne `-o` heißt das Modul `output.mod` und liegt neben der
+C-Datei. qcc gibt den Pfad des Moduls aus. Fehler nennen die Quelldatei und die Zeile, zum
+Beispiel `dir_arm64.h:33: syntax error near '...'` oder `hello.c:4:8: unknown variable 'x'`.
+
 ## In ein Image installieren
 
 ```sh

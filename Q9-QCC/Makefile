@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of the qcc compiler driver.
 # Owner:       afoe / cla
-# Version:     0.30
+# Version:     0.31
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -13,6 +13,9 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-09-11| 0.10| Initial version: host build and smoke test                                 | afoe
 # 26-11-29| 0.30| Header layout as in all files                                              | cla
+# 26-12-04| 0.31| Error locations: syntax and semantic errors name the source file and    | ada
+#         |     | line, with one message each. Default module output.mod next to the C    |
+#         |     | file, and -o=FILE                                                        |
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -53,6 +56,18 @@ test: $(TARGET)
 	@test -s build/qcc-test/result.r
 	@$(TARGET) -o build/qcc-test/result.mod tests/smoke.c >/dev/null
 	@test -s build/qcc-test/result.mod
+	@! $(TARGET) -o build/qcc-test/error.mod tests/syntax_error.c 2>build/qcc-test/syntax.err
+	@grep -q '^tests/syntax_error.c:29: syntax error near .return 0;' build/qcc-test/syntax.err
+	@test "$$(grep -c 'syntax error' build/qcc-test/syntax.err)" -eq 1
+	@! $(TARGET) -o build/qcc-test/error.mod tests/semantic_error.c 2>build/qcc-test/semantic.err
+	@grep -q "^tests/semantic_error.c:28:[0-9]*: unknown variable 'undefined_value'" build/qcc-test/semantic.err
+	@test "$$(grep -c 'unknown variable' build/qcc-test/semantic.err)" -eq 1
+	@rm -f tests/output.mod
+	@$(TARGET) tests/smoke.c | grep -q '^tests/output.mod$$'
+	@test -s tests/output.mod
+	@rm -f tests/output.mod
+	@$(TARGET) -o=build/qcc-test/equals.mod tests/smoke.c | grep -q '^build/qcc-test/equals.mod$$'
+	@test -s build/qcc-test/equals.mod
 	@echo 'qcc smoke test: OK'
 
 clean:

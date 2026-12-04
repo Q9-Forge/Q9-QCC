@@ -8,7 +8,7 @@
 //              options and repetitions save and restore the input position on failure, so the
 //              generated code has no committed boundary of the flat table.
 // Owner:       afoe / cla
-// Version:     1.70
+// Version:     1.80
 //
 // This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 //
@@ -27,6 +27,8 @@
 //         |     | texts in English                                                         |
 //         |     | Generated C parsers carry the Q9-Forge repository line                   |
 // 26-12-01| 1.70| CHECK AFTER <rule> CALL <name>: semantic check at parse time            | ada
+// 26-12-04| 1.80| C parsers with actions report a syntax error on stderr: file and line of | ada
+//         |     | the furthest point reached (#line markers honoured) and the text there  |
 //---------+-----+--------------------------------------------------------------------------+------
 #include <stdio.h>
 #include <string.h>
@@ -44,6 +46,7 @@
 #define AST_MAX_RULES	512
 #define AST_TEXT_LEN	40
 #define AST_STACK_MAX	256
+#define SYNTAX_EXCERPT_MAX	40	// characters of input quoted in a syntax error message
 #define GEN_NAME_LEN	64
 
 enum AstKind { AST_SEQ, AST_ALT, AST_OPT, AST_REP, AST_TS, AST_RNG, AST_NTS };
@@ -1289,7 +1292,8 @@ static void genNodeC(FILE* fp, int id, int failLabel, int lexical) {
 //-------------------------------------------------------------------------------------------------
 // Function:    genParserC
 // Description: Generate the complete C parser <base>_p.c: helpers, action routines, one function
-//              per rule and main().
+//              per rule and main(). With actions, every successful rule records the furthest
+//              input position; on FAIL main() reports that position on stderr.
 // Parameter:   const char* path                      output file
 // Return:      int                                   1 on success
 //-------------------------------------------------------------------------------------------------
@@ -1361,6 +1365,11 @@ int genParserC(const char* path) {
 		// "OK", allowing a build chain to consume incorrect code. Declare it
 		// only when actions exist so action-free grammars remain byte-identical.
 		fprintf(fp, "static int actionErrors = 0;\t/* incremented by ACTION routines; != 0 => exit status 1 */\n");
+		/* 2026-12-04: a bare "FAIL" gave no hint where the input was rejected.
+		   Every successful rule now records how far it got; on FAIL the parser
+		   reports that position. Like actionErrors, only grammars with actions
+		   get it, so action-free grammars stay byte-identical. */
+		fprintf(fp, "static const char* parserFarthest;\t/* furthest end of a successful rule */\n");
 	}
 	fprintf(fp, "\n");
 	if (lexActive) {
@@ -1436,6 +1445,21 @@ int genParserC(const char* path) {
 		fprintf(fp, "typedef struct { int id; const char* start; const char* end; } ActionLogEntry;\n");
 		fprintf(fp, R"Q9SRC(static int sourceLocAt(const char* at, int* lineOut, char* fileOut, int fileCap) { const char* q = parserInputStart; int line = 1, marked = 0; fileOut[0] = 0; while (q < at && *q) { if ((q == parserInputStart || q[-1] == '\n') && strncmp(q, "#line ", 6) == 0) { int n = 0; q += 6; while (*q == ' ' || *q == '\t') q++; while (*q >= '0' && *q <= '9') { if (n < 214748364) n = n * 10 + (*q - '0'); q++; } while (*q == ' ' || *q == '\t') q++; if (*q == '"') { int k = 0; q++; while (*q && *q != '"' && *q != '\n') { char c = *q++; if (c == '\\' && *q) c = *q++; if (k + 1 < fileCap) fileOut[k++] = c; } fileOut[k] = 0; if (*q == '"') q++; marked = 1; } while (*q && *q != '\n') q++; if (*q) q++; if (n > 0) line = n; continue; } if (*q++ == '\n') line++; } *lineOut = line; return marked; }
 )Q9SRC");
+		/* Syntax error report: the furthest point any rule reached, after
+		   whitespace and comments, is where the input stopped matching. */
+		fprintf(fp, "#define SYNTAX_EXCERPT_MAX %d\n", SYNTAX_EXCERPT_MAX);
+		fprintf(fp, "static void syntaxErrorReport(const char* name) {\n");
+		fprintf(fp, "\tint line, k; char file[512];\n");
+		fprintf(fp, "\tp = parserFarthest;\n");
+		if (lexActive) fprintf(fp, "\tws();\n");
+		fprintf(fp, R"Q9SRC(	if (sourceLocAt(p, &line, file, sizeof(file))) fprintf(stderr, "%%s:%%d: syntax error", file, line);
+	else fprintf(stderr, "%%s:%%d: syntax error", name, line);
+	if (*p == '\0') { fprintf(stderr, " at end of input\n"); return; }
+	fprintf(stderr, " near '");
+	for (k = 0; k < SYNTAX_EXCERPT_MAX && p[k] != '\0' && p[k] != '\n'; k++) fprintf(stderr, "%%c", p[k]);
+	fprintf(stderr, "'\n");
+}
+)Q9SRC");
 		fprintf(fp, "static ActionLogEntry* actionLog;\nstatic int actionLogCap;\n");
 		fprintf(fp, "static void actionLogDispatch(int id, const char* start, const char* end);\n");
 		fprintf(fp, "static void actionLogPush(int id, const char* start, const char* end) {\n");
@@ -1489,6 +1513,7 @@ int genParserC(const char* path) {
 			fprintf(fp, "\tactionLogPush(%d, entry, p);\t/* ACTION AFTER %s */\n",
 				r, rules[r].name);
 		}
+		if (routinesCCnt > 0) fprintf(fp, "\tif (p > parserFarthest) parserFarthest = p;\n");
 		fprintf(fp, "\treturn 1;\n");
 		fprintf(fp, "L%d:\tp = entry; actionLogLen = entryLog;\n", fail);
 		fprintf(fp, "\treturn 0;\n}\n\n");
@@ -1522,6 +1547,7 @@ int genParserC(const char* path) {
 	/* Both branches above set p; one assignment here covers both file and
 	   command-line input cases. */
 	fprintf(fp, "\tparserInputStart = p;\n");
+	if (routinesCCnt > 0) fprintf(fp, "\tparserFarthest = p;\n");
 	// Replay actions only AFTER complete input success; only then can no logged
 	// action belong to a rejected backtracking path. An action error makes the
 	// run fail even when the grammar recognized the complete input.
@@ -1545,6 +1571,8 @@ int genParserC(const char* path) {
 		fprintf(fp, "\tif (p_%s() && *p == '\\0') {%s printf(\"OK\\n\"); QCC_OUTPUT_FLUSH(); return 0; }\n",
 			cName, afterParse);
 	}
+	if (routinesCCnt > 0)
+		fprintf(fp, "\tif (*argv[1] == '@') syntaxErrorReport(argv[1] + 1); else syntaxErrorReport(\"input\");\n");
 	fprintf(fp, "\tprintf(\"FAIL\\n\"); QCC_OUTPUT_FLUSH();\n\treturn 1;\n}\n");
 	fclose(fp);
 	return 1;
