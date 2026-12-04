@@ -7,7 +7,7 @@
  *              into a file with I$Create/I$Dup, as the ARM64 shell does. Every ARM64 program reads
  *              its arguments from one blank-separated parameter line (start_c.c), so all stages
  *              get the same form. Also copies files with stdio, because the image has no copy
- *              command.
+ *              command, and makes a linked module executable.
  * Owner:       afoe / cla
  * Version:     0.10
  *
@@ -27,6 +27,7 @@ extern int q9a_svc2(int code, int a, int b);
 extern int q9a_svc2_pi(int code, const void *a, int b);
 extern int q9a_svc2_x1(int code, int a, int b, int *x1out);
 extern int q9a_svc4(int code, const void *a, int b, int c, int d);
+extern int chmod(const char *name, int mode);
 
 #define Q9A_FORK             40      /* x0 fork request; returns PID or negative error */
 #define Q9A_WAIT             66      /* x0 PID, x1 timeout (0 = indefinite); x0 PID, x1 status */
@@ -39,6 +40,7 @@ extern int q9a_svc4(int code, const void *a, int b, int c, int d);
 #define Q9_STANDARD_PATHS    3       /* stdin, stdout, stderr go to the child */
 #define BRIDGE_PARAMS_MAX    4096    /* Q9A_MAX_PARAMS */
 #define BRIDGE_COPY_CHUNK    4096
+#define BRIDGE_EXEC_MODE     0755    /* rwxr-xr-x for a linked module */
 
 /* struct q9a_fork_request of the ARM64 kernel ABI (abi.h): 32 bytes. */
 struct q9_fork_request {
@@ -201,3 +203,15 @@ static int q9_native_copy(const char *source, const char *destination)
 	return failed;
 }
 #define QCC_NATIVE_FILE_COPY 1
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9_native_executable
+ * Description: Make a linked module executable (the linker creates it with fopen, which grants
+ *              read and write only).
+ * Parameter:   const char *path                      module file
+ * Return:      int                                   0 on success, -1 on error
+ *-------------------------------------------------------------------------------------------------*/
+static int q9_native_executable(const char *path)
+{
+	return chmod(path, BRIDGE_EXEC_MODE);
+}

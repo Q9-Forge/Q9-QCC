@@ -5,7 +5,7 @@
  *              unlinkx, unlink, stat, q9_stat_mode, chmod, rename, and core _os_* I/O calls.
  *              Matches the Q9-OS/kernel/kernel_arm64 ABI 0xa647 (svc #0, x8 service number).
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -14,6 +14,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-03| 0.10| Initial OS-9/POSIX filesystem wrappers for Q9-QCLIB/arm64                | agy
+ * 26-12-04| 0.11| chmod passes the attributes (POSIX mode mapped to the attribute byte)    | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
@@ -24,6 +25,21 @@
 extern int q9a_svc2(int code, int a, int b);
 extern int q9a_svc2_pi(int code, const void *a, int b);
 extern int q9a_svc3_ipi(int code, int a, const void *b, int c);
+extern int q9a_svc3(int code, int a, int b, int c);
+
+/* POSIX permission bits and the attribute bits of the file system (I$SetStt SS_ATTR). */
+#define POSIX_OWNER_READ   0400
+#define POSIX_OWNER_WRITE  0200
+#define POSIX_OWNER_EXEC   0100
+#define POSIX_OTHER_READ   0004
+#define POSIX_OTHER_WRITE  0002
+#define POSIX_OTHER_EXEC   0001
+#define Q9_ATTR_READ       0x01
+#define Q9_ATTR_WRITE      0x02
+#define Q9_ATTR_EXEC       0x04
+#define Q9_ATTR_PUB_READ   0x08
+#define Q9_ATTR_PUB_WRITE  0x10
+#define Q9_ATTR_PUB_EXEC   0x20
 
 #define Q9A_I_OPEN    0x84
 #define Q9A_I_CHDIR   0x86
@@ -71,12 +87,18 @@ int stat(const char *name, struct stat *out) {
 int chmod(const char *name, int mode) {
 	int fd;
 	int rc;
+	int attr = 0;
 	if (name == NULL) return -1;
+	if ((mode & POSIX_OWNER_READ) != 0) attr = attr | Q9_ATTR_READ;
+	if ((mode & POSIX_OWNER_WRITE) != 0) attr = attr | Q9_ATTR_WRITE;
+	if ((mode & POSIX_OWNER_EXEC) != 0) attr = attr | Q9_ATTR_EXEC;
+	if ((mode & POSIX_OTHER_READ) != 0) attr = attr | Q9_ATTR_PUB_READ;
+	if ((mode & POSIX_OTHER_WRITE) != 0) attr = attr | Q9_ATTR_PUB_WRITE;
+	if ((mode & POSIX_OTHER_EXEC) != 0) attr = attr | Q9_ATTR_PUB_EXEC;
 	fd = q9a_svc2_pi(Q9A_I_OPEN, name, 2);
 	if (fd < 0) fd = q9a_svc2_pi(Q9A_I_OPEN, name, 1);
 	if (fd < 0) return -1;
-	rc = q9a_svc2(Q9A_I_SETSTT, fd, Q9A_SS_ATTR);
-	(void)mode;
+	rc = q9a_svc3(Q9A_I_SETSTT, fd, Q9A_SS_ATTR, attr);   /* attributes in x2 */
 	q9a_svc2(Q9A_I_CLOSE, fd, 0);
 	return rc < 0 ? -1 : 0;
 }

@@ -209,24 +209,26 @@ static int q9_exec_stdout(const char *module, char **argv, const char *path)
  * Description: Remove up to five temporary files with the del command. NULL entries are
  *              skipped, so the file of a stage that did not run (for example output.opt.s68k
  *              without optimizer) is never passed to del and cannot make it fail.
- * Parameter:   const char *f1 .. f5                  file names or NULL
+ * Parameter:   int quiet                             1: no message for a missing file (del -q)
+ *              const char *f1 .. f5                  file names or NULL
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void q9_remove_files(const char *f1, const char *f2, const char *f3, const char *f4, const char *f5)
+static void q9_remove_files(int quiet, const char *f1, const char *f2, const char *f3, const char *f4, const char *f5)
 {
-	char *del_argv[7];
+	char *del_argv[8];
 	const char *files[5];
 	int i;
 	int n;
 	files[0] = f1; files[1] = f2; files[2] = f3; files[3] = f4; files[4] = f5;
 	del_argv[0] = "del";
 	n = 1;
+	if (quiet != 0) del_argv[n++] = "-q";
 	for (i = 0; i < 5; i++) {
 		if (files[i] != NULL)
 			del_argv[n++] = (char *)files[i];
 	}
 	del_argv[n] = NULL;
-	if (n > 1)
+	if (n > 1 + quiet)
 		q9_exec_argv("del", del_argv);
 }
 
@@ -630,7 +632,7 @@ int main(int argc, char **argv)
 			sprintf(output_s, "%s/output.s68k", tmpdir);
 			sprintf(output_opt, "%s/output.opt.s68k", tmpdir);
 			sprintf(output_r, "%s/output.r", tmpdir);
-			q9_remove_files(input_i, output_ir, output_s, output_opt, output_r);
+			q9_remove_files(1, input_i, output_ir, output_s, output_opt, output_r);   /* usually absent */
 		}
 		#endif
 		/*--- create the temporary directory -----------------------------------------------*/
@@ -728,7 +730,7 @@ int main(int argc, char **argv)
 				{
 					char input_i[TEXT];
 					sprintf(input_i, "%s/input.i", tmpdir);
-					q9_remove_files(input_i, NULL, NULL, NULL, NULL);
+					q9_remove_files(0, input_i, NULL, NULL, NULL, NULL);
 				}
 				#else
 				sprintf(command, "%s %s/input.i", QCC_REMOVE, tmpdir); q9_system(command);
@@ -785,7 +787,7 @@ int main(int argc, char **argv)
 				{
 					char input_i[TEXT];
 					sprintf(input_i, "%s/input.i", tmpdir);
-					q9_remove_files(input_i, NULL, NULL, NULL, NULL);
+					q9_remove_files(0, input_i, NULL, NULL, NULL, NULL);
 				}
 				#else
 				sprintf(command, "%s %s/input.i", QCC_REMOVE, tmpdir); q9_system(command);
@@ -891,7 +893,7 @@ int main(int argc, char **argv)
 					char input_i[TEXT]; char output_ir[TEXT];
 					sprintf(input_i, "%s/input.i", tmpdir);
 					sprintf(output_ir, "%s/output.ir", tmpdir);
-					q9_remove_files(input_i, output_ir, NULL, NULL, NULL);
+					q9_remove_files(0, input_i, output_ir, NULL, NULL, NULL);
 				}
 				#else
 				sprintf(command, "%s %s/input.i %s/output.ir", QCC_REMOVE, tmpdir, tmpdir); q9_system(command);
@@ -997,6 +999,9 @@ int main(int argc, char **argv)
 					fprintf(stderr, "qcc: qlarm64 failed\n");
 					return 4;
 				}
+				#if defined(QCC_NATIVE_ARM64)
+				q9_native_executable(output[0] != '\0' ? output : "output.mod");
+				#endif
 			} else {
 			stage_argv[sidx++] = (char *)linker;
 			if (!standalone) stage_argv[sidx++] = cstart_path;
@@ -1101,9 +1106,9 @@ int main(int argc, char **argv)
 				 * passing a nonexistent name would make del fail. */
 				if (optimizer[0] != '\0') {
 					sprintf(output_opt, "%s/output.opt.s68k", tmpdir);
-					q9_remove_files(input_i, output_ir, output_s68k, output_opt, output_r);
+					q9_remove_files(0, input_i, output_ir, output_s68k, output_opt, output_r);
 				} else {
-					q9_remove_files(input_i, output_ir, output_s68k, output_r, NULL);
+					q9_remove_files(0, input_i, output_ir, output_s68k, output_r, NULL);
 				}
 			}
 			#else
