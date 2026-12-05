@@ -1,5 +1,7 @@
 # q9-qcpp – C preprocessor of the Q9 tool chain
 
+[Deutsche Version](README_de.md)
+
 Executable: **`qcpp`**
 
 ```
@@ -68,6 +70,11 @@ prototype branch. `-nopredef` removes all four target macros.
   only, array sizes as literals, fixed tables instead of `malloc`, strings in
   an interning pool. QCC therefore compiles qcpp itself. There is deliberately
   no second version in full C or C++.
+- **Source and string storage grows on demand.** Source text and interned
+  strings use separately allocated 4 KiB blocks. The virtual limits are 16 MiB
+  for source text and 4 MiB for strings; only blocks that are used occupy heap
+  memory. Interned strings stay inside one block, so pointers returned by the
+  pool remain contiguous and stable.
 - **Output into a file, diagnostics on standard output**, in the format
   `qcpp: <file>:<line>: <text>`, like the other QCC stages.
 - **Abort at model limits instead of guessing.** A full table, an unknown

@@ -6,7 +6,7 @@
  *              extension and the Q9 directives #defos, #defmodul, #org and #section. Usage: qcpp
  *              [options] <input.c> <output.i>
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.21
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,6 +21,7 @@
  * 26-09-22| 0.13| Passthrough of #defos and #defmodul                                      | afoe
  * 26-11-29| 0.20| Header layout as in all files, function headers, comments and messages   | cla
  *         |     | in English                                                               |
+ * 26-12-05| 0.21| Allocate source text and interned strings in reusable 4 KiB blocks       | luc
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* --------------------------------------------------------------- libc ---- */
@@ -31,12 +32,18 @@
 /* Array sizes must be literals because QCC's constSize accepts only numbers
    and + - *. The mirror values below carry the same limits for range checks;
    selfCheck() compares both through sizeof so they cannot drift unnoticed. */
-#define POOL_MAX 524288
-static char pool[POOL_MAX];
+#define BLOCK_SIZE 4096
+#define BLOCK_SHIFT 12
+#define BLOCK_MASK 4095
+
+#define POOL_MAX 4194304
+#define POOL_BLOCKS 1024
+static char *poolBlocks[1024];
 static int poolTop;
 
-#define SRC_MAX 2097152
-static char srcArena[SRC_MAX];
+#define SRC_MAX 16777216
+#define SRC_BLOCKS 4096
+static char *srcBlocks[4096];
 static int srcTop;
 
 #define FILE_MAX 512
@@ -258,6 +265,47 @@ static int strLen(const char *s)
 }
 
 /* ================================================================= Pool === */
+static void fatal(const char *msg, const char *detail);
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    poolByte
+ * Description: Reads one byte from the virtual interned string pool.
+ * Parameter:   int idx                               Virtual pool index
+ * Return:      int                                   Byte value
+ *-------------------------------------------------------------------------------------------------*/
+static int poolByte(int idx)
+{
+	int block;
+	char *data;
+	block = idx >> BLOCK_SHIFT;
+	data = poolBlocks[block];
+	if (data == 0)
+		return 0;
+	return data[idx & BLOCK_MASK] & 255;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    poolStore
+ * Description: Stores one byte in a lazily allocated pool block.
+ * Parameter:   int idx                               Virtual pool index
+ *              int value                             Byte value
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void poolStore(int idx, int value)
+{
+	int block;
+	char *data;
+	block = idx >> BLOCK_SHIFT;
+	data = poolBlocks[block];
+	if (data == 0) {
+		data = malloc(BLOCK_SIZE);
+		poolBlocks[block] = data;
+		if (data == 0)
+			fatal("out of memory for string pool", "");
+	}
+	data[idx & BLOCK_MASK] = value;
+}
+
 /*-------------------------------------------------------------------------------------------------
  * Function:    poolAt
  * Description: Returns a pointer into the interned string pool.
@@ -266,7 +314,17 @@ static int strLen(const char *s)
  *-------------------------------------------------------------------------------------------------*/
 static char *poolAt(int idx)
 {
-	return &pool[idx];
+	int block;
+	char *data;
+	block = idx >> BLOCK_SHIFT;
+	data = poolBlocks[block];
+	if (data == 0) {
+		data = malloc(BLOCK_SIZE);
+		poolBlocks[block] = data;
+		if (data == 0)
+			fatal("out of memory for string pool", "");
+	}
+	return &data[idx & BLOCK_MASK];
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -282,16 +340,14 @@ static int poolEq(int idx, const char *s)
 
 	i = 0;
 	while (s[i] != 0) {
-		if (pool[idx + i] != s[i])
+		if (poolByte(idx + i) != (s[i] & 255))
 			return 0;
 		i++;
 	}
-	if (pool[idx + i] != 0)
+	if (poolByte(idx + i) != 0)
 		return 0;
 	return 1;
 }
-
-static void fatal(const char *msg, const char *detail);
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    internN
@@ -321,24 +377,28 @@ static int internN(const char *s, int n)
 		idx = hashText[e - 1];
 		same = 1;
 		for (j = 0; j < n; j++) {
-			if (pool[idx + j] != s[j]) {
+			if (poolByte(idx + j) != (s[j] & 255)) {
 				same = 0;
 				j = n;
 			}
 		}
-		if (same && pool[idx + n] == 0)
+		if (same && poolByte(idx + n) == 0)
 			return idx;
 		e = hashNext[e - 1];
 	}
 
-	if (poolTop + n + 1 >= POOL_MAX)
+	if (n + 1 > BLOCK_SIZE)
+		fatal("interned string exceeds block size", "");
+	if ((poolTop & BLOCK_MASK) + n + 1 > BLOCK_SIZE)
+		poolTop = poolTop + BLOCK_SIZE - (poolTop & BLOCK_MASK);
+	if (poolTop + n + 1 > POOL_MAX)
 		fatal("character pool full (POOL_MAX)", "");
 	if (hashN >= HASH_MAX)
 		fatal("name table full (HASH_MAX)", "");
 	idx = poolTop;
 	for (j = 0; j < n; j++)
-		pool[idx + j] = s[j];
-	pool[idx + n] = 0;
+		poolStore(idx + j, s[j]);
+	poolStore(idx + n, 0);
 	poolTop = poolTop + n + 1;
 
 	hashText[hashN] = idx;
@@ -422,6 +482,45 @@ static int dirOfPath(const char *path)
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    srcByte
+ * Description: Reads one byte from the virtual source arena.
+ * Parameter:   int idx                               Virtual source offset
+ * Return:      int                                   Byte value
+ *-------------------------------------------------------------------------------------------------*/
+static int srcByte(int idx)
+{
+	int block;
+	char *data;
+	block = idx >> BLOCK_SHIFT;
+	data = srcBlocks[block];
+	if (data == 0)
+		return 0;
+	return data[idx & BLOCK_MASK] & 255;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    srcStore
+ * Description: Stores one byte in a lazily allocated source block.
+ * Parameter:   int idx                               Virtual source offset
+ *              int value                             Byte value
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void srcStore(int idx, int value)
+{
+	int block;
+	char *data;
+	block = idx >> BLOCK_SHIFT;
+	data = srcBlocks[block];
+	if (data == 0) {
+		data = malloc(BLOCK_SIZE);
+		srcBlocks[block] = data;
+		if (data == 0)
+			fatal("out of memory for source arena", "");
+	}
+	data[idx & BLOCK_MASK] = value;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    fileLoad
  * Description: Loads one source file into the shared source arena and registers its include
  *              metadata.
@@ -431,8 +530,10 @@ static int dirOfPath(const char *path)
 static int fileLoad(const char *path)
 {
 	FILE *fp;
+	char chunk[4096];
 	int got;
 	int want;
+	int i;
 	int start;
 	int id;
 
@@ -452,9 +553,11 @@ static int fileLoad(const char *path)
 		want = SRC_MAX - srcTop;
 		if (want > 4096)
 			want = 4096;
-		got = fread(&srcArena[srcTop], 1, want, fp);
+		got = fread(chunk, 1, want, fp);
 		if (got <= 0)
 			got = 0;
+		for (i = 0; i < got; i++)
+			srcStore(srcTop + i, chunk[i]);
 		srcTop = srcTop + got;
 		if (got < want)
 			break;
@@ -534,16 +637,16 @@ static int rdPeek(void)
 			pkLine = line;
 			return -1;
 		}
-		c = srcArena[p] & 255;
-		if (c == 92 && p + 1 < end && srcArena[p + 1] == 10) {
+		c = srcByte(p);
+		if (c == 92 && p + 1 < end && srcByte(p + 1) == 10) {
 			p = p + 2;
 			line++;
 			continue;
 		}
 		/* "\" + CR + LF (DOS) and "\" + CR alone (Q9). */
-		if (c == 92 && p + 1 < end && srcArena[p + 1] == 13) {
+		if (c == 92 && p + 1 < end && srcByte(p + 1) == 13) {
 			p = p + 2;
-			if (p < end && srcArena[p] == 10)
+			if (p < end && srcByte(p) == 10)
 				p = p + 1;
 			line++;
 			continue;
@@ -555,7 +658,7 @@ static int rdPeek(void)
 		/* Report CR and CR+LF as LF; see the lexer comment above. */
 		pkCh = 10;
 		pkPos = p + 1;
-		if (pkPos < end && srcArena[pkPos] == 10)
+		if (pkPos < end && srcByte(pkPos) == 10)
 			pkPos = pkPos + 1;
 		pkLine = line + 1;
 		return 10;
@@ -1367,9 +1470,9 @@ static void substitute(int m, int nargs, int line, int file, int leadWs)
 				fatal("## does not yield a single token: ",
 				      poolAt(exText[last]));
 			exKind[last] = TK_OTHER;
-			if (isAlphaCh(pool[exText[last]] & 255))
+			if (isAlphaCh(poolByte(exText[last])))
 				exKind[last] = TK_ID;
-			else if (isDigitCh(pool[exText[last]] & 255))
+			else if (isDigitCh(poolByte(exText[last])))
 				exKind[last] = TK_NUM;
 			if (p >= 0) {
 				/* Append the remaining argument tokens. */
@@ -2426,7 +2529,7 @@ static void outTok(void)
 		lastLine = tkLine;
 	}
 
-	c0 = pool[tkText] & 255;
+	c0 = poolByte(tkText);
 	needSpace = 0;
 	if (tkWs)
 		needSpace = 1;
@@ -3650,10 +3753,14 @@ static void selfCheck(void)
 
 	slot = (int)sizeof(pbKind) / PB_MAX;    /* Size of one int slot */
 
-	if ((int)sizeof(pool) != POOL_MAX)
-		fatal("internal error: POOL_MAX does not match pool[]", "");
-	if ((int)sizeof(srcArena) != SRC_MAX)
-		fatal("internal error: SRC_MAX does not match srcArena[]", "");
+	if ((int)sizeof(poolBlocks) / (int)sizeof(poolBlocks[0]) != POOL_BLOCKS)
+		fatal("internal error: POOL_BLOCKS does not match poolBlocks[]", "");
+	if ((int)sizeof(srcBlocks) / (int)sizeof(srcBlocks[0]) != SRC_BLOCKS)
+		fatal("internal error: SRC_BLOCKS does not match srcBlocks[]", "");
+	if (POOL_BLOCKS * BLOCK_SIZE != POOL_MAX)
+		fatal("internal error: POOL_MAX does not match pool blocks", "");
+	if (SRC_BLOCKS * BLOCK_SIZE != SRC_MAX)
+		fatal("internal error: SRC_MAX does not match source blocks", "");
 	if ((int)sizeof(pbKind) != PB_MAX * slot)
 		fatal("internal error: PB_MAX does not match pbKind[]", "");
 	if ((int)sizeof(mtKind) != MT_MAX * slot)
