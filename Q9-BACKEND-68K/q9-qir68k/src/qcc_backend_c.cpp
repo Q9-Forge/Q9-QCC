@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.63
+ * Version:     0.64
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -26,8 +26,10 @@
  *         |     | stack instead of d7, so a library callback may call the library (bug 14) |
  * 26-12-05| 0.63| IR table in malloc blocks of 4096 lines instead of a static table of     | cla
  *         |     | 163840 lines: no fixed limit, no large contiguous allocation             |
+ * 26-12-05| 0.64| Stream function bodies from the IR file                                  | luc
  *---------+-----+--------------------------------------------------------------------------+------
  */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -174,10 +176,8 @@ static int initAddrIdx[MAX_INITADDR];
 static char* initAddrSym[MAX_INITADDR];
 static int initAddrCount;
 
-/* The IR table grows in blocks of IR_BLOCK_LINES instructions taken from malloc. A block is
-   never moved or freed, so pointers into it stay valid, and no large contiguous allocation is
-   needed (the former static table of MAX_IR_LINES entries was 8.75 MB on the 68k and still too
-   small for the self-translated qcir). Access only through irAt(). */
+/* Instructions are retained in blocks for the metadata pass or one function.
+   resetIR() reuses these blocks in the next phase. */
 #define IR_BLOCK_SHIFT  12
 #define IR_BLOCK_LINES  (1 << IR_BLOCK_SHIFT)
 #define IR_BLOCK_MASK   (IR_BLOCK_LINES - 1)
@@ -185,20 +185,14 @@ static int initAddrCount;
 static Instr* irBlocks[MAX_IR_BLOCKS];
 static int irBlockCount = 0;
 
-/* Text pool for arguments of all IR lines (see the Instr comment).
-   Sized from real data rather than guessed: SourceQCC/ebnf.tc (12,220 IR
-   lines) needs 109 KB of argument text, while codegen.tc (16,469 lines) needs
-   162 KB, or about 9 bytes per line. At MAX_IR_LINES=65536 this projects to
-   about 0.6 MB; 1 MB leaves more than 60% headroom. Exhaustion is reported
-   loudly with fatal(), like the other backend capacity limits, rather than
-   being silently truncated.
-   2026-12-01: the projection did not hold. The self-hosted qcir (qcc_p.c,
-   about 150,000 IR lines) needed 1,009,984 of the 1,048,576 bytes, and the
-   next frontend extension exhausted the pool. The pool now consists of
-   chunks of ARG_POOL_CHUNK bytes taken from malloc when needed: no fixed
-   limit, and a small program needs one chunk instead of a static megabyte.
-   A chunk is never freed or moved, so the pointers into it stay valid. */
-#define ARG_POOL_CHUNK  262144
+/* Operand chunks have the same lifetime as the current instruction table. */
+#define ARG_POOL_CHUNK  16384
+typedef struct {
+	char* next;
+	char data[ARG_POOL_CHUNK];
+} ArgChunk;
+static ArgChunk* argChunks;
+static ArgChunk* argChunkCurrent;
 static char* argPool;          /* current chunk, 0 before the first operand */
 static int  argPoolUsed;       /* bytes used in the current chunk */
 /* Target for unused argument slots; see the Instr comment. */
@@ -247,13 +241,22 @@ static char* argIntern(const char* tok, int irLine)
 	len = (int)strlen(tok);
 	if (len > ARG_LEN - 1) len = ARG_LEN - 1;   /* as formerly strncpy(.., ARG_LEN-1) */
 	if (argPool == 0 || argPoolUsed + len + 1 > ARG_POOL_CHUNK) {
-		argPool = (char*)malloc(ARG_POOL_CHUNK);
-		if (argPool == 0) {
-			sprintf(msg, "IR line %d: out of memory for the argument text pool", irLine);
-			fatal(msg);
-		}
-		argPoolUsed = 0;
-	}
+        ArgChunk* chunk;
+        chunk = argChunkCurrent ? (ArgChunk*)argChunkCurrent->next : argChunks;
+        if (!chunk) {
+            chunk = (ArgChunk*)malloc(sizeof(ArgChunk));
+            if (!chunk) {
+                sprintf(msg, "IR line %d: out of memory for the argument text pool", irLine);
+                fatal(msg);
+            }
+            chunk->next = 0;
+            if (argChunkCurrent) argChunkCurrent->next = (char*)chunk;
+            else argChunks = chunk;
+        }
+        argChunkCurrent = chunk;
+        argPool = chunk->data;
+        argPoolUsed = 0;
+    }
 	dst = &argPool[argPoolUsed];
 	memcpy(dst, tok, len);   /* No (size_t) cast: QCC does not yet support "(unsigned)" without "int"; implicit conversion is sufficient. */
 	dst[len] = '\0';
@@ -925,14 +928,81 @@ static const char* resolvePtrExpr(const char* tok, char* buf)
 	return buf;
 }
 
+/* Offsets and source line numbers are retained in definition order. */
+static int64_t functionOffsets[MAX_FUNCS];
+static int functionLines[MAX_FUNCS];
+static int functionOffsetCount;
+static int functionHighest[MAX_FUNCS];
+static int functionArrayBytes[MAX_FUNCS];
+static FILE* irFile;
+
 /*-------------------------------------------------------------------------------------------------
- * Function:    readIR
- * Description: Read an IR file into ir[]; operands are interned in the argument pool and "k+nP"
- *              operands resolved at reading time.
- * Parameter:   const char* path                      IR file
+ * Function:    resetIR
+ * Description: Reset instruction and operand storage for reuse by the next function.
+ * Parameter:   none
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void readIR(const char* path) {
+static void resetIR(void) {
+    irCount = 0;
+    argChunkCurrent = 0;
+    argPool = 0;
+    argPoolUsed = 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    scanFrameInstruction
+ * Description: Collect local slot and array sizes while scanning a function body.
+ * Parameter:   const char* op                        instruction opcode
+ *              int line                              source line
+ *              int index                             function definition index
+ * Return:      int                                   nonzero if the instruction was consumed
+ *-------------------------------------------------------------------------------------------------*/
+static int scanFrameInstruction(const char* op, int line, int index) {
+    char* args[MAX_ARGS];
+    char ptrBuf[32];
+    char* tok;
+    int argc = 0;
+    int slot;
+    int len;
+    int align;
+    int size;
+    int isArray = strcmp(op, "LARRAY") == 0;
+    if (!isArray && strcmp(op, "LOADL") != 0 && strcmp(op, "STOREL") != 0 &&
+        strcmp(op, "LOADC") != 0 && strcmp(op, "STOREC") != 0 &&
+        strcmp(op, "LOADLH") != 0 && strcmp(op, "STORELH") != 0 &&
+        strcmp(op, "LOADP") != 0 && strcmp(op, "STOREP") != 0 &&
+        strcmp(op, "ADDRL") != 0 && strcmp(op, "VASTART") != 0 &&
+        strcmp(op, "VAARG") != 0) return 0;
+    while ((tok = strtok(NULL, " \t\r\n")) != 0) {
+        if (argc < MAX_ARGS) args[argc] = tok;
+        argc++;
+    }
+    if (argc > 0) {
+        slot = number(resolvePtrExpr(args[0], ptrBuf), line);
+        if (slot < 0) fatal("negative local slot");
+        if (slot > functionHighest[index]) functionHighest[index] = slot;
+    }
+    if (isArray) {
+        if (argc != 3) fatal("invalid LARRAY");
+        len = number(resolvePtrExpr(args[2], ptrBuf), line);
+        if (len <= 0) fatal("LARRAY length must be positive");
+        size = tagSize(args[1]);
+        align = size == 1 ? 1 : 2;
+        functionArrayBytes[index] = (functionArrayBytes[index] + align - 1) & ~(align - 1);
+        functionArrayBytes[index] += len * size;
+    }
+    return 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    readIR
+ * Description: Read permanent directives on the first pass or one function on the second pass.
+ *              Resolve pointer-size operands and record positions before function markers.
+ * Parameter:   const char* path                      IR file on the first pass
+ *              int functionIndex                    function index, or -1 on the first pass
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void readIR(const char* path, int functionIndex) {
 	char ptrBuf[32];
 	FILE* fp;
 	char raw[LINE_LEN];
@@ -941,15 +1011,60 @@ static void readIR(const char* path) {
 	Instr* insP;
 	char msg[300];
 	int ai;
+    int inFunction = 0;
+    int64_t markerOffset = -1;
+    int markerLine = 0;
+    int64_t offset;
 
-	fp = fopen(path, "r");
-	if (!fp) { sprintf(msg, "cannot read IR: %s", path); fatal(msg); }
-	while (fgets(raw, sizeof(raw), fp)) {
+    if (functionIndex < 0) {
+        fp = fopen(path, "r");
+        if (!fp) { sprintf(msg, "cannot read IR: %s", path); fatal(msg); }
+        irFile = fp;
+    } else {
+        fp = irFile;
+        if (fseek(fp, functionOffsets[functionIndex], SEEK_SET) != 0) fatal("cannot seek IR");
+        line = functionLines[functionIndex] - 1;
+    }
+    for (;;) {
+        offset = (int64_t)ftell(fp);
+        if (offset < 0) fatal("cannot locate IR position");
+        if (!fgets(raw, sizeof(raw), fp)) break;
 		line++;
 		tok = strtok(raw, " \t\r\n");
 		if (!tok || tok[0] == '#') continue;
 		if (tok[0] == ';' && strncmp(tok, ";@Q9SRC", 7) != 0) continue;
 		if (strcmp(tok, "OK") == 0 || strcmp(tok, "FAIL") == 0) continue;
+        if (functionIndex < 0) {
+            if (inFunction && strcmp(tok, ";@Q9SRC") == 0) continue;
+            if (strcmp(tok, ";@Q9SRC") == 0) {
+                if (markerOffset < 0) { markerOffset = offset; markerLine = line; }
+            } else {
+                if (strcmp(tok, "FUNC") == 0) {
+                    if (functionOffsetCount >= MAX_FUNCS) fatal("too many functions");
+                    functionHighest[functionOffsetCount] = -1;
+                    functionArrayBytes[functionOffsetCount] = 0;
+                    functionOffsets[functionOffsetCount] = markerOffset >= 0 ? markerOffset : offset;
+                    functionLines[functionOffsetCount++] = markerOffset >= 0 ? markerLine : line;
+                    inFunction = 1;
+                }
+                markerOffset = -1;
+            }
+            if (inFunction && functionOffsetCount > 0 &&
+                scanFrameInstruction(tok, line, functionOffsetCount - 1)) continue;
+            if (inFunction && strcmp(tok, "FUNC") != 0 && strcmp(tok, "ENDFUNC") != 0 &&
+                strcmp(tok, "GLOBAL") != 0 && strcmp(tok, "GARRAY") != 0 &&
+                strncmp(tok, "GINIT", 5) != 0 && strcmp(tok, "GLOBALDECL") != 0 &&
+                strcmp(tok, "FUNCDECL") != 0 && strcmp(tok, "CALLEXT") != 0 &&
+                strcmp(tok, "CALLEXTP") != 0 && strcmp(tok, "CALLEXTD") != 0 &&
+                strcmp(tok, ";@Q9SRC") != 0) continue;
+            if (strcmp(tok, "ENDFUNC") == 0) inFunction = 0;
+        } else {
+            if (strcmp(tok, "FUNC") == 0) inFunction = 1;
+            if (strcmp(tok, "ENDFUNC") == 0 && inFunction) {
+                /* Parse the closing instruction, then stop after this iteration. */
+                inFunction = 2;
+            }
+        }
 		if ((irCount >> IR_BLOCK_SHIFT) >= irBlockCount) {
 			if (irBlockCount >= MAX_IR_BLOCKS) fatal("IR: too many lines");
 			irBlocks[irBlockCount] = (Instr*)malloc(IR_BLOCK_LINES * sizeof(Instr));
@@ -1001,8 +1116,9 @@ static void readIR(const char* path) {
 			}
 			insP->argc++;
 		}
+        if (functionIndex >= 0 && inFunction == 2) break;
 	}
-	fclose(fp);
+    if (ferror(fp)) fatal("cannot read IR");
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -1035,7 +1151,9 @@ static void collectGlobals(void) {
 					if (initAddrCount >= MAX_INITADDR) fatal("too many GINITADDR");
 					initAddrGidx[initAddrCount] = gi;
 					initAddrIdx[initAddrCount] = idx;
-					initAddrSym[initAddrCount] = insP->args[2];
+					initAddrSym[initAddrCount] = (char*)malloc(strlen(insP->args[2]) + 1);
+                    if (!initAddrSym[initAddrCount]) fatal("out of memory for initializer");
+                    strcpy(initAddrSym[initAddrCount], insP->args[2]);
 					initAddrCount++;
 					globals[gi].hasInitAddr = 1;
 					found = 1;
@@ -1292,8 +1410,7 @@ static void emitPrologByConvention(FILE* out, const char* asmName, const char* c
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    collectFunctions
- * Description: Collect the functions of the IR (FUNC ... ENDFUNC, FUNCDECL) into funcs[] and
- *              check the IR structure.
+ * Description: Collect function signatures (FUNC ... ENDFUNC, FUNCDECL) and check IR structure.
  * Parameter:   none
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
@@ -1426,47 +1543,6 @@ static void collectFunctions(void) {
 		funcs[funcCount++] = current;
 	}
 
-	for (i = 0; i < funcCount; i++) {
-		Function* fn = &funcs[i];
-		int highest = fn->nargs - 1;
-		int k;
-		for (k = fn->first; k < fn->last; k++) {
-			Instr* x = irAt(k);
-			/* LOADLH/STORELH (2026-09-09, short) MUST be included here. Otherwise a
-			   slot accessed ONLY through them remains below "highest", making
-			   fn->locals too small. The frame would then be too short and later
-			   slots could overwrite one another. */
-			if ((strcmp(x->op, "LOADL") == 0 || strcmp(x->op, "STOREL") == 0 || strcmp(x->op, "LOADC") == 0 ||
-				strcmp(x->op, "STOREC") == 0 || strcmp(x->op, "LOADLH") == 0 || strcmp(x->op, "STORELH") == 0 ||
-				strcmp(x->op, "LOADP") == 0 || strcmp(x->op, "STOREP") == 0 ||
-				strcmp(x->op, "ADDRL") == 0 || strcmp(x->op, "LARRAY") == 0 ||
-				strcmp(x->op, "VASTART") == 0 || strcmp(x->op, "VAARG") == 0) && x->argc > 0) {
-				int slotN = number(x->args[0], x->line);
-				if (slotN < 0) { sprintf(msg, "IR line %d: negative local slot", x->line); fatal(msg); }
-				if (slotN > highest) highest = slotN;
-			}
-		}
-		fn->locals = highest >= fn->nargs ? highest - fn->nargs + 1 : 0;
-		fn->frameBytes = fn->locals * 4;
-		for (k = fn->first; k < fn->last; k++) {
-			if (strcmp(irAt(k)->op, "LARRAY") == 0) {
-				Instr* x = irAt(k);
-				int len, align;
-				if (x->argc != 3) fatal("invalid LARRAY");
-				len = number(x->args[2], x->line);
-				if (len <= 0) fatal("LARRAY length must be positive");
-				/* Alignment was 1 (byte) or 2 (everything else, including
-				   4-byte values) even before short: 68k word and long values need
-				   only an even address, not 4-byte alignment. short therefore uses
-				   the existing "otherwise" branch; only the actual element size
-				   for frameBytes is now selected by tagSize(). */
-				align = tagSize(x->args[1]) == 1 ? 1 : 2;
-				fn->frameBytes = (fn->frameBytes + align - 1) & ~(align - 1);
-				fn->frameBytes += len * tagSize(x->args[1]);
-			}
-		}
-		fn->frameBytes = (fn->frameBytes + 3) & ~3;
-	}
 }
 
 /* 2026-07-26 (see registerExtern() above): collect, before emission, all raw
@@ -2530,6 +2606,13 @@ static void emitIR(FILE* out) {
 		fi = order[oi];
 		fn = &funcs[fi];
 		if (fn->declOnly) continue; /* defined in ANOTHER file; no body here */
+        resetIR();
+        readIR(NULL, fi);
+        for (k = 0; k < irCount && strcmp(irAt(k)->op, "FUNC") != 0; k++) {}
+        if (k == irCount) fatal("IR: function missing at saved position");
+        fn->first = k + 1;
+        fn->last = irCount - 1;
+        if (strcmp(irAt(fn->last)->op, "ENDFUNC") != 0) fatal("IR: missing ENDFUNC");
 		{
 			int sm = fn->first - 2;
 			while (sm >= 0 && strcmp(irAt(sm)->op, "Q9SRC") == 0) sm--;
@@ -3450,10 +3533,16 @@ int main(int argc, char* argv[]) {
 		}
 		else { fprintf(stderr, "unknown option: %s\n", argv[i]); return 2; }
 	}
-	readIR(argv[1]);
+	readIR(argv[1], -1);
 	collectGlobals();
 	collectFunctions();
+    for (i = 0; i < functionOffsetCount; i++) {
+        int highest = functionHighest[i];
+        funcs[i].locals = highest >= funcs[i].nargs ? highest - funcs[i].nargs + 1 : 0;
+        funcs[i].frameBytes = (funcs[i].locals * 4 + functionArrayBytes[i] + 3) & ~3;
+    }
 	collectExterns();
+    resetIR();
 	if (remoteDataMode) {
 		int gi;
 		/* a6 is free only in -native mode. In vasm format a6 IS the frame pointer
@@ -3521,6 +3610,8 @@ int main(int argc, char* argv[]) {
 		if (!out) { sprintf(msg, "cannot write output: %s", argv[2]); fatal(msg); }
 	}
 	emitIR(out);
+    resetIR();
+    fclose(irFile);
 	if (ferror(out)) fatal("write error in the assembler output");
 	fclose(out);
 	if (peepholeMode) peepholeRun(tmpPath, argv[2]);

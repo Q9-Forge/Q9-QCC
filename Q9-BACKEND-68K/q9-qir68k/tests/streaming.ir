@@ -1,0 +1,22 @@
+;@Q9SRC 10 input.c
+FUNC helper 0 0 0
+GARRAY text c 2 1
+GINIT text 0 120
+GINIT text 1 0
+GARRAY ptr p 1 1
+GINITADDR ptr 0 text
+LARRAY 0 i 3
+PUSH 2
+STOREL 1
+;@Q9SRC 15 input.c
+LOADL 1
+RET
+ENDFUNC
+;@Q9SRC 20 input.c
+; regular comment
+;@Q9SRC 21 input.c
+FUNC main 0 0 0
+CALL helper 0
+RET
+ENDFUNC
+OK
