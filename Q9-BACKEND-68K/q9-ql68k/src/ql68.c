@@ -5,7 +5,7 @@
  *              a loadable 68k module (or a raw binary image).
  *              Usage: ql68 [options] <input.r> -O=<module>
  * Owner:       afoe / cla
- * Version:     0.21
+ * Version:     0.22
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +18,7 @@
  * 26-09-27| 0.11| Target buffer and symbol limits raised (64 MB target system)             | afoe
  * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
  * 26-12-05| 0.21| Allocate ROF input and module output in reusable blocks                   | luc
+ * 26-12-05| 0.22| Bound debug-name scans and align block helpers                           | luc
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -235,12 +236,12 @@ static int strLen(const char *s)
  *---------------------------------------------------------------------------------------------------*/
 static int inputByte(int at)
 {
-    int block;
-    char *data;
-    block = at >> QL_BLOCK_SHIFT;
-    data = inBlocks[block];
-    if (!data) return 0;
-    return data[at & QL_BLOCK_MASK] & 255;
+	int block;
+	char *data;
+	block = at >> QL_BLOCK_SHIFT;
+	data = inBlocks[block];
+	if (!data) return 0;
+	return data[at & QL_BLOCK_MASK] & 255;
 }
 
 /*---------------------------------------------------------------------------------------------------
@@ -252,33 +253,34 @@ static int inputByte(int at)
  *---------------------------------------------------------------------------------------------------*/
 static void inputSet(int at, int value)
 {
-    int block;
-    char *data;
-    block = at >> QL_BLOCK_SHIFT;
-    data = inBlocks[block];
-    if (!data) {
-        data = malloc(QL_BLOCK_SIZE);
-        if (!data) fatal("out of memory for input blocks", "");
-        inBlocks[block] = data;
-    }
-    data[at & QL_BLOCK_MASK] = value;
+	int block;
+	char *data;
+	block = at >> QL_BLOCK_SHIFT;
+	data = inBlocks[block];
+	if (!data) {
+		data = malloc(QL_BLOCK_SIZE);
+		if (!data) fatal("out of memory for input blocks", "");
+		inBlocks[block] = data;
+	}
+	data[at & QL_BLOCK_MASK] = value;
 }
 
 /*---------------------------------------------------------------------------------------------------
- * Function:    inputString
- * Description: Copy a NUL-terminated ROF name to a contiguous scratch buffer.
+ * Function:    inStrEq
+ * Description: Compare a virtual input string with a contiguous string.
  * Parameter:   int at                                virtual input offset
- * Return:      const char*                           copied name
+ *              const char *s                         comparison string
+ * Return:      int                                   1 if equal, otherwise 0
  *---------------------------------------------------------------------------------------------------*/
 static int inStrEq(int at, const char *s)
 {
-    int i;
-    i = 0;
-    while (s[i] != 0) {
-        if (inputByte(at + i) != (s[i] & 255)) return 0;
-        i++;
-    }
-    return inputByte(at + i) == 0;
+	int i;
+	i = 0;
+	while (s[i] != 0) {
+		if (inputByte(at + i) != (s[i] & 255)) return 0;
+		i++;
+	}
+	return inputByte(at + i) == 0;
 }
 
 /*---------------------------------------------------------------------------------------------------
@@ -291,37 +293,49 @@ static int inStrEq(int at, const char *s)
  *---------------------------------------------------------------------------------------------------*/
 static int inCopyStr(int at, char *dst, int cap)
 {
-    int i;
-    if (cap <= 0) return 0;
-    for (i = 0; i < cap - 1; i++) {
-        dst[i] = inputByte(at + i);
-        if (!dst[i]) return i;
-    }
-    dst[i] = 0;
-    return i;
+	int i;
+	if (cap <= 0) return 0;
+	for (i = 0; i < cap - 1; i++) {
+		dst[i] = inputByte(at + i);
+		if (!dst[i]) return i;
+	}
+	dst[i] = 0;
+	return i;
 }
 
+/*---------------------------------------------------------------------------------------------------
+ * Function:    inputString
+ * Description: Copy a NUL-terminated ROF name to a contiguous scratch buffer.
+ * Parameter:   int at                                virtual input offset
+ * Return:      const char*                           copied name
+ *---------------------------------------------------------------------------------------------------*/
 static const char *inputString(int at)
 {
-    inCopyStr(at, inputName, sizeof(inputName));
-    return inputName;
+	inCopyStr(at, inputName, sizeof(inputName));
+	return inputName;
 }
 
+/*---------------------------------------------------------------------------------------------------
+ * Function:    inputAppend
+ * Description: Read the next input block into the virtual ROF input buffer.
+ * Parameter:   char *fp                              input stream
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
 static void inputAppend(char *fp)
 {
-    char chunk[QL_BLOCK_SIZE];
-    int got, i;
-    while (inLen < QL_IN) {
-        int want;
-        want = QL_IN - inLen;
-        if (want > QL_BLOCK_SIZE) want = QL_BLOCK_SIZE;
-        got = fread(chunk, 1, want, fp);
-        if (got <= 0) return;
-        for (i = 0; i < got; i++) inputSet(inLen + i, chunk[i]);
-        inLen += got;
-        if (got < want) return;
-    }
-    if (fread(chunk, 1, 1, fp) > 0) fatal("input buffer full (QL_IN)", "");
+	char chunk[QL_BLOCK_SIZE];
+	int got, i;
+	while (inLen < QL_IN) {
+		int want;
+		want = QL_IN - inLen;
+		if (want > QL_BLOCK_SIZE) want = QL_BLOCK_SIZE;
+		got = fread(chunk, 1, want, fp);
+		if (got <= 0) return;
+		for (i = 0; i < got; i++) inputSet(inLen + i, chunk[i]);
+		inLen += got;
+		if (got < want) return;
+	}
+	if (fread(chunk, 1, 1, fp) > 0) fatal("input buffer full (QL_IN)", "");
 }
 
 /*---------------------------------------------------------------------------------------------------
@@ -332,12 +346,12 @@ static void inputAppend(char *fp)
  *---------------------------------------------------------------------------------------------------*/
 static int outputByte(int at)
 {
-    int block;
-    char *data;
-    block = at >> QL_BLOCK_SHIFT;
-    data = outBlocks[block];
-    if (!data) return 0;
-    return data[at & QL_BLOCK_MASK] & 255;
+	int block;
+	char *data;
+	block = at >> QL_BLOCK_SHIFT;
+	data = outBlocks[block];
+	if (!data) return 0;
+	return data[at & QL_BLOCK_MASK] & 255;
 }
 
 /*---------------------------------------------------------------------------------------------------
@@ -349,16 +363,16 @@ static int outputByte(int at)
  *---------------------------------------------------------------------------------------------------*/
 static void outputSet(int at, int value)
 {
-    int block;
-    char *data;
-    block = at >> QL_BLOCK_SHIFT;
-    data = outBlocks[block];
-    if (!data) {
-        data = malloc(QL_BLOCK_SIZE);
-        if (!data) fatal("out of memory for output blocks", "");
-        outBlocks[block] = data;
-    }
-    data[at & QL_BLOCK_MASK] = value;
+	int block;
+	char *data;
+	block = at >> QL_BLOCK_SHIFT;
+	data = outBlocks[block];
+	if (!data) {
+		data = malloc(QL_BLOCK_SIZE);
+		if (!data) fatal("out of memory for output blocks", "");
+		outBlocks[block] = data;
+	}
+	data[at & QL_BLOCK_MASK] = value;
 }
 
 /*---------------------------------------------------------------------------------------------------
@@ -1694,7 +1708,7 @@ static void emit(void)
  *---------------------------------------------------------------------------------------------------*/
 static void writeLineMap(const char *outPath, int requested)
 {
-	int k, pos, end, kind, offset, lineCol, line, col, i, srcEnd, sourceTag, dirLen, pathLen;
+	int k, pos, end, kind, offset, lineCol, line, col, i, srcEnd, srcLen, sourceTag, dirLen, pathLen;
 	int haveSource, lineCount;
 	char path[512], text[256], source[128], srcText[256];
 	char *fp;
@@ -1717,10 +1731,10 @@ static void writeLineMap(const char *outPath, int requested)
 				srcEnd = pos;
 				while (srcEnd < end && inputByte(srcEnd) != 0) srcEnd++;
 				if (srcEnd >= end) break;
-				inCopyStr(pos, srcText, sizeof(srcText));
+				srcLen = inCopyStr(pos, srcText, sizeof(srcText));
 				src = srcText;
 				sourceTag = -1;
-				for (i = 0; i + 3 < srcEnd - pos; i++) {
+				for (i = 0; i + 3 < srcLen; i++) {
 					if (src[i] == ':' && src[i + 1] == 'S' && src[i + 2] == 'C' && src[i + 3] == ':') { sourceTag = i; break; }
 				}
 				if (sourceTag >= 0) {
@@ -1769,10 +1783,10 @@ static void writeLineMap(const char *outPath, int requested)
 				pos += 4; srcEnd = pos;
 				while (srcEnd < end && inputByte(srcEnd) != 0) srcEnd++;
 				if (srcEnd >= end) break;
-				inCopyStr(pos, srcText, sizeof(srcText));
+				srcLen = inCopyStr(pos, srcText, sizeof(srcText));
 				src = srcText;
 				sourceTag = -1;
-				for (i = 0; i + 3 < srcEnd - pos; i++) {
+				for (i = 0; i + 3 < srcLen; i++) {
 					if (src[i] == ':' && src[i + 1] == 'S' && src[i + 2] == 'C' && src[i + 3] == ':') { sourceTag = i; break; }
 				}
 				if (sourceTag >= 0) {
@@ -2302,15 +2316,15 @@ int main(int argc, char **argv)
 	if (fp == 0)
 		fatal("cannot write output: ", outPath);
 	{
-        char chunk[QL_BLOCK_SIZE];
-        int offset, count, j;
-        for (offset = 0; offset < outLen; offset += count) {
-            count = outLen - offset;
-            if (count > QL_BLOCK_SIZE) count = QL_BLOCK_SIZE;
-            for (j = 0; j < count; j++) chunk[j] = outputByte(offset + j);
-            fwrite(chunk, 1, count, fp);
-        }
-    }
+		char chunk[QL_BLOCK_SIZE];
+		int offset, count, j;
+		for (offset = 0; offset < outLen; offset += count) {
+			count = outLen - offset;
+			if (count > QL_BLOCK_SIZE) count = QL_BLOCK_SIZE;
+			for (j = 0; j < count; j++) chunk[j] = outputByte(offset + j);
+			fwrite(chunk, 1, count, fp);
+		}
+	}
 	fclose(fp);
 	writeLineMap(outPath, optSourceLines);
 	return 0;

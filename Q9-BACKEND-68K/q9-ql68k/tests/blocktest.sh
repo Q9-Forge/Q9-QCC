@@ -1,4 +1,19 @@
 #!/usr/bin/env bash
+#-------------------------------------------------------------------------------------------------
+# File:         blocktest.sh
+#
+# Description:  Verify that block-backed ql68k output matches the baseline linker.
+# Owner:        cla / afoe
+# Version:      0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-12-05| 0.10| Add byte comparison for block-backed linker output                       | luc
+#---------+-----+--------------------------------------------------------------------------+------
 set -euo pipefail
 
 if [ "$#" -ne 4 ]; then
