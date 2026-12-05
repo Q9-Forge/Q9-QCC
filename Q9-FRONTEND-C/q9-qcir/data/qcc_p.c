@@ -10316,7 +10316,9 @@ static int tcRegisterStruct(const char* nameStart, const char* nameEnd) {
 		int bitsUsed;
 		int unitStartOffset;
 		int runTotalBits;
-		psize = pass == 0 ? TC_PTR_SMALL : TC_PTR_LARGE;
+		/* LP64: the pointer size is known (8), both passes give the same concrete layout, so
+		   the offsets carry no symbolic pointer part (n = 0). */
+		psize = (pass == 0 && !tcLP64) ? TC_PTR_SMALL : TC_PTR_LARGE;
 		offset = 0;
 		maxSize = 0;
 		maxAlign = 1;
@@ -10343,14 +10345,14 @@ static int tcRegisterStruct(const char* nameStart, const char* nameEnd) {
 					if (pass == 0) { tcStructFieldOffsetK[sid][i] = 0; tcStructFieldBitOffset[sid][i] = 0; }
 					else tcStructFieldOffsetN[sid][i] = 0;
 					if (4 > maxSize) maxSize = 4;
-					if (2 > maxAlign) maxAlign = 2;
+					if ((tcLP64 ? 4 : 2) > maxAlign) maxAlign = tcLP64 ? 4 : 2;
 					continue;
 				}
 				if (bitsUsed == 0) {
 					int unitBytes, unitAlign;
 					runTotalBits = tcBitfieldRunBits(i);
 					unitBytes = runTotalBits <= 8 ? 1 : runTotalBits <= 16 ? 2 : 4;
-					unitAlign = unitBytes > 2 ? 2 : unitBytes;
+					unitAlign = (unitBytes > 2 && !tcLP64) ? 2 : unitBytes;
 					offset = (offset + unitAlign - 1) & ~(unitAlign - 1);
 					if (unitAlign > maxAlign) maxAlign = unitAlign;
 					unitStartOffset = offset;
@@ -10382,8 +10384,10 @@ static int tcRegisterStruct(const char* nameStart, const char* nameEnd) {
 			   Previously QCC deviated here (int/pointers to their full size,
 			   embedded struct rigidly to 4) and additionally rounded the total
 			   size rigidly to 4 -- both fixed now, see below. */
+			/* LP64 (AAPCS64): every scalar is aligned to its own size, so "struct{char c;long l;}"
+			   is 16 bytes and a struct is padded to its largest member alignment. */
 			align = ft.base == 's' && !tcIsPointer(ft) ? tcStructAlign[ft.structId - 1] :
-			        elemSize > 2 ? 2 : elemSize;
+			        tcLP64 ? elemSize : elemSize > 2 ? 2 : elemSize;
 			size = tcStructBuildFieldArrayLen[i] > 0 ? elemSize * tcStructBuildFieldArrayLen[i] : elemSize;
 			if (align > maxAlign) maxAlign = align;
 			/* UNION: all fields start at 0 and share the same storage; the size is
