@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.48
+ * Version:     0.49
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -34,6 +34,9 @@
  *         |     | int32_t/uint32_t, no L literals, printf with %d/%u and casts             |
  * 26-12-05| 0.48| Directive #defmodel LP64|ILP32 selects the data model of the target      | cla
  *         |     | (tcLP64); no effect on the IR yet                                        |
+ * 26-12-05| 0.49| LP64: long is 64 bits; long long and double passed and returned by       | cla
+ *         |     | value; long long as index, shift count, in && || ?: and chained          |
+ *         |     | assignment; long <-> pointer casts; long long mixed with double          |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these

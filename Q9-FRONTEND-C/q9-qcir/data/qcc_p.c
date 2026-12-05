@@ -11,13 +11,14 @@
 extern char* realloc(char*, int);
 #ifdef QCC_BUFFERED_OUTPUT
 #include <stdarg.h>
+#include <stdint.h>
 static char qccOutputBuffer[8192]; static int qccOutputUsed = 0;
 static void qccOutputFlush(void) { if (qccOutputUsed) { fwrite(qccOutputBuffer, 1, qccOutputUsed, stdout); qccOutputUsed = 0; } }
 static void qccOutputChar(int c) { if (qccOutputUsed == 8192) qccOutputFlush(); qccOutputBuffer[qccOutputUsed++] = (char)c; }
 static void qccOutputString(const char* s) { while (*s) qccOutputChar(*s++); }
-static void qccOutputLong(long v) { unsigned long u; char digits[16]; int n = 0; if (v < 0) { qccOutputChar('-'); u = (unsigned long)(-(v + 1)); u++; } else u = (unsigned long)v; do { digits[n++] = (char)('0' + (u % 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }
-static void qccOutputULong(unsigned long u) { char digits[16]; int n = 0; do { digits[n++] = (char)('0' + (u % 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }
-static int qccPrintf(const char* fmt, ...) { va_list ap; int longArg; va_start(ap, fmt); while (*fmt) { if (*fmt != '%') { qccOutputChar(*fmt++); continue; } fmt++; longArg = 0; if (*fmt == 'l') { longArg = 1; fmt++; } if (*fmt == 's') qccOutputString(va_arg(ap, const char*)); else if (*fmt == 'c') qccOutputChar(va_arg(ap, int)); else if (*fmt == 'd') qccOutputLong(longArg ? va_arg(ap, long) : (long)va_arg(ap, int)); else if (*fmt == 'u') qccOutputULong(longArg ? va_arg(ap, unsigned long) : (unsigned long)va_arg(ap, unsigned int)); else if (*fmt == '%') qccOutputChar('%'); if (*fmt) fmt++; } va_end(ap); return 0; }
+static void qccOutputLong(int32_t v) { uint32_t u; char digits[16]; int n = 0; if (v < 0) { qccOutputChar('-'); u = (uint32_t)(-(v + 1)); u++; } else u = (uint32_t)v; do { digits[n++] = (char)('0' + (u % 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }
+static void qccOutputULong(uint32_t u) { char digits[16]; int n = 0; do { digits[n++] = (char)('0' + (u % 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }
+static int qccPrintf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); while (*fmt) { if (*fmt != '%') { qccOutputChar(*fmt++); continue; } fmt++; if (*fmt == 'l') fmt++; if (*fmt == 's') qccOutputString(va_arg(ap, const char*)); else if (*fmt == 'c') qccOutputChar(va_arg(ap, int)); else if (*fmt == 'd') qccOutputLong((int32_t)va_arg(ap, int)); else if (*fmt == 'u') qccOutputULong((uint32_t)va_arg(ap, unsigned int)); else if (*fmt == '%') qccOutputChar('%'); if (*fmt) fmt++; } va_end(ap); return 0; }
 #define printf qccPrintf
 #undef putchar
 #define putchar(c) qccOutputChar(c)
@@ -85,6 +86,13 @@ static void actionLogReplay(void) {
 /* ---- QCC frontend: global state + helpers (PARSEC_ARCHITECTURE.md section 6) ---- */
 /* Data model of the target, set by "#defmodel" (tc_defmodel): 0 = ILP32, 1 = LP64. */
 static int tcLP64 = 0;
+/* Base type of long: 32-bit int in ILP32, 64-bit 'q' in LP64. unsigned long is 'q' as well in
+   LP64 until QCC has an unsigned 64-bit type (KNOWN_BUGS 20). */
+#define TC_LONG_BASE (tcLP64 ? 'q' : 'i')
+/* LP64: long long, double and structures are passed and returned by value (64-bit register,
+   structures by their address) instead of through the __llArg/__dblArg/__llRet/__dblRet buffers,
+   so calls and returns of these types need the full register (CALLP/RETP instead of CALL/RET). */
+#define TC_RET_WIDE(t) (tcIsPointer(t) || (tcLP64 && ((t).base == 'q' || (t).base == 'd' || (t).base == 's')))
 typedef struct TCType {
 	char base;                    /* i=int32, u=uint32, c=char, b=bool, z=Nullkonstante, s=struct */
 	unsigned char pointers;       /* 0=scalar, 1=T*, 2=T** etc. */
@@ -739,6 +747,8 @@ static char tcTernSavedMul[64];
 static char tcTernSavedRel0[64];
 static char tcTernSavedRel1[64];
 static TCType tcTernaryTrueType[64];
+/* LP64: label at which the true part ends, so tcTernaryEnd can still convert its value. */
+static int tcTernaryTrueEnd[64];
 /* Position in diagnostics (2026-09-01). Until then NONE of the 209
    messages named a location -- in the bootstrap source (88,874 IR lines) a
    bare "qcc: unknown variable" is practically useless. The generated parser
@@ -1276,6 +1286,20 @@ static TCType tcCondValue(TCType t) {
 	if (!tcIsDouble(t)) return t;
 	printf("PUSHD 0 0\nDCMPNE\n");
 	return tcMakeType('b', 0);
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcLP64DoubleLong
+ * Description: LP64: in an arithmetic operation between double and long long the long long operand
+ *              becomes double (usual arithmetic conversions). Every stack item is a 64-bit slot on
+ *              ARM64, so the left operand is reached with SWAP.
+ * Parameter:   TCType* left                          left operand type, updated
+ *              TCType* right                         right operand type, updated
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcLP64DoubleLong(TCType* left, TCType* right) {
+	if (!tcLP64) return;
+	if (tcIsDouble(*left) && tcIsLongLong(*right)) { printf("Q2D\n"); *right = *left; }
+	else if (tcIsLongLong(*left) && tcIsDouble(*right)) { printf("SWAP\nQ2D\nSWAP\n"); *left = *right; }
 }
 static TCType tcPointerTo(TCType t) { if (t.pointers < 255) t.pointers++; else actionErrors++; return t; }
 static TCType tcPointee(TCType t) { if (t.pointers) t.pointers--; else actionErrors++; return t; }
@@ -1952,7 +1976,7 @@ static void tcMemberIncDec(const char* start, const char* end, int isDec, int is
 	/* long long deliberately left out -- see the tcDerefIncDec comment, the
 	   same trap (the catch-all branch computes with 32-bit ADD/SUB on an
 	   8-byte value). */
-	if (tcIsPointer(ft) || ft.base == 's' || ft.base == 'b' || ft.base == 'q') {
+	if (tcIsPointer(ft) || ft.base == 's' || ft.base == 'b' || (ft.base == 'q' && !tcLP64)) {
 		tcErrAt(start); fprintf(stderr, "++/-- on a struct field is only supported for int/unsigned/char/double in this version\n");
 		actionErrors++; tcTypePush(tcBadType()); return;
 	}
@@ -1986,6 +2010,11 @@ static void tcMemberIncDec(const char* start, const char* end, int isDec, int is
 	if (tcIsDouble(ft)) {
 		if (isPre) printf("DUPP\nDUPP\nLOADIND d\n%s\n%s\nSTOREIND d\nLOADIND d\n", TC_DBL_ONE, isDec ? "DSUB" : "DADD");
 		else       printf("DUPP\nLOADIND d\nDSWAP\nDUPP\nLOADIND d\n%s\n%s\nSTOREIND d\n", TC_DBL_ONE, isDec ? "DSUB" : "DADD");
+	}
+	/* LP64: long long field, every stack item is a 64-bit slot (SWAP is safe). */
+	else if (ft.base == 'q') {
+		if (isPre) printf("DUPP\nDUPP\nLOADIND q\nPUSH 1\nI2Q\n%s\nSTOREIND q\nLOADIND q\n", isDec ? "QSUB" : "QADD");
+		else       printf("DUPP\nLOADIND q\nSWAP\nDUPP\nLOADIND q\nPUSH 1\nI2Q\n%s\nSTOREIND q\n", isDec ? "QSUB" : "QADD");
 	}
 	else if (isPre) printf("DUPP\nDUPP\nLOADIND %c\nPUSH 1\n%s\nSTOREIND %c\nLOADIND %c\n", tag, isDec ? "SUB" : "ADD", tag, tag);
 	else       printf("DUPP\nLOADIND %c\nSWAP\nDUPP\nLOADIND %c\nPUSH 1\n%s\nSTOREIND %c\n", tag, tag, isDec ? "SUB" : "ADD", tag);
@@ -2166,7 +2195,8 @@ static TCType tcCoerceToTarget(TCType wanted, TCType got) {
 	   instead of building a third cross conversion that no known caller
 	   needs. The EXPLICIT cast "(long long)d"/"(double)ll" is independent of
 	   this and supported separately in tc_cast (D2Q/Q2D). */
-	if (tcIsLongLong(wanted) && (tcIsInteger(got) || tcIsBool(got))) {
+	if (tcIsLongLong(wanted) && (tcIsInteger(got) || tcIsBool(got) ||
+	                             (!tcIsPointer(got) && (got.base == 'z' || got.base == 'Z')))) {
 		printf("I2Q\n");
 		return wanted;
 	}
@@ -2226,6 +2256,8 @@ static void tcTypeError(const char* what, TCType wanted, TCType got) {
 static void tcLogicBegin(char kind) {
 	TCType left; int branch, end;
 	tcTypePop4(&left);
+	/* double and long long operands are compared with 0 first, as in conditions. */
+	left = tcCondValue(left);
 	if (!tcIsTruthy(left)) tcTypeError("logical operator", tcMakeType('b', 0), left);
 	if (tcLogicDepth >= 64) { tcErrAt(parserActionAt); fprintf(stderr, "logical nesting too deep\n"); actionErrors++; return; }
 	branch = tcNextLabel++; end = tcNextLabel++;
@@ -2321,7 +2353,8 @@ static int tcHasTopChar(const char* s, const char* e, char c) {
 static void tcLogicEnd(char kind) {
 	TCType right; int frame;
 	if (tcLogicDepth <= 0 || tcLogicKind[tcLogicDepth - 1] != kind) { tcErrAt(parserActionAt); fprintf(stderr, "logical-frame mismatch\n"); actionErrors++; return; }
-	tcTypePop4(&right); if (!tcIsTruthy(right)) tcTypeError("logical operator", tcMakeType('b', 0), right);
+	tcTypePop4(&right); right = tcCondValue(right);
+	if (!tcIsTruthy(right)) tcTypeError("logical operator", tcMakeType('b', 0), right);
 	frame = --tcLogicDepth;
 	printf("%s L%d\nPUSH %d\nJMP L%d\nLABEL L%d\nPUSH %d\nLABEL L%d\n",
 		kind == '&' ? "JZ" : "JNZ", tcLogicBranch[frame], kind == '&' ? 1 : 0,
@@ -2375,6 +2408,8 @@ static void tcBitEnd(char kind) {
  *-------------------------------------------------------------------------------------------------*/
 static void tcShiftEnd(void) {
 	TCType right = tcTypePop(), left = tcTypePop();
+	/* A long long shift count is narrowed to int: only its low bits matter. */
+	if (tcIsLongLong(right)) { printf("Q2I\n"); right = tcMakeType('i', 0); }
 	/* long long (2026-09-23): the SHIFT COUNT deliberately stays a normal
 	   int -- C89 3.3.7 derives the result type from the LEFT operand alone;
 	   the right side is never widened to 64 bits (no "I2Q for the right" as
@@ -2423,7 +2458,10 @@ static void tcTernaryBegin(void) {
 static void tcTernaryMiddle(void) {
 	if (tcTernaryDepth <= 0) { tcErrAt(parserActionAt); fprintf(stderr, "conditional-frame mismatch\n"); actionErrors++; return; }
 	tcTernaryTrueType[tcTernaryDepth - 1] = tcTypePop();
-	printf("JMP L%d\nLABEL L%d\n", tcTernaryDone[tcTernaryDepth - 1], tcTernaryFalse[tcTernaryDepth - 1]);
+	if (tcLP64) {
+		tcTernaryTrueEnd[tcTernaryDepth - 1] = tcNextLabel++;
+		printf("JMP L%d\nLABEL L%d\n", tcTernaryTrueEnd[tcTernaryDepth - 1], tcTernaryFalse[tcTernaryDepth - 1]);
+	} else printf("JMP L%d\nLABEL L%d\n", tcTernaryDone[tcTernaryDepth - 1], tcTernaryFalse[tcTernaryDepth - 1]);
 }
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcTernaryEnd
@@ -2437,6 +2475,18 @@ static void tcTernaryEnd(void) {
 	if (tcTernaryDepth <= 0) { tcErrAt(parserActionAt); fprintf(stderr, "conditional-frame mismatch\n"); actionErrors++; return; }
 	falseType = tcTypePop();
 	trueType = tcTernaryTrueType[tcTernaryDepth - 1];
+	if (tcLP64) {
+		/* LP64: a long long part and an integer (or null constant) part meet as long long. The
+		   false part ends here, the true part at its own label: convert each before both
+		   paths join. */
+		int trueConv = !tcIsPointer(trueType) && !tcIsLongLong(trueType) && tcIsLongLong(falseType) &&
+		               (tcIsInteger(trueType) || tcIsBool(trueType) || trueType.base == 'z' || trueType.base == 'Z');
+		int falseConv = !tcIsPointer(falseType) && !tcIsLongLong(falseType) && tcIsLongLong(trueType) &&
+		                (tcIsInteger(falseType) || tcIsBool(falseType) || falseType.base == 'z' || falseType.base == 'Z');
+		if (falseConv) { printf("I2Q\n"); falseType = trueType; }
+		printf("JMP L%d\nLABEL L%d\n", tcTernaryDone[tcTernaryDepth - 1], tcTernaryTrueEnd[tcTernaryDepth - 1]);
+		if (trueConv) { printf("I2Q\n"); trueType = falseType; }
+	}
 	if (tcSameType(trueType, falseType)) result = trueType;
 	else if (tcIsPointer(trueType) && (falseType.base == 'z' || falseType.base == 'Z') && !falseType.pointers) result = trueType;
 	else if (tcIsPointer(falseType) && (trueType.base == 'z' || trueType.base == 'Z') && !trueType.pointers) result = falseType;
@@ -4035,6 +4085,7 @@ void tc_type(const char* start, const char* end) {
 		qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) TC_SET_CURRENT('c', 0);
 		else if (tcEqSpan(q, qe, "short")) TC_SET_CURRENT('h', 0);
+		else if (tcLP64 && tcEqSpan(q, qe, "long")) TC_SET_CURRENT('q', 0);
 		else TC_SET_CURRENT('u', 0);
 	}
 	else if (tcEqSpan(start, we, "signed")) {
@@ -4046,6 +4097,7 @@ void tc_type(const char* start, const char* end) {
 		qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) TC_SET_CURRENT('c', 0);
 		else if (tcEqSpan(q, qe, "short")) TC_SET_CURRENT('h', 0);
+		else if (tcEqSpan(q, qe, "long")) TC_SET_CURRENT(TC_LONG_BASE, 0);
 		else TC_SET_CURRENT('i', 0);
 	}
 	else if (tcEqSpan(start, we, "int")) TC_SET_CURRENT('i', 0);
@@ -4070,7 +4122,7 @@ void tc_type(const char* start, const char* end) {
 		   qcc.ebnf) and therefore failed quite differently (longLongType was
 		   completely missing there so far). */
 		else if (tcEqSpan(q2, qe2, "long")) TC_SET_CURRENT('q', 0);
-		else TC_SET_CURRENT('i', 0);
+		else TC_SET_CURRENT(TC_LONG_BASE, 0);
 	}
 	/* short (2026-09-09) is NOT identical to int -- a real 16-bit type, its
 	   own base value 'h'. tcTypeTag/qcc_backend_c.cpp lay it out as 2 bytes
@@ -4461,7 +4513,11 @@ void tc_vaend(const char* start, const char* end) {
 void tc_vaargend(const char* start, const char* end) {
 	(void)start; (void)end;
 	if (tcVaApSlot < 0) { tcTypePush(tcMakeType('i', 0)); return; }
-	printf("VAARG %d %c\n", tcVaApSlot, tcTypeTag(tcCurrentType));
+	/* LP64: long long and double arrive by value in their 64-bit slot, not boxed behind a
+	   pointer, so they are read like a pointer-sized value (one load, no indirection). */
+	if (tcLP64 && !tcIsPointer(tcCurrentType) && (tcCurrentType.base == 'q' || tcCurrentType.base == 'd'))
+		printf("VAARG %d p\n", tcVaApSlot);
+	else printf("VAARG %d %c\n", tcVaApSlot, tcTypeTag(tcCurrentType));
 	tcTypePush(tcCurrentType);
 }
 
@@ -4738,7 +4794,8 @@ void tc_funcbodybegin(const char* start, const char* end) {
 				tcNames[pi][0] = '.';
 				tcNames[pi][1] = 0;
 				printf("LARRAY %d d 1\n", nslot);
-				printf("LOADP %d\nLOADIND d\nSTORED %d\n", pi, nslot);
+				if (tcLP64) printf("LOADP %d\nSTORED %d\n", pi, nslot);
+				else printf("LOADP %d\nLOADIND d\nSTORED %d\n", pi, nslot);
 			} else if (tcLocalLongLongByAddr[pi]) {
 				/* unpack long long (2026-09-23): exactly the same choreography
 				   as in the double branch directly above, only 'q'/STOREQ instead
@@ -4764,7 +4821,8 @@ void tc_funcbodybegin(const char* start, const char* end) {
 				tcNames[pi][0] = '.';
 				tcNames[pi][1] = 0;
 				printf("LARRAY %d q 1\n", nslot);
-				printf("LOADP %d\nLOADIND q\nSTOREQ %d\n", pi, nslot);
+				if (tcLP64) printf("LOADP %d\nSTOREQ %d\n", pi, nslot);
+				else printf("LOADP %d\nLOADIND q\nSTOREQ %d\n", pi, nslot);
 			}
 		}
 	}
@@ -5392,7 +5450,8 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		q = p; qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) { type.base = 'c'; p = qe; }
 		else if (tcEqSpan(q, qe, "short")) { type.base = 'h'; p = qe; }
-		else if (tcEqSpan(q, qe, "int") || tcEqSpan(q, qe, "long")) { type.base = 'u'; p = qe; }
+		else if (tcEqSpan(q, qe, "long")) { type.base = tcLP64 ? 'q' : 'u'; p = qe; }
+		else if (tcEqSpan(q, qe, "int")) { type.base = 'u'; p = qe; }
 		else type.base = 'u';                 /* bare "unsigned" */
 	}
 	/* "signed" (2026-09-16): the same following-word check as for
@@ -5404,7 +5463,8 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		sq = tcSkipWs(p, end); sqe = tcWordEnd(sq, end);
 		if (tcEqSpan(sq, sqe, "char")) { type.base = 'c'; p = sqe; }
 		else if (tcEqSpan(sq, sqe, "short")) { type.base = 'h'; p = sqe; }
-		else if (tcEqSpan(sq, sqe, "int") || tcEqSpan(sq, sqe, "long")) { type.base = 'i'; p = sqe; }
+		else if (tcEqSpan(sq, sqe, "long")) { type.base = TC_LONG_BASE; p = sqe; }
+		else if (tcEqSpan(sq, sqe, "int")) { type.base = 'i'; p = sqe; }
 		else type.base = 'i';
 	}
 	else if (tcKwAt(p, end, "int")) p += 3;
@@ -5427,7 +5487,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
 		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'q';
 	}
-	else if (tcKwAt(p, end, "long")) p += 4;
+	else if (tcKwAt(p, end, "long")) { p += 4; type.base = TC_LONG_BASE; }
 	/* short (2026-09-09): a REAL 16-bit type, see tc_type/tcTypeTag. */
 	else if (tcKwAt(p, end, "short")) { p += 5; type.base = 'h'; }
 	else if (tcKwAt(p, end, "char")) { p += 4; type.base = 'c'; }
@@ -5851,7 +5911,8 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		q = p; qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) { type.base = 'c'; p = qe; }
 		else if (tcEqSpan(q, qe, "short")) { type.base = 'h'; p = qe; }
-		else if (tcEqSpan(q, qe, "int") || tcEqSpan(q, qe, "long")) { type.base = 'u'; p = qe; }
+		else if (tcEqSpan(q, qe, "long")) { type.base = tcLP64 ? 'q' : 'u'; p = qe; }
+		else if (tcEqSpan(q, qe, "int")) { type.base = 'u'; p = qe; }
 		else type.base = 'u';
 	}
 	/* "signed" (2026-09-16): the same following-word check as for
@@ -5863,7 +5924,8 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		sq = tcSkipWs(p, end); sqe = tcWordEnd(sq, end);
 		if (tcEqSpan(sq, sqe, "char")) { type.base = 'c'; p = sqe; }
 		else if (tcEqSpan(sq, sqe, "short")) { type.base = 'h'; p = sqe; }
-		else if (tcEqSpan(sq, sqe, "int") || tcEqSpan(sq, sqe, "long")) { type.base = 'i'; p = sqe; }
+		else if (tcEqSpan(sq, sqe, "long")) { type.base = TC_LONG_BASE; p = sqe; }
+		else if (tcEqSpan(sq, sqe, "int")) { type.base = 'i'; p = sqe; }
 		else type.base = 'i';
 	}
 	else if (tcKwAt(p, end, "int")) p += 3;
@@ -5885,7 +5947,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
 		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'q';
 	}
-	else if (tcKwAt(p, end, "long")) p += 4;
+	else if (tcKwAt(p, end, "long")) { p += 4; type.base = TC_LONG_BASE; }
 	else if (tcKwAt(p, end, "short")) { p += 5; type.base = 'h'; }
 	else if (tcKwAt(p, end, "char")) { p += 4; type.base = 'c'; }
 	else if (tcKwAt(p, end, "bool")) { p += 4; type.base = 'b'; }
@@ -7037,6 +7099,11 @@ void tc_term(const char* start, const char* end) {
 		   on void*. */
 		leftVoidPtr = tcIsPointer(left) && !tcIsPointer(tcPointee(left)) && tcPointee(left).base == 'v';
 		rightVoidPtr = tcIsPointer(right) && !tcIsPointer(tcPointee(right)) && tcPointee(right).base == 'v';
+		/* LP64: pointer +/- long. PADD/IPADD take an int count, so the 64-bit offset is narrowed
+		   (on ARM64 every stack item is a 64-bit slot, so SWAP works for the left operand). */
+		tcLP64DoubleLong(&left, &right);
+		if (tcLP64 && tcIsPointer(left) && tcIsLongLong(right)) { printf("Q2I\n"); right = tcMakeType('i', 0); }
+		else if (tcLP64 && tcIsLongLong(left) && tcIsPointer(right)) { printf("SWAP\nQ2I\nSWAP\n"); left = tcMakeType('i', 0); }
 		/* Pointer to array (row length > 1 element, see tcTopRowLen/
 		   tc_ptrarraydecl): "p + n" must jump by WHOLE rows, not just by one
 		   element of the target type -- IPADDN (byte size as a runtime constant)
@@ -7307,6 +7374,7 @@ void tc_factor(const char* start, const char* end) {
 	(void)end;
 	if (tcPendingMul) {
 		TCType right = tcTypePop(), left = tcTypePop();
+		tcLP64DoubleLong(&left, &right);
 		/* FLOATING POINT (2026-09-16): "%" does not exist for double -- C89
 		   3.3.5 requires integer operands there. */
 		if (tcIsDouble(left) && tcIsDouble(right)) {
@@ -8092,9 +8160,12 @@ void tc_chainassign(const char* start, const char* end) {
 		actionErrors++; (void)tcTypePop(); return;
 	}
 	got = tcTypePop();
+	/* LP64: convert the value like a single assignment (e.g. 0 -> long), and duplicate
+	   64-bit values with DUPP -- DUP copies only the low 32 bits on ARM64. */
+	if (tcLP64) got = tcCoerceToTarget(tcTargetType, got);
 	if (!tcCompatible(tcTargetType, got)) tcTypeError("assignment", tcTargetType, got);
 	if (!tcCompatible(tcPrevTargetType, got)) tcTypeError("assignment", tcPrevTargetType, got);
-	printf("DUP\n");
+	printf("%s\n", tcLP64 && (tcIsPointer(got) || tcIsLongLong(got) || tcIsDouble(got)) ? "DUPP" : "DUP");
 	tag = tcTypeTag(tcTargetType);
 	if (tcTargetIsGlobal) printf("STOREG%s %s\n", tcIsPointer(tcTargetType) ? "P" : tcWordSuffix(tag), tcTargetGlobal);
 	else printf("STORE%s %d\n", tcIsPointer(tcTargetType) ? "P" : tcWordSuffixL(tag), tcTargetSlot);
@@ -8426,7 +8497,10 @@ void tc_callstmt(const char* start, const char* end) {
  *-------------------------------------------------------------------------------------------------*/
 void tc_arg(const char* start, const char* end) {
 	if (start < end && *start == '[') {
-		int frame; TCType indexType = tcTypePop(); if (!tcIsInteger(indexType)) tcTypeError("array index", tcMakeType('i', 0), indexType);
+		int frame; TCType indexType = tcTypePop();
+		/* A long long (in LP64 also a long) index is narrowed to int, like every index. */
+		if (tcIsLongLong(indexType)) { printf("Q2I\n"); indexType = tcMakeType('i', 0); }
+		if (!tcIsInteger(indexType)) tcTypeError("array index", tcMakeType('i', 0), indexType);
 		if (tcIndexDepth <= 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "missing index frame\n"); return; }
 		frame = --tcIndexDepth; tcPendingAdd = tcIndexSavedAdd[frame]; tcPendingMul = tcIndexSavedMul[frame];
 		tcRel0 = tcIndexSavedRel0[frame]; tcRel1 = tcIndexSavedRel1[frame]; return;
@@ -8460,7 +8534,7 @@ void tc_arg(const char* start, const char* end) {
 	     already lies correctly on the IR operand stack for this (PUSHD/LOADD
 	     emitted long before this point); so there is nothing to do here, the
 	     buffer detour is simply skipped. */
-	  if (tcIsDouble(got) && !(f >= 0 && tcFunctionIsExternal[f])) {
+	  if (!tcLP64 && tcIsDouble(got) && !(f >= 0 && tcFunctionIsExternal[f])) {
 	  	char dargName[40];
 	  	sprintf(dargName, "__dblArg_%d", tcDoubleArgSeq++);
 	  	printf("GARRAY %s d 1 0\n", dargName);
@@ -8472,7 +8546,7 @@ void tc_arg(const char* start, const char* end) {
 	     reasoning above). External (CALLEXT) long long arguments do not occur
 	     in the corpus -- for this case the raw eight-byte value would stay on
 	     the IR stack, unhandled exactly as in the double branch. */
-	  if (tcIsLongLong(got) && !(f >= 0 && tcFunctionIsExternal[f])) {
+	  if (!tcLP64 && tcIsLongLong(got) && !(f >= 0 && tcFunctionIsExternal[f])) {
 	  	char qargName[40];
 	  	sprintf(qargName, "__llArg_%d", tcLongLongArgSeq++);
 	  	printf("GARRAY %s q 1 0\n", qargName);
@@ -8529,7 +8603,7 @@ void tc_call(const char* start, const char* end) {
 		if (tcFnSigNargs[sig] >= 0 && tcFnSigNargs[sig] != tcCallArgCount[frame]) {
 			actionErrors++; tcErrAt(start); fprintf(stderr, "wrong argument count (expected %d, got %d)\n", tcFnSigNargs[sig], tcCallArgCount[frame]);
 		}
-		printf("CALLIND%s %d\n", tcIsPointer(tcFnSigRet[sig]) ? "P" : "", tcCallArgCount[frame]);
+		printf("CALLIND%s %d\n", TC_RET_WIDE(tcFnSigRet[sig]) ? "P" : "", tcCallArgCount[frame]);
 		tcTypePush(tcFnSigRet[sig]);
 		return;
 	}
@@ -8563,7 +8637,7 @@ void tc_call(const char* start, const char* end) {
 			   the variadic rest ALWAYS on the stack -- regardless of HOW MANY fixed
 			   parameters there are (for printf(fmt, x) fmt itself lies in d0, only x
 			   on the stack). Verified on the Q9 on 2026-07-24. */
-			printf("%s %s %d %d ", tcIsPointer(tcFunctionReturnTypes[f]) ? "CALLEXTP" : (tcIsDouble(tcFunctionReturnTypes[f]) ? "CALLEXTD" : "CALLEXT"),
+			printf("%s %s %d %d ", (tcIsPointer(tcFunctionReturnTypes[f]) || (tcLP64 && tcIsLongLong(tcFunctionReturnTypes[f]))) ? "CALLEXTP" : (tcIsDouble(tcFunctionReturnTypes[f]) ? "CALLEXTD" : "CALLEXT"),
 				tcCallName[frame], tcCallArgCount[frame], tcFunctionNargs[f]);
 			/* Fourth field (2026-09-17): the width list from tcCallArgWidth, one
 			   character 4/8 per argument in call order -- the backend needs it
@@ -8594,14 +8668,14 @@ void tc_call(const char* start, const char* end) {
 			   it maps CALL arguments by call index (newlocals[k]) anyway,
 			   regardless of the raw stack order. */
 			if (tcFunctionIsVariadic[f]) printf("VAREVERSE %d\n", tcCallArgCount[frame]);
-			printf("%s %s %d\n", tcIsPointer(tcFunctionReturnTypes[f]) ? "CALLP" : "CALL", tcCallName[frame], tcCallArgCount[frame]);
+			printf("%s %s %d\n", TC_RET_WIDE(tcFunctionReturnTypes[f]) ? "CALLP" : "CALL", tcCallName[frame], tcCallArgCount[frame]);
 		}
 		/* A double function returns the ADDRESS of its return buffer (see
 		   tc_return) -- here it becomes a value again. That happens IMMEDIATELY
 		   after the call, so ONE buffer for the whole program is enough: it is
 		   free before the next call needs it. */
-		if (!tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'd') printf("LOADIND d\n");
-		if (!tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'q') printf("LOADIND q\n");
+		if (!tcLP64 && !tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'd') printf("LOADIND d\n");
+		if (!tcLP64 && !tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'q') printf("LOADIND q\n");
 		if (!tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'c') printf("NARROWC\n");
 		else if (!tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'h') printf("NARROWH\n");
 		tcTypePush(tcFunctionReturnTypes[f]);
@@ -8651,14 +8725,14 @@ void tc_return(const char* start, const char* end) {
 	   instead of a 0: "return;" in a double function is undefined behavior,
 	   but a LOADIND on address 0 at the caller would be a crash instead of an
 	   undefined value. */
-	if (!tcRetHasVal && tcIsDouble(tcFuncType)) {
+	if (!tcLP64 && !tcRetHasVal && tcIsDouble(tcFuncType)) {
 		if (!tcDoubleRetDeclared) { printf("GARRAY __dblRet d 1 0\n"); tcDoubleRetDeclared = 1; }
 		printf("ADDRG __dblRet\n");
 	}
 	/* long long (2026-09-23): the same solution as for double two lines
 	   above -- a global buffer of its own __llRet, ONE buffer for the whole
 	   program is enough (free before the next call needs it). */
-	else if (!tcRetHasVal && tcIsLongLong(tcFuncType)) {
+	else if (!tcLP64 && !tcRetHasVal && tcIsLongLong(tcFuncType)) {
 		if (!tcLongLongRetDeclared) { printf("GARRAY __llRet q 1 0\n"); tcLongLongRetDeclared = 1; }
 		printf("ADDRG __llRet\n");
 	}
@@ -8667,12 +8741,12 @@ void tc_return(const char* start, const char* end) {
 	   type) -- "double f(void){ return 3; }" is valid C. */
 	if (tcRetHasVal) tcRetType = tcCoerceToTarget(tcFuncType, tcRetType);
 	if (tcRetHasVal && !tcCompatible4(&tcFuncType, &tcRetType)) tcTypeError("return", tcFuncType, tcRetType);
-	if (tcRetHasVal && tcIsDouble(tcFuncType)) {
+	if (!tcLP64 && tcRetHasVal && tcIsDouble(tcFuncType)) {
 		if (!tcDoubleRetDeclared) { printf("GARRAY __dblRet d 1 0\n"); tcDoubleRetDeclared = 1; }
 		printf("STOREGD __dblRet\n");
 		printf("ADDRG __dblRet\n");
 	}
-	if (tcRetHasVal && tcIsLongLong(tcFuncType)) {
+	if (!tcLP64 && tcRetHasVal && tcIsLongLong(tcFuncType)) {
 		if (!tcLongLongRetDeclared) { printf("GARRAY __llRet q 1 0\n"); tcLongLongRetDeclared = 1; }
 		printf("STOREGQ __llRet\n");
 		printf("ADDRG __llRet\n");
@@ -8708,7 +8782,7 @@ void tc_return(const char* start, const char* end) {
 	}
 	if (!tcIsPointer(tcFuncType) && tcFuncType.base == 'c') printf("NARROWC\n");
 	else if (!tcIsPointer(tcFuncType) && tcFuncType.base == 'h') printf("NARROWH\n");
-	printf("%s\n", tcIsPointer(tcFuncType) ? "RETP" : "RET");
+	printf("%s\n", TC_RET_WIDE(tcFuncType) ? "RETP" : "RET");
 	tcRetHasVal = 0;
 }
 
@@ -9297,7 +9371,7 @@ void tc_indcall(const char* start, const char* end) {
 	if (tcFnSigNargs[sig] >= 0 && tcFnSigNargs[sig] != tcCallArgCount[frame]) {
 		tcErrAt(start); fprintf(stderr, "wrong argument count (expected %d, got %d)\n", tcFnSigNargs[sig], tcCallArgCount[frame]); actionErrors++;
 	}
-	printf("CALLIND%s %d\n", tcIsPointer(tcFnSigRet[sig]) ? "P" : "", tcCallArgCount[frame]);
+	printf("CALLIND%s %d\n", TC_RET_WIDE(tcFnSigRet[sig]) ? "P" : "", tcCallArgCount[frame]);
 	tcTypePush(tcFnSigRet[sig]);
 }
 
@@ -11278,6 +11352,14 @@ void tc_cast(const char* start, const char* end) {
 	   extension opcodes (P2Q/Q2P) would be needed here, for which there is
 	   not a single caller in the whole project. Better a clean diagnostic
 	   than an untested opcode. */
+	/* LP64 (2026-12-05): long and pointers are both 64 bits wide, so the cast is a plain
+	   reinterpretation (Q2P/P2Q, no-ops in the ARM64 backend). */
+	if (tcLP64 && tcIsLongLong(src) && (tcIsPointer(target) || tcIsFnPtr(target))) {
+		printf("Q2P\n"); tcTypePush(target); return;
+	}
+	if (tcLP64 && tcIsLongLong(target) && (tcIsPointer(src) || tcIsFnPtr(src))) {
+		printf("P2Q\n"); tcTypePush(target); return;
+	}
 	if (tcIsLongLong(src) && (tcIsPointer(target) || tcIsFnPtr(target))) {
 		tcErrAt(start); fprintf(stderr, "cannot cast long long to a pointer\n");
 		actionErrors++; tcTypePush(target); return;

@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.62
+ * Version:     0.63
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -38,6 +38,7 @@
  *         |     | typedef after struct, casts for free/realloc (KNOWN_BUGS 16-23, 26)      |
  * 26-12-03| 0.62| push() stores a W register as its X register: no stale upper half when a | ada
  *         |     | slot is popped as 64 bits, e.g. a NULL compare (KNOWN_BUGS 25)           |
+ * 26-12-05| 0.63| Q2P/P2Q (LP64 casts between long and pointers) as no-ops                 | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -1511,6 +1512,8 @@ static void emitFunction(FILE* o, Function* f) {
 			push(o, "x0");
 		} else if (strcmp(op, "I2QUNDER") == 0) {
 			fputs("\tldr\tw0,[sp,#16]\n\tsxtw\tx0,w0\n\tstr\tx0,[sp,#16]\n", o);
+		} else if (strcmp(op, "Q2P") == 0 || strcmp(op, "P2Q") == 0) {
+			/* LP64: long long and pointers are both 64-bit stack slots; nothing to convert. */
 		} else if (strcmp(op, "Q2I") == 0) {
 			pop(o, "x0");
 			push(o, "w0");
