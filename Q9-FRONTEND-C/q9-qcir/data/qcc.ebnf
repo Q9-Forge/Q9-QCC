@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.46
+ * Version:     0.47
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -30,6 +30,8 @@
  * 26-12-04| 0.45| tcErrAt honours #line markers: diagnostics name the source file and line | ada
  * 26-12-05| 0.46| Keywords only as whole words (tcKwAt): int32_t, int16_t and int64_t were | cla
  *         |     | read as int plus a name                                                  |
+ * 26-12-05| 0.47| Fixed-width types instead of long in the action code (CODING_RULES 4):   | cla
+ *         |     | int32_t/uint32_t, no L literals, printf with %d/%u and casts             |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
