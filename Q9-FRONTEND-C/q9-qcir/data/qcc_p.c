@@ -92,7 +92,7 @@ static int tcLP64 = 0;
 /* LP64: long long, double and structures are passed and returned by value (64-bit register,
    structures by their address) instead of through the __llArg/__dblArg/__llRet/__dblRet buffers,
    so calls and returns of these types need the full register (CALLP/RETP instead of CALL/RET). */
-#define TC_RET_WIDE(t) (tcIsPointer(t) || (tcLP64 && ((t).base == 'q' || (t).base == 'd' || (t).base == 's')))
+#define TC_RET_WIDE(t) tcRetWide(t)
 typedef struct TCType {
 	char base;                    /* i=int32, u=uint32, c=char, b=bool, z=Nullkonstante, s=struct */
 	unsigned char pointers;       /* 0=scalar, 1=T*, 2=T** etc. */
@@ -1382,6 +1382,18 @@ static void tcNum64(const char* s, const char* e, uint32_t* hi, uint32_t* lo) {
 		*lo = (a & 0xFFFFu) | (b << 16);
 		*hi = *hi * base + (b >> 16);
 	}
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcRetWide
+ * Description: True if a call or return of this type needs the full 64-bit register (CALLP/RETP):
+ *              pointers, and in LP64 also long long, double and structures. A function, not a
+ *              macro: QCC cannot read a member of a parenthesized expression (KNOWN_BUGS 10).
+ * Parameter:   TCType t                              type
+ * Return:      int                                   1 if wide
+ *-------------------------------------------------------------------------------------------------*/
+static int tcRetWide(TCType t) {
+	if (tcIsPointer(t)) return 1;
+	return tcLP64 && (t.base == 'q' || t.base == 'd' || t.base == 's');
 }
 static TCType tcPointerTo(TCType t) { if (t.pointers < 255) t.pointers++; else actionErrors++; return t; }
 static TCType tcPointee(TCType t) { if (t.pointers) t.pointers--; else actionErrors++; return t; }
@@ -7213,6 +7225,48 @@ void tc_addop(const char* start, const char* end) {
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    tcTermPointer
+ * Description: Pointer cases of "+"/"-" (pointer +/- integer, integer + pointer, pointer - pointer).
+ *              A function of its own so that tc_term stays below the 32 KB reach of a 68k word
+ *              branch when qcir translates itself.
+ * Parameter:   TCType left, TCType right             operand types
+ *              int leftRowLen, int rightRowLen       row lengths (see tcTopRowLen)
+ *              int leftVoidPtr, int rightVoidPtr     1 for a void pointer operand
+ * Return:      int                                   1 if handled, 0 otherwise
+ *-------------------------------------------------------------------------------------------------*/
+static int tcTermPointer(TCType left, TCType right, int leftRowLen, int rightRowLen, int leftVoidPtr, int rightVoidPtr) {
+	if (tcIsPointer(left) && tcIsInteger(right) && !leftVoidPtr) {
+		if (tcPointee(left).base == 's' && !tcIsPointer(tcPointee(left))) {
+			if (tcPendingAdd == '-') printf("NEG\n");
+			printf("SWAP\nIPADDN "); tcEmitStructSize(tcPointee(left).structId - 1); printf("\n");
+		} else if (leftRowLen > 1 && tcPointee(left).base != 's') {
+			printf("SWAP\nIPADDN %d\n", (tcPendingAdd == '+' ? 1 : -1) * leftRowLen * tcElemByteSize(tcPointee(left)));
+		} else {
+			printf("P%s %c\n", tcPendingAdd == '+' ? "ADD" : "SUB", tcTypeTag(tcPointee(left)));
+		}
+		tcTypePush(left);
+	} else if (tcPendingAdd == '+' && tcIsInteger(left) && tcIsPointer(right) && !rightVoidPtr) {
+		if (tcPointee(right).base == 's' && !tcIsPointer(tcPointee(right))) {
+			printf("IPADDN "); tcEmitStructSize(tcPointee(right).structId - 1); printf("\n");
+		} else if (rightRowLen > 1 && tcPointee(right).base != 's') {
+			printf("IPADDN %d\n", rightRowLen * tcElemByteSize(tcPointee(right)));
+		} else {
+			printf("IPADD %c\n", tcTypeTag(tcPointee(right)));
+		}
+		tcTypePush(right);
+	} else if (tcPendingAdd == '-' && tcIsPointer(left) && tcIsPointer(right) && tcSameType(left, right) && !leftVoidPtr) {
+		/* Pointer difference for row-to-array deliberately stays UNSCALED --
+		   a pre-existing, independent gap (like IPADD, PDIFF knows only fixed
+		   type tag sizes, no runtime byte equivalent so far). */
+		if (tcPointee(left).base == 's' && !tcIsPointer(tcPointee(left))) {
+			/* struct pointers: byte difference divided by the struct size */
+			printf("PDIFF c\nPUSH "); tcEmitStructSize(tcPointee(left).structId - 1); printf("\nDIV\n");
+		} else printf("PDIFF %c\n", tcTypeTag(tcPointee(left)));
+		tcTypePush(tcMakeType('i', 0));
+	} else return 0;
+	return 1;
+}
+/*-------------------------------------------------------------------------------------------------
  * Function:    tc_term
  * Description: ACTION routine, called after the grammar rule term has been recognized.
  * Parameter:   const char* start                     start of the matched text
@@ -7249,34 +7303,8 @@ void tc_term(const char* start, const char* end) {
 		   below). A pointer to a struct ("p + i" with struct T *p) is scaled by
 		   the struct size with IPADDN as well (k+nP form, tcEmitStructSize); with
 		   PADD it moved by the 4 bytes of the type tag only. */
-		if (tcIsPointer(left) && tcIsInteger(right) && !leftVoidPtr) {
-			if (tcPointee(left).base == 's' && !tcIsPointer(tcPointee(left))) {
-				if (tcPendingAdd == '-') printf("NEG\n");
-				printf("SWAP\nIPADDN "); tcEmitStructSize(tcPointee(left).structId - 1); printf("\n");
-			} else if (leftRowLen > 1 && tcPointee(left).base != 's') {
-				printf("SWAP\nIPADDN %d\n", (tcPendingAdd == '+' ? 1 : -1) * leftRowLen * tcElemByteSize(tcPointee(left)));
-			} else {
-				printf("P%s %c\n", tcPendingAdd == '+' ? "ADD" : "SUB", tcTypeTag(tcPointee(left)));
-			}
-			tcTypePush(left);
-		} else if (tcPendingAdd == '+' && tcIsInteger(left) && tcIsPointer(right) && !rightVoidPtr) {
-			if (tcPointee(right).base == 's' && !tcIsPointer(tcPointee(right))) {
-				printf("IPADDN "); tcEmitStructSize(tcPointee(right).structId - 1); printf("\n");
-			} else if (rightRowLen > 1 && tcPointee(right).base != 's') {
-				printf("IPADDN %d\n", rightRowLen * tcElemByteSize(tcPointee(right)));
-			} else {
-				printf("IPADD %c\n", tcTypeTag(tcPointee(right)));
-			}
-			tcTypePush(right);
-		} else if (tcPendingAdd == '-' && tcIsPointer(left) && tcIsPointer(right) && tcSameType(left, right) && !leftVoidPtr) {
-			/* Pointer difference for row-to-array deliberately stays UNSCALED --
-			   a pre-existing, independent gap (like IPADD, PDIFF knows only fixed
-			   type tag sizes, no runtime byte equivalent so far). */
-			if (tcPointee(left).base == 's' && !tcIsPointer(tcPointee(left))) {
-				/* struct pointers: byte difference divided by the struct size */
-				printf("PDIFF c\nPUSH "); tcEmitStructSize(tcPointee(left).structId - 1); printf("\nDIV\n");
-			} else printf("PDIFF %c\n", tcTypeTag(tcPointee(left)));
-			tcTypePush(tcMakeType('i', 0));
+		if (tcTermPointer(left, right, leftRowLen, rightRowLen, leftVoidPtr, rightVoidPtr)) {
+			/* handled */
 		} else if (tcIsInteger(left) && tcIsInteger(right)) {
 			tcTypePush(tcPromoteInteger(left, right)); printf("%s", tcPendingAdd == '+' ? "ADD\n" : "SUB\n");
 		} else if (tcIsDouble(left) && tcIsDouble(right)) {

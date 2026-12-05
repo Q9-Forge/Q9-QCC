@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.54
+ * Version:     0.55
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -47,6 +47,8 @@
  *         |     | function name), LP64 only so far                                         |
  * 26-12-05| 0.54| LP64 va_list as address of an AAPCS64 block; signatures for variadic     | cla
  *         |     | calls; 64-bit literals (PUSHQ) and LL/ULL suffixes (KNOWN_BUGS 28)       |
+ * 26-12-05| 0.55| Self-translation again: TC_RET_WIDE as function tcRetWide (KNOWN_BUGS    | cla
+ *         |     | 10), pointer cases of tc_term in tcTermPointer (68k word-branch reach)   |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
