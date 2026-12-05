@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.68
+ * Version:     0.69
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -50,6 +50,9 @@
  *         |     | block, VAARG from GR/VR area or stack                                    |
  * 26-12-05| 0.68| Fixed-width types instead of long (CODING_RULES 4; missed in Q9-QCC #59, | cla
  *         |     | which scanned only .c/.h)                                                |
+ * 26-12-05| 0.69| Signed and unsigned char/short (KNOWN_BUGS 15): tags C (signed char) and | cla
+ *         |     | H (unsigned short), h and C load sign-extended;                          |
+ *         |     | LOADCS/LOADLHU/LOADGCS/LOADGHU, NARROWCS/NARROWHU                        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -484,17 +487,23 @@ static int isNumWord(const char* w) {
 	       strcmp(w, "h") == 0 || strcmp(w, "p") == 0 || strcmp(w, "d") == 0 || strcmp(w, "q") == 0;
 }
 
+/* Type tags of 1- and 2-byte values (KNOWN_BUGS 15): c char/unsigned char, C signed char,
+   h short, H unsigned short, b bool. C and h are loaded sign-extended. */
 static int isByteWord(const char* w) {
-	return strcmp(w, "c") == 0 || strcmp(w, "b") == 0;
+	return strcmp(w, "c") == 0 || strcmp(w, "C") == 0 || strcmp(w, "b") == 0;
 }
 
 static int isShortWord(const char* w) {
-	return strcmp(w, "h") == 0;
+	return strcmp(w, "h") == 0 || strcmp(w, "H") == 0;
+}
+
+static int isSignedNarrow(const char* w) {
+	return strcmp(w, "C") == 0 || strcmp(w, "h") == 0;
 }
 
 static int elemBytes(const char* w) {
-	if (strcmp(w, "c") == 0 || strcmp(w, "b") == 0) return 1;
-	if (strcmp(w, "h") == 0) return 2;
+	if (isByteWord(w)) return 1;
+	if (isShortWord(w)) return 2;
 	if (strcmp(w, "d") == 0) return 8;
 	if (strcmp(w, "q") == 0) return 8;
 	if (strcmp(w, "p") == 0) return 8;
@@ -541,6 +550,20 @@ static const char* elemSuffix(const char* w) {
 	if (isByteWord(w)) return "b";
 	if (isShortWord(w)) return "h";
 	return "";
+}
+
+/* Suffix of a load: sign-extending for signed char and short. */
+static const char* loadSuffix(const char* w) {
+	if (isByteWord(w)) return isSignedNarrow(w) ? "sb" : "b";
+	if (isShortWord(w)) return isSignedNarrow(w) ? "sh" : "h";
+	return "";
+}
+
+/* Extension after a store that keeps the value (STOREIND/STOREIDX ...KEEP). */
+static const char* keepExtend(const char* w) {
+	if (isByteWord(w)) return isSignedNarrow(w) ? "sxtb" : "uxtb";
+	if (isShortWord(w)) return isSignedNarrow(w) ? "sxth" : "uxth";
+	return NULL;
 }
 
 static int number(const char* text, int line) {
@@ -1087,7 +1110,9 @@ static void computeFunctionFrame(Function* f) {
 		Instr* x = &fnIr[k];
 		if ((strcmp(x->op, "LOADL") == 0 || strcmp(x->op, "STOREL") == 0 ||
 		     strcmp(x->op, "LOADC") == 0 || strcmp(x->op, "STOREC") == 0 ||
+		     strcmp(x->op, "LOADCS") == 0 || strcmp(x->op, "STORECS") == 0 ||
 		     strcmp(x->op, "LOADLH") == 0 || strcmp(x->op, "STORELH") == 0 ||
+		     strcmp(x->op, "LOADLHU") == 0 || strcmp(x->op, "STORELHU") == 0 ||
 		     strcmp(x->op, "LOADP") == 0 || strcmp(x->op, "STOREP") == 0 ||
 		     strcmp(x->op, "ADDRL") == 0 || strcmp(x->op, "LARRAY") == 0 ||
 		     strcmp(x->op, "VASTART") == 0 || strcmp(x->op, "VAARG") == 0) && x->argc > 0) {
@@ -1424,19 +1449,20 @@ static void emitFunction(FILE* o, Function* f) {
 			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
 			pop(o, "w0");
 			emitStoreFpSlot(o, "", "w0", off);
-		} else if (strcmp(op, "LOADC") == 0 && x->argc == 1) {
+		} else if ((strcmp(op, "LOADC") == 0 || strcmp(op, "LOADCS") == 0) && x->argc == 1) {
 			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
-			emitLoadFpSlot(o, "b", "w0", off);
+			emitLoadFpSlot(o, strcmp(op, "LOADCS") == 0 ? "sb" : "b", "w0", off);
 			push(o, "w0");
-		} else if (strcmp(op, "STOREC") == 0 && x->argc == 1) {
+		} else if ((strcmp(op, "STOREC") == 0 || strcmp(op, "STORECS") == 0) && x->argc == 1) {
 			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
 			pop(o, "w0");
 			emitStoreFpSlot(o, "b", "w0", off);
-		} else if (strcmp(op, "LOADLH") == 0 && x->argc == 1) {
+		} else if ((strcmp(op, "LOADLH") == 0 || strcmp(op, "LOADLHU") == 0) && x->argc == 1) {
+			/* short loads sign-extended, unsigned short zero-extended (KNOWN_BUGS 15) */
 			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
-			emitLoadFpSlot(o, "h", "w0", off);
+			emitLoadFpSlot(o, strcmp(op, "LOADLH") == 0 ? "sh" : "h", "w0", off);
 			push(o, "w0");
-		} else if (strcmp(op, "STORELH") == 0 && x->argc == 1) {
+		} else if ((strcmp(op, "STORELH") == 0 || strcmp(op, "STORELHU") == 0) && x->argc == 1) {
 			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
 			pop(o, "w0");
 			emitStoreFpSlot(o, "h", "w0", off);
@@ -1499,11 +1525,8 @@ static void emitFunction(FILE* o, Function* f) {
 			if (isFp || strcmp(tag, "q") == 0 || strcmp(tag, "p") == 0) {
 				fputs("\tldr\tx0,[x12]\n", o);
 				push(o, "x0");
-			} else if (isByteWord(tag)) {
-				fputs("\tldrb\tw0,[x12]\n", o);
-				push(o, "w0");
-			} else if (isShortWord(tag)) {
-				fputs("\tldrh\tw0,[x12]\n", o);
+			} else if (isByteWord(tag) || isShortWord(tag)) {
+				fprintf(o, "\tldr%s\tw0,[x12]\n", loadSuffix(tag));
 				push(o, "w0");
 			} else {
 				fputs("\tldr\tw0,[x12]\n", o);
@@ -1557,12 +1580,11 @@ static void emitFunction(FILE* o, Function* f) {
 			}
 			fprintf(o, "\tadd\tx9,x9,w1,sxtw%s", scaleSuffix(x->args[2]));
 			if (strcmp(op, "LOADIDX") == 0) {
-				fprintf(o, "\tldr%s\t%s,[x9]\n", elemSuffix(x->args[2]), isWide ? "x0" : "w0");
+				fprintf(o, "\tldr%s\t%s,[x9]\n", loadSuffix(x->args[2]), isWide ? "x0" : "w0");
 				if (isWide) push(o, "x0"); else push(o, "w0");
 			} else {
 				fprintf(o, "\tstr%s\t%s,[x9]\n", elemSuffix(x->args[2]), isWide ? "x0" : "w0");
-				if (isByteWord(x->args[2]) && keepValue) fputs("\tuxtb\tw0,w0\n", o);
-				else if (isShortWord(x->args[2]) && keepValue) fputs("\tuxth\tw0,w0\n", o);
+				if (keepValue && keepExtend(x->args[2]) != NULL) fprintf(o, "\t%s\tw0,w0\n", keepExtend(x->args[2]));
 				if (keepValue) { if (isWide) push(o, "x0"); else push(o, "w0"); }
 			}
 		} else if ((strcmp(op, "LOADG") == 0 || strcmp(op, "STOREG") == 0) && x->argc == 1) {
@@ -1571,17 +1593,19 @@ static void emitFunction(FILE* o, Function* f) {
 			emitGlobalAddr(o, "x9", gi);
 			if (strcmp(op, "LOADG") == 0) { fputs("\tldr\tw0,[x9]\n", o); push(o, "w0"); }
 			else { pop(o, "w0"); fputs("\tstr\tw0,[x9]\n", o); }
-		} else if ((strcmp(op, "LOADGC") == 0 || strcmp(op, "STOREGC") == 0) && x->argc == 1) {
+		} else if ((strcmp(op, "LOADGC") == 0 || strcmp(op, "STOREGC") == 0 ||
+		            strcmp(op, "LOADGCS") == 0 || strcmp(op, "STOREGCS") == 0) && x->argc == 1) {
 			int gi = findGlobal(x->args[0]);
 			if (gi < 0) fatal("unknown global variable");
 			emitGlobalAddr(o, "x9", gi);
-			if (strcmp(op, "LOADGC") == 0) { fputs("\tldrb\tw0,[x9]\n", o); push(o, "w0"); }
+			if (strncmp(op, "LOAD", 4) == 0) { fprintf(o, "\tldr%s\tw0,[x9]\n", strcmp(op, "LOADGCS") == 0 ? "sb" : "b"); push(o, "w0"); }
 			else { pop(o, "w0"); fputs("\tstrb\tw0,[x9]\n", o); }
-		} else if ((strcmp(op, "LOADGH") == 0 || strcmp(op, "STOREGH") == 0) && x->argc == 1) {
+		} else if ((strcmp(op, "LOADGH") == 0 || strcmp(op, "STOREGH") == 0 ||
+		            strcmp(op, "LOADGHU") == 0 || strcmp(op, "STOREGHU") == 0) && x->argc == 1) {
 			int gi = findGlobal(x->args[0]);
 			if (gi < 0) fatal("unknown global variable");
 			emitGlobalAddr(o, "x9", gi);
-			if (strcmp(op, "LOADGH") == 0) { fputs("\tldrh\tw0,[x9]\n", o); push(o, "w0"); }
+			if (strncmp(op, "LOAD", 4) == 0) { fprintf(o, "\tldr%s\tw0,[x9]\n", strcmp(op, "LOADGH") == 0 ? "sh" : "h"); push(o, "w0"); }
 			else { pop(o, "w0"); fputs("\tstrh\tw0,[x9]\n", o); }
 		} else if ((strcmp(op, "LOADGP") == 0 || strcmp(op, "STOREGP") == 0) && x->argc == 1) {
 			int gi = findGlobal(x->args[0]);
@@ -1598,14 +1622,13 @@ static void emitFunction(FILE* o, Function* f) {
 			int keepValue = strcmp(op, "STOREINDKEEP") == 0;
 			if (strcmp(op, "LOADIND") == 0) {
 				pop(o, "x9");
-				fprintf(o, "\tldr%s\t%s,[x9]\n", elemSuffix(x->args[0]), ptr ? "x0" : "w0");
+				fprintf(o, "\tldr%s\t%s,[x9]\n", loadSuffix(x->args[0]), ptr ? "x0" : "w0");
 				if (ptr) push(o, "x0"); else push(o, "w0");
 			} else {
 				if (ptr) pop(o, "x0"); else pop(o, "w0");
 				pop(o, "x9");
 				fprintf(o, "\tstr%s\t%s,[x9]\n", elemSuffix(x->args[0]), ptr ? "x0" : "w0");
-				if (isByteWord(x->args[0]) && keepValue) fputs("\tuxtb\tw0,w0\n", o);
-				else if (isShortWord(x->args[0]) && keepValue) fputs("\tuxth\tw0,w0\n", o);
+				if (keepValue && keepExtend(x->args[0]) != NULL) fprintf(o, "\t%s\tw0,w0\n", keepExtend(x->args[0]));
 				if (keepValue) { if (ptr) push(o, "x0"); else push(o, "w0"); }
 			}
 		} else if (strcmp(op, "BFLOAD") == 0 && x->argc == 3) {
@@ -1698,7 +1721,12 @@ static void emitFunction(FILE* o, Function* f) {
 			push(o, "w0");
 		} else if (strcmp(op, "NARROWC") == 0) {
 			pop(o, "w0"); fputs("\tand\tw0,w0,#255\n", o); push(o, "w0");
+		} else if (strcmp(op, "NARROWCS") == 0) {
+			pop(o, "w0"); fputs("\tsxtb\tw0,w0\n", o); push(o, "w0");
 		} else if (strcmp(op, "NARROWH") == 0) {
+			/* short is signed (KNOWN_BUGS 15); NARROWHU is unsigned short */
+			pop(o, "w0"); fputs("\tsxth\tw0,w0\n", o); push(o, "w0");
+		} else if (strcmp(op, "NARROWHU") == 0) {
 			pop(o, "w0"); fputs("\tand\tw0,w0,#65535\n", o); push(o, "w0");
 		} else if (strcmp(op, "DUP") == 0) {
 			fputs("\tldr\tw0,[sp]\n", o); push(o, "w0");

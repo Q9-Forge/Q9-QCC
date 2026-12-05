@@ -89,6 +89,14 @@ static int tcLP64 = 0;
 /* Base type of long: 32-bit int in ILP32, 64-bit 'q' in LP64. unsigned long is 'q' as well in
    LP64 until QCC has an unsigned 64-bit type (KNOWN_BUGS 20). */
 #define TC_LONG_BASE (tcLP64 ? 'q' : 'i')
+/* char and short with and without sign (KNOWN_BUGS 15): 'c' char/unsigned char and 'H' unsigned
+   short load zero-extended, 'C' signed char and 'h' short load sign-extended. The same letters
+   are the IR tags. */
+#define TC_IS_CHAR(b)  ((b) == 'c' || (b) == 'C')
+#define TC_IS_SHORT(b) ((b) == 'h' || (b) == 'H')
+static const char* tcNarrowOp(char b) {
+	return b == 'c' ? "NARROWC" : b == 'C' ? "NARROWCS" : b == 'h' ? "NARROWH" : b == 'H' ? "NARROWHU" : 0;
+}
 /* LP64: long long, double and structures are passed and returned by value (64-bit register,
    structures by their address) instead of through the __llArg/__dblArg/__llRet/__dblRet buffers,
    so calls and returns of these types need the full register (CALLP/RETP instead of CALL/RET). */
@@ -317,7 +325,7 @@ static int tcFnSigSame(int sigA, int sigB) {
 		int known = tcFnSigNargs[sigA] >= 0 ? sigA : sigB;
 		for (k = 0; k < tcFnSigNargs[known]; k++) {
 			pa = tcFnSigParams[known][k];
-			if (!pa.pointers && (pa.base == 'c' || pa.base == 'h' || pa.base == 'b')) return 0;
+			if (!pa.pointers && (TC_IS_CHAR(pa.base) || TC_IS_SHORT(pa.base) || pa.base == 'b')) return 0;
 		}
 		return 1;
 	}
@@ -1218,7 +1226,7 @@ static TCType tcMakeFnPtrN(int sigId, int depth) {
 	return t;
 }
 static TCType tcMakeFnPtr(int sigId) { return tcMakeFnPtrN(sigId, 1); }
-static int tcIsInteger(TCType t) { return !t.pointers && (t.base == 'i' || t.base == 'u' || t.base == 'c' || t.base == 'h' || t.base == 'z' || t.base == 'Z'); }
+static int tcIsInteger(TCType t) { return !t.pointers && (t.base == 'i' || t.base == 'u' || TC_IS_CHAR(t.base) || TC_IS_SHORT(t.base) || t.base == 'z' || t.base == 'Z'); }
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcIsBool
  * Description: Check whether a type is bool.
@@ -1263,7 +1271,7 @@ static int tcIsLongLong(TCType t) { return !t.pointers && t.base == 'q'; }
  * Parameter:   TCType t                              type
  * Return:      int                                   1 if true, 0 otherwise
  *-------------------------------------------------------------------------------------------------*/
-static int tcIsTruthy(TCType t) { return t.pointers != 0 || t.base == 'b' || t.base == 'i' || t.base == 'u' || t.base == 'c' || t.base == 'h' || t.base == 'z' || t.base == 'Z'; }
+static int tcIsTruthy(TCType t) { return t.pointers != 0 || t.base == 'b' || t.base == 'i' || t.base == 'u' || TC_IS_CHAR(t.base) || TC_IS_SHORT(t.base) || t.base == 'z' || t.base == 'Z'; }
 /* long long needs the same treatment as double in tcCondValue further
    down (eight bytes, no bool) -- that is why it is deliberately NOT
    counted HERE, just as 'd' is not. */
@@ -1402,7 +1410,7 @@ static TCType tcPointee(TCType t) { if (t.pointers) t.pointers--; else actionErr
    needed. From here on qcc_backend_c.cpp must know 'h' everywhere it so far
    only distinguished between "byte-wise" (isByteWord: 'c'/'b') and
    "long-word-wise" (everything else) -- see tagSize() there. */
-static char tcTypeTag(TCType t) { return t.pointers ? 'p' : (t.base == 'c' || t.base == 'b' || t.base == 'h' || t.base == 'd' || t.base == 'q') ? t.base : 'i'; }
+static char tcTypeTag(TCType t) { return t.pointers ? 'p' : (TC_IS_CHAR(t.base) || t.base == 'b' || TC_IS_SHORT(t.base) || t.base == 'd' || t.base == 'q') ? t.base : 'i'; }
 /* Opcode name suffix for LOADL/LOADLH/LOADC-like pairs (2026-09-09, added
    with short): "" for the normal 4-byte case (LOADL, LOADG, ...), "C" for
    char/bool (1 byte), "H" for short (2 bytes) -- needed in THREE places
@@ -1424,7 +1432,7 @@ static char tcTypeTag(TCType t) { return t.pointers ? 'p' : (t.base == 'c' || t.
  * Parameter:   char tag                              tag
  * Return:      const char*                           position or pointer
  *-------------------------------------------------------------------------------------------------*/
-static const char* tcWordSuffix(char tag) { return tag == 'i' ? "" : tag == 'h' ? "H" : tag == 'd' ? "D" : tag == 'q' ? "Q" : "C"; }
+static const char* tcWordSuffix(char tag) { return tag == 'i' ? "" : tag == 'h' ? "H" : tag == 'H' ? "HU" : tag == 'C' ? "CS" : tag == 'd' ? "D" : tag == 'q' ? "Q" : "C"; }
 /* The same three-way split as tcWordSuffix, but for LOAD%s/STORE%s (local,
    WITHOUT the G prefix): the int case needs an "L" there instead of ""
    (LOADL/STOREL are opcode names of their own; there is no bare
@@ -1436,14 +1444,14 @@ static const char* tcWordSuffix(char tag) { return tag == 'i' ? "" : tag == 'h' 
  * Parameter:   char tag                              tag
  * Return:      const char*                           position or pointer
  *-------------------------------------------------------------------------------------------------*/
-static const char* tcWordSuffixL(char tag) { return tag == 'i' ? "L" : tag == 'h' ? "LH" : tag == 'd' ? "D" : tag == 'q' ? "Q" : "C"; }
+static const char* tcWordSuffixL(char tag) { return tag == 'i' ? "L" : tag == 'h' ? "LH" : tag == 'H' ? "LHU" : tag == 'C' ? "CS" : tag == 'd' ? "D" : tag == 'q' ? "Q" : "C"; }
 /* Byte size of a scalar type for the 2D field row stride
    (tcEmitFieldRowColIndex, duplicated twice -- added with short on
    2026-09-09). NOT the same size as in the 68k backend (it has its own,
    independent tagSize() for LOADIND/PTRINDEX & co, see qcc_backend_c.cpp)
    -- this value goes here as a plain number into a real runtime
    multiplication (IPADDN), not an lsl.l short form. */
-static int tcElemByteSize(TCType t) { char g = tcTypeTag(t); return g == 'c' ? 1 : g == 'h' ? 2 : (g == 'd' || g == 'q' || (g == 'p' && tcLP64)) ? 8 : 4; }
+static int tcElemByteSize(TCType t) { char g = tcTypeTag(t); return TC_IS_CHAR(g) ? 1 : TC_IS_SHORT(g) ? 2 : (g == 'd' || g == 'q' || (g == 'p' && tcLP64)) ? 8 : 4; }
 /* A size or an offset as IR text. Either a plain number or the form k+nP:
    k is the pointer-free part in bytes, n the number of pointer sizes in it.
    The backend inserts its P (qir68k 4, qirarm64 8), so that the same IR is
@@ -1496,8 +1504,8 @@ static void tcEmitFieldOffset(int sid, int fi) {
  *-------------------------------------------------------------------------------------------------*/
 static int32_t tcTruncInit(TCType t, int32_t v) {
 	if (t.pointers) return v;
-	if (t.base == 'c') return v & 255;
-	if (t.base == 'h') return v & 65535;
+	if (TC_IS_CHAR(t.base)) return v & 255;
+	if (TC_IS_SHORT(t.base)) return v & 65535;
 	return v;
 }
 /* The index stride for an ARRAY FIELD of a struct.
@@ -2198,10 +2206,14 @@ static void tcIncDecEmit(int slot, int global, TCType t, int isDec, int isPre) {
 	if (slot >= 0) {
 		if (tag == 'i')      { loadOp = "LOADL";  storeOp = "STOREL"; }
 		else if (tag == 'h') { loadOp = "LOADLH"; storeOp = "STORELH"; }
+		else if (tag == 'H') { loadOp = "LOADLHU"; storeOp = "STORELHU"; }
+		else if (tag == 'C') { loadOp = "LOADCS"; storeOp = "STORECS"; }
 		else                 { loadOp = "LOADC";  storeOp = "STOREC"; }
 	} else {
 		if (tag == 'i')      { loadOp = "LOADG";  storeOp = "STOREG"; }
 		else if (tag == 'h') { loadOp = "LOADGH"; storeOp = "STOREGH"; }
+		else if (tag == 'H') { loadOp = "LOADGHU"; storeOp = "STOREGHU"; }
+		else if (tag == 'C') { loadOp = "LOADGCS"; storeOp = "STOREGCS"; }
 		else                 { loadOp = "LOADGC"; storeOp = "STOREGC"; }
 	}
 	if (slot >= 0) printf("%s %d\n", loadOp, slot); else printf("%s %s\n", loadOp, tcGlobalNames[global]);
@@ -2276,8 +2288,7 @@ static TCType tcCoerceToTarget(TCType wanted, TCType got) {
 		printf("D2I\n");
 		/* The store itself does not do the narrowing to char/short --
 		   the same rule as for the cast. */
-		if (wanted.base == 'c') printf("NARROWC\n");
-		else if (wanted.base == 'h') printf("NARROWH\n");
+		if (tcNarrowOp(wanted.base)) printf("%s\n", tcNarrowOp(wanted.base));
 		else if (wanted.base == 'b') printf("PUSH 0\nCMPNE\n");
 		return wanted;
 	}
@@ -2296,8 +2307,7 @@ static TCType tcCoerceToTarget(TCType wanted, TCType got) {
 	}
 	if ((tcIsInteger(wanted) || tcIsBool(wanted)) && tcIsLongLong(got)) {
 		printf("Q2I\n");
-		if (wanted.base == 'c') printf("NARROWC\n");
-		else if (wanted.base == 'h') printf("NARROWH\n");
+		if (tcNarrowOp(wanted.base)) printf("%s\n", tcNarrowOp(wanted.base));
 		else if (wanted.base == 'b') printf("PUSH 0\nCMPNE\n");
 		return wanted;
 	}
@@ -2326,7 +2336,7 @@ static void tcPrintType(FILE* out, TCType t) {
 		fputs("function pointer", out);
 		return;
 	}
-	name = t.base == 'u' ? "unsigned int" : t.base == 'c' ? "char" : t.base == 'h' ? "short" : t.base == 'b' ? "bool" : t.base == 'z' ? "null" : t.base == 'Z' ? "unsigned int" : t.base == 'i' ? "int" : t.base == 'v' ? "void" : t.base == 'd' ? "double" : t.base == 'q' ? "long long" : t.base == 's' ? "struct" : "?";
+	name = t.base == 'u' ? "unsigned int" : t.base == 'c' ? "char" : t.base == 'C' ? "signed char" : t.base == 'h' ? "short" : t.base == 'H' ? "unsigned short" : t.base == 'b' ? "bool" : t.base == 'z' ? "null" : t.base == 'Z' ? "unsigned int" : t.base == 'i' ? "int" : t.base == 'v' ? "void" : t.base == 'd' ? "double" : t.base == 'q' ? "long long" : t.base == 's' ? "struct" : "?";
 	fputs(name, out); for (i = 0; i < t.pointers; i++) fputc('*', out);
 }
 /*-------------------------------------------------------------------------------------------------
@@ -2922,7 +2932,7 @@ static int32_t tcCESizeofType(const char* s, const char* e) {
 		return tcStructByteSizeK[t.structId - 1] + (int32_t)tcStructByteSizeN[t.structId - 1] * tcCEPtr;
 	}
 	if (t.base == 'v') return tcCEFail("sizeof of", s, e);
-	size = (t.base == 'c' || t.base == 'b') ? 1 : t.base == 'h' ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4;
+	size = (TC_IS_CHAR(t.base) || t.base == 'b') ? 1 : TC_IS_SHORT(t.base) ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4;
 	return size;
 }
 /*-------------------------------------------------------------------------------------------------
@@ -4178,7 +4188,7 @@ void tc_type(const char* start, const char* end) {
 		while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 		qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) TC_SET_CURRENT('c', 0);
-		else if (tcEqSpan(q, qe, "short")) TC_SET_CURRENT('h', 0);
+		else if (tcEqSpan(q, qe, "short")) TC_SET_CURRENT('H', 0);
 		else if (tcLP64 && tcEqSpan(q, qe, "long")) TC_SET_CURRENT('q', 0);
 		else TC_SET_CURRENT('u', 0);
 	}
@@ -4189,7 +4199,7 @@ void tc_type(const char* start, const char* end) {
 		const char* q = we; const char* qe;
 		while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 		qe = tcWordEnd(q, end);
-		if (tcEqSpan(q, qe, "char")) TC_SET_CURRENT('c', 0);
+		if (tcEqSpan(q, qe, "char")) TC_SET_CURRENT('C', 0);
 		else if (tcEqSpan(q, qe, "short")) TC_SET_CURRENT('h', 0);
 		else if (tcEqSpan(q, qe, "long")) TC_SET_CURRENT(TC_LONG_BASE, 0);
 		else TC_SET_CURRENT('i', 0);
@@ -5313,8 +5323,8 @@ void tc_staticlocal(const char* start, const char* end) {
 				tcErrAt(start); fprintf(stderr, "static local pointer initializer must be 0\n");
 				actionErrors++;
 			}
-			if (!tcCurrentType.pointers && tcCurrentType.base == 'c') value &= 255;
-			if (!tcCurrentType.pointers && tcCurrentType.base == 'h') value &= 65535;
+			if (!tcCurrentType.pointers && TC_IS_CHAR(tcCurrentType.base)) value &= 255;
+			if (!tcCurrentType.pointers && TC_IS_SHORT(tcCurrentType.base)) value &= 65535;
 			if (!tcCurrentType.pointers && tcCurrentType.base == 'b') value = value ? 1 : 0;
 		}
 	}
@@ -5555,7 +5565,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		q = p; qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) { type.base = 'c'; p = qe; }
-		else if (tcEqSpan(q, qe, "short")) { type.base = 'h'; p = qe; }
+		else if (tcEqSpan(q, qe, "short")) { type.base = 'H'; p = qe; }
 		else if (tcEqSpan(q, qe, "long")) { type.base = tcLP64 ? 'q' : 'u'; p = qe; }
 		else if (tcEqSpan(q, qe, "int")) { type.base = 'u'; p = qe; }
 		else type.base = 'u';                 /* bare "unsigned" */
@@ -5567,7 +5577,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		const char* sq; const char* sqe;
 		p += 6;
 		sq = tcSkipWs(p, end); sqe = tcWordEnd(sq, end);
-		if (tcEqSpan(sq, sqe, "char")) { type.base = 'c'; p = sqe; }
+		if (tcEqSpan(sq, sqe, "char")) { type.base = 'C'; p = sqe; }
 		else if (tcEqSpan(sq, sqe, "short")) { type.base = 'h'; p = sqe; }
 		else if (tcEqSpan(sq, sqe, "long")) { type.base = TC_LONG_BASE; p = sqe; }
 		else if (tcEqSpan(sq, sqe, "int")) { type.base = 'i'; p = sqe; }
@@ -5667,7 +5677,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 				const char* strEnd = q + 1; unsigned char strBytes[256]; int strLen;
 				while (strEnd < end && *strEnd != '"') { if (*strEnd == '\\' && strEnd + 1 < end) strEnd++; strEnd++; }
 				if (strEnd < end) strEnd++;
-				if (!type.pointers && type.base == 'c') {
+				if (!type.pointers && TC_IS_CHAR(type.base)) {
 					strLen = tcDecodeStringLit(q, strEnd, strBytes, 256);
 					/* "char x[] = \"abc\";" -- size left open, so derive it from the
 					   literal (characters + terminating null byte). */
@@ -5995,8 +6005,8 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		}
 		return;
 	}
-	if (!type.pointers && type.base == 'c') value &= 255;
-	if (!type.pointers && type.base == 'h') value &= 65535;
+	if (!type.pointers && TC_IS_CHAR(type.base)) value &= 255;
+	if (!type.pointers && TC_IS_SHORT(type.base)) value &= 65535;
 	if (!type.pointers && type.base == 'b') value = value ? 1 : 0;
 	printf("GLOBAL %s %d %c %d\n", name, (int)value, tcTypeTag(type), isStatic);
 	if (ptrStrSym >= 0) printf("GINITADDR %s 0 __str%d\n", name, ptrStrSym);
@@ -6046,7 +6056,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		p += 8; while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		q = p; qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) { type.base = 'c'; p = qe; }
-		else if (tcEqSpan(q, qe, "short")) { type.base = 'h'; p = qe; }
+		else if (tcEqSpan(q, qe, "short")) { type.base = 'H'; p = qe; }
 		else if (tcEqSpan(q, qe, "long")) { type.base = tcLP64 ? 'q' : 'u'; p = qe; }
 		else if (tcEqSpan(q, qe, "int")) { type.base = 'u'; p = qe; }
 		else type.base = 'u';
@@ -6058,7 +6068,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		const char* sq; const char* sqe;
 		p += 6;
 		sq = tcSkipWs(p, end); sqe = tcWordEnd(sq, end);
-		if (tcEqSpan(sq, sqe, "char")) { type.base = 'c'; p = sqe; }
+		if (tcEqSpan(sq, sqe, "char")) { type.base = 'C'; p = sqe; }
 		else if (tcEqSpan(sq, sqe, "short")) { type.base = 'h'; p = sqe; }
 		else if (tcEqSpan(sq, sqe, "long")) { type.base = TC_LONG_BASE; p = sqe; }
 		else if (tcEqSpan(sq, sqe, "int")) { type.base = 'i'; p = sqe; }
@@ -6431,7 +6441,7 @@ void tc_arrayinitstring(const char* start, const char* end) {
 	int slot = tcLocalCount - 1;
 	unsigned char bytes[256]; int len, i;
 	if (slot < 0 || !tcLocalArrayLen[slot]) return;
-	if (tcIsPointer(tcLocalTypes[slot]) || tcLocalTypes[slot].base != 'c') {
+	if (tcIsPointer(tcLocalTypes[slot]) || !TC_IS_CHAR(tcLocalTypes[slot].base)) {
 		tcErrAt(start); fprintf(stderr, "string literal initializer requires a char array\n"); actionErrors++; return;
 	}
 	len = tcDecodeStringLit(start, end, bytes, 256);
@@ -8846,8 +8856,7 @@ void tc_call(const char* start, const char* end) {
 		   free before the next call needs it. */
 		if (!tcLP64 && !tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'd') printf("LOADIND d\n");
 		if (!tcLP64 && !tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'q') printf("LOADIND q\n");
-		if (!tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'c') printf("NARROWC\n");
-		else if (!tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'h') printf("NARROWH\n");
+		if (!tcIsPointer(tcFunctionReturnTypes[f]) && tcNarrowOp(tcFunctionReturnTypes[f].base)) printf("%s\n", tcNarrowOp(tcFunctionReturnTypes[f].base));
 		tcTypePush(tcFunctionReturnTypes[f]);
 		tcLastWasPrint = 0;
 	}
@@ -8950,8 +8959,7 @@ void tc_return(const char* start, const char* end) {
 			printf("ADDRG %s\n", retName);
 		}
 	}
-	if (!tcIsPointer(tcFuncType) && tcFuncType.base == 'c') printf("NARROWC\n");
-	else if (!tcIsPointer(tcFuncType) && tcFuncType.base == 'h') printf("NARROWH\n");
+	if (!tcIsPointer(tcFuncType) && tcNarrowOp(tcFuncType.base)) printf("%s\n", tcNarrowOp(tcFuncType.base));
 	printf("%s\n", TC_RET_WIDE(tcFuncType) ? "RETP" : "RET");
 	tcRetHasVal = 0;
 }
@@ -10244,7 +10252,7 @@ void tc_bitfield(const char* start, const char* end) {
 		tcErrAt(start); fprintf(stderr, "bit field width must be between 1 and 32\n"); actionErrors++; return;
 	}
 	if (tcCurrentType.pointers || (tcCurrentType.base != 'i' && tcCurrentType.base != 'u' &&
-	                               tcCurrentType.base != 'c' && tcCurrentType.base != 'h')) {
+	                               !TC_IS_CHAR(tcCurrentType.base) && !TC_IS_SHORT(tcCurrentType.base))) {
 		tcErrAt(start); fprintf(stderr, "bit fields are only supported on int/unsigned int/char/short in this version\n"); actionErrors++; return;
 	}
 	tcPendingBitWidth = width;
@@ -10546,7 +10554,7 @@ static int tcRegisterStruct(const char* nameStart, const char* nameEnd) {
 				int fsid = ft.structId - 1;
 				elemSize = tcStructByteSizeK[fsid] + psize * tcStructByteSizeN[fsid];
 			} else
-			elemSize = tcIsPointer(ft) ? psize : (ft.base == 'c' || ft.base == 'b') ? 1 : ft.base == 'h' ? 2 : (ft.base == 'd' || ft.base == 'q') ? 8 : 4;
+			elemSize = tcIsPointer(ft) ? psize : (TC_IS_CHAR(ft.base) || ft.base == 'b') ? 1 : TC_IS_SHORT(ft.base) ? 2 : (ft.base == 'd' || ft.base == 'q') ? 8 : 4;
 			/* ALIGNMENT as in the target ABI (2026-09-17): NOTHING is aligned
 			   above 2 -- neither int/pointers (4/8 bytes of size, but only 2 bytes
 			   of alignment: "struct{char c;int i;}" is 6 bytes, not 8) nor double
@@ -10869,7 +10877,7 @@ void tc_sizeofpostfix(const char* start, const char* end) {
 	if (tcIsPointer(t)) { sizeK = 0; sizeN = n; }
 	else if (t.base == 's') { sizeK = n * tcStructByteSizeK[t.structId - 1]; sizeN = n * tcStructByteSizeN[t.structId - 1]; }
 	else {
-		sizeK = n * ((t.base == 'c' || t.base == 'b') ? 1 : t.base == 'h' ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4);
+		sizeK = n * ((TC_IS_CHAR(t.base) || t.base == 'b') ? 1 : TC_IS_SHORT(t.base) ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4);
 		sizeN = 0;
 	}
 	printf("PUSH "); tcEmitNum(sizeK, sizeN); printf("\n");
@@ -11122,8 +11130,8 @@ void tc_sizeof(const char* start, const char* end) {
 	} else if (tcCurrentType.base == 's') {
 		size = tcStructByteSizeK[tcCurrentType.structId - 1];
 		sizeN = tcStructByteSizeN[tcCurrentType.structId - 1];
-	} else if (tcCurrentType.base == 'c' || tcCurrentType.base == 'b') size = 1;
-	else if (tcCurrentType.base == 'h') size = 2;
+	} else if (TC_IS_CHAR(tcCurrentType.base) || tcCurrentType.base == 'b') size = 1;
+	else if (TC_IS_SHORT(tcCurrentType.base)) size = 2;
 	else if (tcCurrentType.base == 'd') size = 8;
 	else if (tcCurrentType.base == 'q') size = 8;
 	else size = 4;
@@ -11160,8 +11168,8 @@ void tc_sizeofvar(const char* start, const char* end) {
 		if (tdPtrs) {
 			tdSize = 0; tdSizeN = 1;   /* s. tc_sizeof */
 		} else if (tdBase == 's') { tdSize = tcStructByteSizeK[tdSid - 1]; tdSizeN = tcStructByteSizeN[tdSid - 1]; }
-		else if (tdBase == 'c' || tdBase == 'b') tdSize = 1;
-		else if (tdBase == 'h') tdSize = 2;
+		else if (TC_IS_CHAR(tdBase) || tdBase == 'b') tdSize = 1;
+		else if (TC_IS_SHORT(tdBase)) tdSize = 2;
 		/* 'd' was completely missing here BEFORE this line (a finding of its own,
 		   independent of long long, 2026-09-23): sizeof() on a typedef'd double
 		   returned 4 instead of 8, without any diagnostic -- the same class of
@@ -11190,7 +11198,7 @@ void tc_sizeofvar(const char* start, const char* end) {
 		size = (count > 0 ? count : 1) * tcStructByteSizeK[t.structId - 1];
 		sizeN = (count > 0 ? count : 1) * tcStructByteSizeN[t.structId - 1];
 	} else {
-		int elemSize = (t.base == 'c' || t.base == 'b') ? 1 : t.base == 'h' ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4;
+		int elemSize = (TC_IS_CHAR(t.base) || t.base == 'b') ? 1 : TC_IS_SHORT(t.base) ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4;
 		size = count > 0 ? count * elemSize : elemSize;
 	}
 	{ printf("PUSH "); tcEmitNum(size, sizeN); printf("\n"); }
@@ -11571,8 +11579,7 @@ void tc_cast(const char* start, const char* end) {
 	   prevents normalization for POINTER targets. For that, tcIsBool() next
 	   to it is enough -- both predicates exclude pointers anyway. */
 	if (tcIsInteger(target) || tcIsBool(target)) {
-		if (target.base == 'c') printf("NARROWC\n");
-		else if (target.base == 'h') printf("NARROWH\n");
+		if (tcNarrowOp(target.base)) printf("%s\n", tcNarrowOp(target.base));
 		else if (target.base == 'b') printf("PUSH 0\nCMPNE\n");
 	}
 	tcTypePush(target);

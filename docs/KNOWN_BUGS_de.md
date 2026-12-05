@@ -21,7 +21,6 @@ deshalb bleiben diese Einträge **still**.
 | 11 | `sizeof` mit nicht konstantem Index | `sizeof(p[i++])` | Meldung „unknown function 'sizeof'“ | gemeldet |
 | 12 | Statische lokale Variable, deren Initialisierer mit einer Konstanten beginnt | `static int x = 5 + 3;` in einer Funktion | `FAIL` (die Zahl allein passt auf die Konstanten-Alternative, die nicht zurücksetzt) | **still** |
 | 13 | Aufzählung ohne Namen | `enum { E = 3 };` | `FAIL` | **still** |
-| 15 | Vorzeichenbehaftetes `short`/`char` aus dem Speicher lesen | `short s; short *p = &s; s = -1;`, dann `*p`, oder ein `short`-Strukturfeld | 65535 statt -1: Die IR-Kennzeichen `h`/`c` unterscheiden nicht zwischen mit und ohne Vorzeichen, das 68k-Backend erweitert jeden 1- und 2-Byte-Ladevorgang mit Nullen | **still** |
 | 16 | Initialisierungsliste für ein Array aus Strukturen | `typedef struct { const char *n; int f; } P; static const P t[] = { {"a", 1}, {"b", 2} };` | Meldung „nested initializer list is not supported for this array in this version“; auch eine flache Liste `{ "a", 1, "b", 2 }` wird abgelehnt | gemeldet |
 | 17 | Ausdruck mit Operator in einer Array-Initialisierung | `static const int f[] = { 0, 1 \| 2 };` | `FAIL`; einfache Zahlen gehen (`{ 0, 3 }`) | **still** |
 | 18 | `offsetof` | `offsetof(struct S, m)` | fehlt in `stddef.h`; die übliche Definition `((size_t)&((T *)0)->m)` scheitert an 10 | gemeldet |
@@ -35,7 +34,6 @@ deshalb bleiben diese Einträge **still**.
 | 31 | Zeiger-Cast nach `long long` | `(long long)p` | 68k/x86: Meldung „cannot cast a pointer to long long“; Umweg `memcpy(&v, &p, sizeof(p))`. Auf Q9-ARM64 behoben (LP64, P2Q/Q2P) | gemeldet |
 | 32 | `long long`- und `double`-Parameter und -Ergebnisse laufen über globale Variablen | `static int f(long long v)` in zwei Objektdateien eines Programms | nur noch 68k/x86 (Q9-ARM64 übergibt sie seit LP64 als Wert): doppeltes globales Symbol `__llArg_0` (auch `__dblArg_N`, `__llRet`); die Globals machen solche Funktionen außerdem nicht wiedereintrittsfähig. Umweg: Zeiger übergeben | gemeldet |
 | 34 | Adresskonstante in einer Initialisierung | `int *p = &v;`, `int *q = &t[1];`, `int *r = t;`, `fnptr f = add;` | Q9-ARM64: für einen einzelnen globalen Zeiger seit 05.12.2026 unterstützt; in Feld- und Struktur-Initialisierungen noch offen. 68k/x86: Meldung „address constant in an initializer is only supported on Q9-ARM64 in this version“ | gemeldet |
-| 36 | ARM64: schmale Parameter werden von der aufgerufenen Funktion nicht erweitert | `int f(signed char c, short s)`, aufgerufen aus clang-Code | AAPCS64 lässt die oberen Bits eines schmalen Arguments offen, die aufgerufene Funktion muss also selbst vorzeichenrichtig erweitern; QCC nimmt das ganze Register: `-5` kommt als `251` an, `-300` als `65236`. Gefunden vom gemischten ABI-Test, Fall `narrow_args` | **still** |
 | 37 | Zeiger-Feld doppelt indiziert | `const char *u[2] = {"a", "b"}; u[1][0]` | Meldung „array is not two-dimensional“; Umweg `const char *v = u[1]; v[0]` | gemeldet |
 
 ## Hinweise
@@ -86,6 +84,17 @@ des Namens.
 
 ## Behoben
 
+- **15, 36 `char`/`short` mit und ohne Vorzeichen** (05.12.2026, Zweig `feature/arm64-lp64`): Das IR
+  hatte für `char` und `short` je nur eine Kennung, und jedes Backend erweiterte 1- und 2-Byte-
+  Ladevorgänge mit Nullen, sodass `short s = -1` auf allen CPUs als 65535 gelesen wurde und auf
+  ARM64 die aufgerufene Funktion schmale Argumente nicht erweiterte. Jetzt laden `short` (`h`) und
+  `signed char` (neue Kennung `C`) mit Vorzeichen, `char`, `unsigned char` (`c`) und
+  `unsigned short` (neue Kennung `H`) mit Nullen; neue Opcodes `LOADCS`/`STORECS`,
+  `LOADLHU`/`STORELHU`, `LOADGCS`/`STOREGCS`, `LOADGHU`/`STOREGHU`, `NARROWCS`, `NARROWHU`;
+  `NARROWH` erweitert jetzt mit Vorzeichen. qcir, qccvm und die Backends für 68k, ARM64 und x86
+  folgen dem (qrarm64 kann jetzt `ldrsb`/`ldrsh`/`sxtb`/`sxth`). Gewöhnliches `char` bleibt ohne
+  Vorzeichen, wie auf ARM64. Tests: `runtests.sh` (qccvm und der native ARM64-short-Test),
+  `tools/test_short_68k.sh` (68k-Zielsystem, 15 Fälle), der ABI-Testfall `narrow_args`.
 - **24, 27, 28, 33, 35 sowie 31, 32, 34 auf ARM64: Datenmodell LP64 / AAPCS64** (05.12.2026,
   Zweig `feature/arm64-lp64`): `qcc.conf` setzt für Q9-ARM64 `datamodel=LP64`, qcc stellt
   `#defmodel LP64` vor die Quelle, und qcir übersetzt dann wie clang auf ARM64. `long`, `size_t`,
@@ -97,7 +106,7 @@ des Namens.
   sie wurden bisher still abgeschnitten); ein globaler Zeiger mit einer Zeichenkette oder Adresse
   als Anfangswert landet in `.data` (35, 34 für einzelne Zeiger); Casts zwischen `long` und
   Zeigern (31 auf ARM64). Das IR für 68k und x86 bleibt unverändert. Test:
-  `Q9-BACKEND-ARM64/tests/abi_mixed`, 36 von 38 Fällen (offen: 36 und `float`).
+  `Q9-BACKEND-ARM64/tests/abi_mixed`, 37 von 38 Fällen mit 15/36 (offen: `float`).
 - **30 ARM64-`printf`: kein `%l` und keine Gleitkommazahlen** (2026-12-04): zwei Ursachen.
   Der ARM64-Kernel von Q9-OS hatte FP/SIMD für EL0 nicht freigeschaltet (`CPACR_EL1.FPEN`),
   jeder `double`-Befehl beendete den Prozess (ESR-Klasse 0x7); jetzt ist es freigeschaltet, und

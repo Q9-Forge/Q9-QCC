@@ -198,6 +198,14 @@ Argument auf den Stack geht, folgen ihm alle weiteren Argumente.
 | `PRINTU` | `a →` | Debug-Ausgabe als unsigned int (Builtin `putuint`) |
 | `PRINTC` | `a →` | Debug-Ausgabe als Zeichen (Builtin `putchar`) |
 
+## char und short mit Vorzeichen
+
+- **`char`/`short` mit und ohne Vorzeichen** (05.12.2026, KNOWN_BUGS 15, alle Ziele): Die
+  Kennungen `c` (char, unsigned char) und `H` (unsigned short) laden mit Nullen, `C` (signed
+  char) und `h` (short) mit Vorzeichen. Opcodes: `LOADC`/`LOADCS`, `LOADLH`/`LOADLHU`,
+  `LOADGC`/`LOADGCS`, `LOADGH`/`LOADGHU` (und die `STORE`-Gegenstücke, die dieselben Bytes
+  schreiben); `NARROWC`/`NARROWHU` erweitern mit Nullen, `NARROWCS`/`NARROWH` mit Vorzeichen.
+
 ## LP64 (Q9-ARM64)
 
 Seit 05.12.2026 übersetzt qcir im Datenmodell LP64, wenn die vorverarbeitete Quelle mit

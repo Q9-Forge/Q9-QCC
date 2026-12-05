@@ -43,9 +43,9 @@ Checkout woanders liegt (zum Beispiel ein Worktree), `Q9_TOOLS_ROOT` den Q9-Tool
 entsprachen den bekannten Unterschieden (`docs/KNOWN_BUGS.md` 22, 24, 27, 32, 33) und drei
 neuen (34, 35, 36).
 
-05.12.2026, Zweig `feature/arm64-lp64` (Datenmodell LP64): 36 von 38 Fällen bestehen. Offen:
-`narrow_args` (KNOWN_BUGS 36, braucht `char`/`short` mit und ohne Vorzeichen im IR, 15) und
-`mixed_fp` (ein `float`-Parameter: `float` ist in QCC ein `double`). Fertig ist der Test, wenn
+05.12.2026, Zweig `feature/arm64-lp64` (Datenmodell LP64, `char`/`short` mit und ohne
+Vorzeichen): 37 von 38 Fällen bestehen. Offen: `mixed_fp` (ein `float`-Parameter: `float` ist in
+QCC ein `double`). Fertig ist der Test, wenn
 alle Fälle bestehen.
 
 `Q9_QEMU_EXTRA` gibt zusätzliche QEMU-Optionen weiter, etwa `-d int,guest_errors -D qemu.log`,

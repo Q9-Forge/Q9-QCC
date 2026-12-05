@@ -11,7 +11,7 @@
  *
  *              Usage: qrarm64 <input.s> <output.r> [-mcpu=<cpu>] [--stats]
  * Owner:       afoe / cla
- * Version:     0.13
+ * Version:     0.14
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -26,6 +26,8 @@
  * 26-12-05| 0.12| Fixed-width types instead of long (CODING_RULES 4): statistics counters  | cla
  *         |     | int32_t                                                                  |
  * 26-12-05| 0.13| ldrsw; ldr/str/ldur/stur of d registers; stp/ldp of q registers          | cla
+ * 26-12-05| 0.14| ldrsb, ldrsh, ldursb, ldursh, sxtb, sxth (signed char and short,         | cla
+ *         |     | KNOWN_BUGS 15)                                                           |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -917,6 +919,15 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		emitInsn32(pass, ((uint32_t)s0 << 31) | ((uint32_t)s0 << 22) | base | (immr << 16) | (imms << 10) | ((uint32_t)r1 << 5) | (uint32_t)r0);
 		return;
 	}
+	if ((strcmp(mnem, "sxtb") == 0 || strcmp(mnem, "sxth") == 0) && nops == 2) {
+		/* SBFM Wd, Wn, #0, #7/#15 (32-bit form) */
+		uint32_t imms = strcmp(mnem, "sxtb") == 0 ? 7u : 15u;
+		r0 = parseGpReg(ops[0], &s0, &sp0);
+		r1 = parseGpReg(ops[1], &s1, &sp1);
+		if (r0 < 0 || r1 < 0 || s0 || s1) fatalLine(line, "invalid sxtb/sxth (W registers only)");
+		emitInsn32(pass, 0x13000000u | (imms << 10) | ((uint32_t)r1 << 5) | (uint32_t)r0);
+		return;
+	}
 	if ((strcmp(mnem, "uxtb") == 0 || strcmp(mnem, "uxth") == 0) && nops == 2) {
 		uint32_t imms = strcmp(mnem, "uxtb") == 0 ? 7u : 15u;
 		r0 = parseGpReg(ops[0], &s0, &sp0);
@@ -974,7 +985,9 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 	    strcmp(mnem, "ldrh") == 0 || strcmp(mnem, "strh") == 0 ||
 	    strcmp(mnem, "ldur") == 0 || strcmp(mnem, "stur") == 0 ||
 	    strcmp(mnem, "ldurb") == 0 || strcmp(mnem, "sturb") == 0 ||
-	    strcmp(mnem, "ldurh") == 0 || strcmp(mnem, "sturh") == 0) {
+	    strcmp(mnem, "ldurh") == 0 || strcmp(mnem, "sturh") == 0 ||
+	    strcmp(mnem, "ldrsb") == 0 || strcmp(mnem, "ldrsh") == 0 ||
+	    strcmp(mnem, "ldursb") == 0 || strcmp(mnem, "ldursh") == 0) {
 		MemOp m;
 		int isLoad = (mnem[0] == 'l');
 		int isUnscaled = (mnem[2] == 'u');
@@ -982,12 +995,16 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		uint32_t size;
 		uint32_t opc = isLoad ? 1u : 0u;
 		uint32_t vbit = 0;   /* bit 26: SIMD&FP register (d0..d31, 64 bits) */
+		/* ldrsb/ldrsh/ldursb/ldursh: sign-extending byte/halfword load, opc 11 into a W
+		   register, opc 10 into an X register. */
+		int isSignedLoad = len >= 2 && mnem[len - 2] == 's' && (mnem[len - 1] == 'b' || mnem[len - 1] == 'h');
 		r0 = parseGpReg(ops[0], &s0, &sp0);
 		if (r0 < 0 && parseFpReg(ops[0]) >= 0 && mnem[len - 1] == 'r') { r0 = parseFpReg(ops[0]); sp0 = 0; s0 = 1; vbit = 1u << 26; }
 		if (r0 < 0 || sp0) fatalLine(line, "invalid load/store target register");
 		if (mnem[len - 1] == 'b') size = 0;
 		else if (mnem[len - 1] == 'h') size = 1;
 		else size = s0 ? 3u : 2u;
+		if (isSignedLoad) opc = s0 ? 2u : 3u;
 
 		if (nops == 3 && parseMemOp(ops[1], &m) && !m.hasImm && !m.hasIdxReg && !m.preIndex && parseImm(ops[2], &imm)) {
 			/* Post-index: [xn], #simm9 */

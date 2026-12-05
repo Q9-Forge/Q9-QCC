@@ -137,6 +137,14 @@ All comparisons: `a, b → 0|1`.
 | `PRINTU` | `a →` | debug output as unsigned int (builtin `putuint`) |
 | `PRINTC` | `a →` | debug output as a character (builtin `putchar`) |
 
+## Signed char and short
+
+- **Signed and unsigned `char`/`short`** (2026-12-05, KNOWN_BUGS 15, all targets): tags `c`
+  (char, unsigned char) and `H` (unsigned short) load zero-extended, `C` (signed char) and `h`
+  (short) sign-extended. Opcodes: `LOADC`/`LOADCS`, `LOADLH`/`LOADLHU`, `LOADGC`/`LOADGCS`,
+  `LOADGH`/`LOADGHU` (and the `STORE` counterparts, which store the same bytes);
+  `NARROWC`/`NARROWHU` zero-extend, `NARROWCS`/`NARROWH` sign-extend.
+
 ## LP64 (Q9-ARM64)
 
 Since 2026-12-05 qcir translates in the data model LP64 when the preprocessed source starts with

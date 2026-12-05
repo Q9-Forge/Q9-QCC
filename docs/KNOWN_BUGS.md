@@ -21,7 +21,6 @@ entries stay **silent**.
 | 11 | `sizeof` with a non-constant index | `sizeof(p[i++])` | message "unknown function 'sizeof'" | reported |
 | 12 | Static local with a constant at the start of a longer initializer | `static int x = 5 + 3;` in a function | `FAIL` (the number alone matches the constant alternative, which does not backtrack) | **silent** |
 | 13 | Enumeration without a tag | `enum { E = 3 };` | `FAIL` | **silent** |
-| 15 | Signed `short`/`char` read from memory | `short s; short *p = &s; s = -1;` then `*p`, or a `short` struct field | 65535 instead of -1: the IR tags `h`/`c` do not tell signed from unsigned, the 68k backend zero-extends every 1- and 2-byte load | **silent** |
 | 16 | Initializer list for an array of structures | `typedef struct { const char *n; int f; } P; static const P t[] = { {"a", 1}, {"b", 2} };` | message "nested initializer list is not supported for this array in this version"; a flat list `{ "a", 1, "b", 2 }` is refused as well | reported |
 | 17 | Operator expression in an array initializer | `static const int f[] = { 0, 1 \| 2 };` | `FAIL`; plain numbers work (`{ 0, 3 }`) | **silent** |
 | 18 | `offsetof` | `offsetof(struct S, m)` | not in `stddef.h`; the usual definition `((size_t)&((T *)0)->m)` fails because of 10 | reported |
@@ -35,7 +34,6 @@ entries stay **silent**.
 | 31 | Pointer cast to `long long` | `(long long)p` | 68k/x86: message "cannot cast a pointer to long long"; workaround `memcpy(&v, &p, sizeof(p))`. Fixed on Q9-ARM64 (LP64, P2Q/Q2P) | reported |
 | 32 | `long long` and `double` parameters and results go through globals | `static int f(long long v)` in two object files of one program | 68k/x86 only (Q9-ARM64 passes them by value since LP64): duplicate global symbol `__llArg_0` (also `__dblArg_N`, `__llRet`); the globals also make such functions non-reentrant. Workaround: pass a pointer | reported |
 | 34 | Address constant in an initializer | `int *p = &v;`, `int *q = &t[1];`, `int *r = t;`, `fnptr f = add;` | Q9-ARM64: supported for a single global pointer since 2026-12-05; still open in array and structure initializers. 68k/x86: message "address constant in an initializer is only supported on Q9-ARM64 in this version" | reported |
-| 36 | ARM64: narrow parameters are not extended by the callee | `int f(signed char c, short s)` called from clang code | AAPCS64 leaves the upper bits of a narrow argument unspecified, so the callee must sign- or zero-extend it; QCC uses the whole register: `-5` arrives as `251`, `-300` as `65236`. Found by the mixed ABI test, case `narrow_args` | **silent** |
 | 37 | Array of pointers indexed twice | `const char *u[2] = {"a", "b"}; u[1][0]` | message "array is not two-dimensional"; workaround `const char *v = u[1]; v[0]` | reported |
 
 ## Notes
@@ -84,6 +82,16 @@ the name.
 
 ## Fixed
 
+- **15, 36 Signed and unsigned `char`/`short`** (2026-12-05, branch `feature/arm64-lp64`): the IR
+  had one tag each for `char` and `short`, and every backend zero-extended 1- and 2-byte loads,
+  so `short s = -1` read as 65535 on all CPUs, and on ARM64 a callee did not extend narrow
+  arguments. Now `short` (`h`) and `signed char` (new tag `C`) load sign-extended, `char`,
+  `unsigned char` (`c`) and `unsigned short` (new tag `H`) zero-extended; new opcodes
+  `LOADCS`/`STORECS`, `LOADLHU`/`STORELHU`, `LOADGCS`/`STOREGCS`, `LOADGHU`/`STOREGHU`,
+  `NARROWCS`, `NARROWHU`; `NARROWH` now sign-extends. qcir, qccvm and the 68k, ARM64 and x86
+  backends follow it (qrarm64 got `ldrsb`/`ldrsh`/`sxtb`/`sxth`). Plain `char` stays unsigned, as
+  on ARM64. Tests: `runtests.sh` (qccvm and the native ARM64 short test), `tools/test_short_68k.sh`
+  (68k target, 15 cases), the ABI test case `narrow_args`.
 - **24, 27, 28, 33, 35 and 31, 32, 34 on ARM64: data model LP64 / AAPCS64** (2026-12-05, branch
   `feature/arm64-lp64`): `qcc.conf` sets `datamodel=LP64` for Q9-ARM64, qcc puts `#defmodel LP64`
   in front of the source, and qcir then translates as clang does on ARM64. `long`, `size_t`,
@@ -94,7 +102,7 @@ the name.
   integer literals above 32 bits and with `LL`/`ULL` are 64-bit constants (28; they used to be
   cut silently); a global pointer initialized with a string or an address lands in `.data`
   (35, 34 for single pointers); `long`/pointer casts (31 on ARM64). The IR for 68k and x86 is
-  unchanged. Test: `Q9-BACKEND-ARM64/tests/abi_mixed`, 36 of 38 cases (open: 36 and `float`).
+  unchanged. Test: `Q9-BACKEND-ARM64/tests/abi_mixed`, 37 of 38 cases with 15/36 (open: `float`).
 - **30 ARM64 `printf`: no `%l` and no floating point** (2026-12-04): two causes. The Q9-OS
   ARM64 kernel did not enable FP/SIMD for EL0 (`CPACR_EL1.FPEN`), so every `double` instruction
   ended the process (ESR class 0x7); it now enables it and keeps `fpcr`, `fpsr` and `q0`–`q31`

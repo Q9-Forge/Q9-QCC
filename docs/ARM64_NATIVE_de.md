@@ -76,9 +76,7 @@ laufen sichtbar.
 - Datenmodell LP64 (seit 05.12.2026): `long`, `size_t` und Zeiger haben 64 Bit, Strukturen und
   Aufrufe folgen AAPCS64, sodass sich QCC-Code und clang-Code gegenseitig aufrufen (Test:
   `Q9-BACKEND-ARM64/tests/abi_mixed`). Noch anders als bei clang: `float` ist ein `double`
-  (8 Byte), `signed char`/`short`-Argumente werden von der aufgerufenen Funktion nicht
-  vorzeichenrichtig erweitert (KNOWN_BUGS 36), und `unsigned long` rechnet mit Vorzeichen
-  (KNOWN_BUGS 20).
+  (8 Byte), und `unsigned long` rechnet mit Vorzeichen (KNOWN_BUGS 20).
 - Ein Programm kann höchstens 64 Speicherblöcke gleichzeitig halten, weil jedes `malloc` ein
   eigener Kernel-Block ist.
 - Dateirechte: Programme nutzen wie auf 68k das Attributbyte aus `modes.h`; `stat` liest es aus dem
