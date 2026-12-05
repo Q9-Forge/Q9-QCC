@@ -3,7 +3,7 @@
  *
  * Description: Fold constant expressions in Q9 stack intermediate representation.
  * Owner:       Q9-Forge
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -13,16 +13,22 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-09-28| 0.01| Add initial constant-folding optimizer                                     | afoe
  * 26-11-26| 0.10| Add file and function headers; translate diagnostic                       | codex
+ * 26-12-05| 0.11| Fixed-width types instead of long (CODING_RULES 4): constant folding     | cla
+ *         |     | with int32_t/uint32_t, range check of PUSH constants with 64 bits        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <stdint.h>
 
 #define READ_CHUNK 8192
-#define U32_MASK 0xffffffffUL
-#define U32_SIGN 0x80000000UL
+#define U32_MASK 0xffffffffu
+#define U32_SIGN 0x80000000u
+/* Smallest and largest signed 32-bit value. */
+#define S32_MIN (-2147483647 - 1)
+#define S32_MAX 2147483647
 
 typedef struct {
 	char *text;
@@ -185,13 +191,13 @@ static char *trim(char *text)
  * Function:    parse_push
  * Description: Parse a signed 32-bit constant push instruction.
  * Parameter:   char *text                            instruction text, changed in place
- *              unsigned long *value                  receives the constant
+ *              uint32_t *value                       receives the constant
  * Return:      int                                   1 if parsed, otherwise 0
  *-------------------------------------------------------------------------------------------------*/
-static int parse_push(char *text, unsigned long *value)
+static int parse_push(char *text, uint32_t *value)
 {
 	char token[64], *p, *end;
-	unsigned long v;
+	uint32_t v;
 	int negative;
 	text = trim(text);
 	if (strncmp(text, "PUSH", 4) != 0 || (text[4] != ' ' && text[4] != '\t')) return 0;
@@ -204,14 +210,16 @@ static int parse_push(char *text, unsigned long *value)
 	if (*token == 0 || *p != 0) return 0;
 	negative = token[0] == '-';
 	if (negative) {
-		long signed_value = strtol(token, &end, 0);
-		if (*end != 0 || signed_value < -2147483647L - 1L || signed_value > 0) return 0;
-		v = (unsigned long)signed_value & U32_MASK;
+		/* Read with 64 bits, so the range check works the same on every CPU. */
+		int64_t signed_value = (int64_t)strtoll(token, &end, 0);
+		if (*end != 0 || signed_value < S32_MIN || signed_value > 0) return 0;
+		v = (uint32_t)signed_value;
 	} else {
-		v = strtoul(token, &end, 0);
+		uint64_t unsigned_value = (uint64_t)strtoull(token, &end, 0);
 		/* Without a signedness tag in PUSH, values above INT32_MAX may be
 		   unsigned constants. Leave them alone rather than guessing. */
-		if (*end != 0 || v > 2147483647UL) return 0;
+		if (*end != 0 || unsigned_value > (uint64_t)S32_MAX) return 0;
+		v = (uint32_t)unsigned_value;
 	}
 	*value = v;
 	return 1;
@@ -220,49 +228,48 @@ static int parse_push(char *text, unsigned long *value)
 /*-------------------------------------------------------------------------------------------------
  * Function:    signed32
  * Description: Interpret a 32-bit value as a signed integer.
- * Parameter:   unsigned long value                   low 32 bits to interpret
- * Return:      long                                  signed value
+ * Parameter:   uint32_t value                        32-bit value to interpret
+ * Return:      int32_t                               signed value
  *-------------------------------------------------------------------------------------------------*/
-static long signed32(unsigned long value)
+static int32_t signed32(uint32_t value)
 {
-	value &= U32_MASK;
-	if (value & U32_SIGN) return -(long)(U32_MASK - value) - 1L;
-	return (long)value;
+	if (value & U32_SIGN) return -(int32_t)(U32_MASK - value) - 1;
+	return (int32_t)value;
 }
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    binary_result
  * Description: Evaluate a supported binary operation when folding is safe.
  * Parameter:   const char *op                        instruction name
- *              unsigned long a                       first operand
- *              unsigned long b                       second operand
- *              unsigned long *result                 receives the result
+ *              uint32_t a                            first operand
+ *              uint32_t b                            second operand
+ *              uint32_t *result                      receives the result
  * Return:      int                                   1 if folded, otherwise 0
  *-------------------------------------------------------------------------------------------------*/
-static int binary_result(const char *op, unsigned long a, unsigned long b, unsigned long *result)
+static int binary_result(const char *op, uint32_t a, uint32_t b, uint32_t *result)
 {
-	long sa = signed32(a), sb = signed32(b);
-	long sr;
+	int32_t sa = signed32(a), sb = signed32(b);
+	int32_t sr;
 	if (strcmp(op, "ADD") == 0) {
-		if ((sb > 0 && sa > 2147483647L - sb) ||
-		    (sb < 0 && sa < (-2147483647L - 1L) - sb)) return 0;
+		if ((sb > 0 && sa > S32_MAX - sb) ||
+		    (sb < 0 && sa < S32_MIN - sb)) return 0;
 		sr = sa + sb;
-		*result = (unsigned long)sr & U32_MASK;
+		*result = (uint32_t)sr;
 	}
 	else if (strcmp(op, "SUB") == 0) {
-		if ((sb < 0 && sa > 2147483647L + sb) ||
-		    (sb > 0 && sa < (-2147483647L - 1L) + sb)) return 0;
+		if ((sb < 0 && sa > S32_MAX + sb) ||
+		    (sb > 0 && sa < S32_MIN + sb)) return 0;
 		sr = sa - sb;
-		*result = (unsigned long)sr & U32_MASK;
+		*result = (uint32_t)sr;
 	}
 	else if (strcmp(op, "MUL") == 0) {
-		unsigned long ma, mb, limit;
-		ma = sa < 0 ? (unsigned long)(-(sa + 1L)) + 1UL : (unsigned long)sa;
-		mb = sb < 0 ? (unsigned long)(-(sb + 1L)) + 1UL : (unsigned long)sb;
-		limit = ((sa < 0) != (sb < 0)) ? U32_SIGN : U32_SIGN - 1UL;
+		uint32_t ma, mb, limit;
+		ma = sa < 0 ? (uint32_t)(-(sa + 1)) + 1u : (uint32_t)sa;
+		mb = sb < 0 ? (uint32_t)(-(sb + 1)) + 1u : (uint32_t)sb;
+		limit = ((sa < 0) != (sb < 0)) ? U32_SIGN : U32_SIGN - 1u;
 		if (mb != 0 && ma > limit / mb) return 0;
 		ma *= mb;
-		*result = ((sa < 0) != (sb < 0)) ? (0UL - ma) & U32_MASK : ma;
+		*result = ((sa < 0) != (sb < 0)) ? 0u - ma : ma;
 	}
 	else if (strcmp(op, "BAND") == 0) *result = a & b;
 	else if (strcmp(op, "BXOR") == 0) *result = a ^ b;
@@ -278,7 +285,6 @@ static int binary_result(const char *op, unsigned long a, unsigned long b, unsig
 	else if (strcmp(op, "CMPULE") == 0) *result = a <= b;
 	else if (strcmp(op, "CMPUGE") == 0) *result = a >= b;
 	else return 0;
-	*result &= U32_MASK;
 	return 1;
 }
 
@@ -286,16 +292,16 @@ static int binary_result(const char *op, unsigned long a, unsigned long b, unsig
  * Function:    unary_result
  * Description: Evaluate a supported unary operation.
  * Parameter:   const char *op                        instruction name
- *              unsigned long a                       operand
- *              unsigned long *result                 receives the result
+ *              uint32_t a                            operand
+ *              uint32_t *result                      receives the result
  * Return:      int                                   1 if folded, otherwise 0
  *-------------------------------------------------------------------------------------------------*/
-static int unary_result(const char *op, unsigned long a, unsigned long *result)
+static int unary_result(const char *op, uint32_t a, uint32_t *result)
 {
-	if (strcmp(op, "NEG") == 0) *result = (0UL - a) & U32_MASK;
+	if (strcmp(op, "NEG") == 0) *result = 0u - a;
 	else if (strcmp(op, "NOT") == 0) *result = a == 0;
-	else if (strcmp(op, "NOTBIT") == 0) *result = (~a) & U32_MASK;
-	else if (strcmp(op, "NARROWC") == 0) *result = a & 0xffUL;
+	else if (strcmp(op, "NOTBIT") == 0) *result = ~a;
+	else if (strcmp(op, "NARROWC") == 0) *result = a & 0xffu;
 	else return 0;
 	return 1;
 }
@@ -304,25 +310,25 @@ static int unary_result(const char *op, unsigned long a, unsigned long *result)
  * Function:    set_push
  * Description: Replace a line with a constant push instruction.
  * Parameter:   int index                             destination line index
- *              unsigned long value                   constant value
+ *              uint32_t value                        constant value
  * Return:      void                                  no return
  *-------------------------------------------------------------------------------------------------*/
-static void set_push(int index, unsigned long value)
+static void set_push(int index, uint32_t value)
 {
 	char text[48], digits[16];
 	char *out = text;
 	int ndigits = 0;
-	long number = signed32(value);
-	unsigned long magnitude;
+	int32_t number = signed32(value);
+	uint32_t magnitude;
 	memcpy(out, "PUSH ", 5);
 	out += 5;
 	if (number < 0) {
 		*out++ = '-';
-		magnitude = (unsigned long)(-(number + 1L)) + 1UL;
-	} else magnitude = (unsigned long)number;
+		magnitude = (uint32_t)(-(number + 1)) + 1u;
+	} else magnitude = (uint32_t)number;
 	do {
-		digits[ndigits++] = (char)('0' + magnitude % 10UL);
-		magnitude /= 10UL;
+		digits[ndigits++] = (char)('0' + magnitude % 10u);
+		magnitude /= 10u;
 	} while (magnitude != 0);
 	while (ndigits > 0) *out++ = digits[--ndigits];
 	*out = 0;
@@ -339,7 +345,7 @@ static void set_push(int index, unsigned long value)
 static int optimize(void)
 {
 	int i, j, k, changed = 0;
-	unsigned long a, b, result;
+	uint32_t a, b, result;
 	for (i = 0; i < line_count; ++i) {
 		if (lines[i].removed) continue;
 		j = next_live(i);

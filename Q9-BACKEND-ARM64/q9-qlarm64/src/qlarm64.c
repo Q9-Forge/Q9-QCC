@@ -15,7 +15,7 @@
  *              Usage: qlarm64 [-o <out.mod>] [-n <name>] [-s <stack>] [-e <entry>]
  *                             [-l <lib.l>] [--stats] <obj1.r> [obj2.r ...]
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.12
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -27,6 +27,8 @@
  * 26-12-03| 0.11| Compilable by QCC itself: 64-bit values as int64_t with the q9_rof64.h   | ada
  *         |     | helpers; typedef after struct, no offsetof, casts for free/realloc,      |
  *         |     | intermediate pointers for p->a[i].m (KNOWN_BUGS 18, 20, 23, 26, 28, 29)  |
+ * 26-12-05| 0.12| Fixed-width types instead of long (CODING_RULES 4): file size int32_t,   | cla
+ *         |     | stack size uint32_t                                                      |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -415,7 +417,7 @@ static int parseRofAt(const unsigned char* buf, size_t bufLen, size_t* posIO, in
 
 static void loadRofFile(const char* path, int isLib) {
 	FILE* fp = fopen(path, "rb");
-	long fsz;
+	int32_t fsz;
 	unsigned char* raw;
 	size_t pos = 0;
 
@@ -425,7 +427,7 @@ static void loadRofFile(const char* path, int isLib) {
 		fatal(msg);
 	}
 	fseek(fp, 0, SEEK_END);
-	fsz = ftell(fp);
+	fsz = (int32_t)ftell(fp);
 	fseek(fp, 0, SEEK_SET);
 	if (fsz <= 0) fatal("empty ROF64 file");
 	raw = (unsigned char*)malloc((size_t)fsz);
@@ -870,10 +872,10 @@ int main(int argc, char* argv[]) {
 			entryOverride = argv[++i];
 		} else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
 			char *end = NULL;
-			unsigned long v = strtoul(argv[++i], &end, 0);
-			if (end != NULL && (*end == 'K' || *end == 'k')) v *= 1024ul;
-			else if (end != NULL && (*end == 'M' || *end == 'm')) v *= 1024ul * 1024ul;
-			stackOverride = (uint32_t)v;
+			uint32_t v = (uint32_t)strtoul(argv[++i], &end, 0);
+			if (end != NULL && (*end == 'K' || *end == 'k')) v *= 1024u;
+			else if (end != NULL && (*end == 'M' || *end == 'm')) v *= 1024u * 1024u;
+			stackOverride = v;
 		} else if (strcmp(argv[i], "-l") == 0 && i + 1 < argc) {
 			loadRofFile(argv[++i], 1);
 		} else if (strcmp(argv[i], "--stats") == 0) {

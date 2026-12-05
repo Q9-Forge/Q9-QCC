@@ -7,7 +7,7 @@
  *              LEA), relocation is done by the assembler and linker. Reference semantics:
  *              tools/qccvm.py; opcodes: docs/IR_OPCODES.md.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.21
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,10 +17,13 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-09-17| 0.10| Initial version                                                          | afoe
  * 26-11-29| 0.20| File and function headers, Q9 module wording                             | cla
+ * 26-12-05| 0.21| Fixed-width types instead of long (CODING_RULES 4): IR operands read as  | cla
+ *         |     | int32_t                                                                  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <ctype.h>
 
@@ -131,12 +134,12 @@ static const char* poolArg(const char* arg) {
  *-------------------------------------------------------------------------------------------------*/
 static int number(const char* s, int lineNum) {
 	char* end;
-	long val = strtol(s, &end, 10);
+	int32_t val = (int32_t)strtol(s, &end, 10);
 	/* qcir preserves offsets containing pointer-sized struct fields as
 	 * k+nP.  Resolve that symbolic part for the i386 backend (P = 4). */
 	if (*end == '+') {
 		char *pointer_end;
-		long pointers = strtol(end + 1, &pointer_end, 10);
+		int32_t pointers = (int32_t)strtol(end + 1, &pointer_end, 10);
 		if (*pointer_end == 'P' && pointer_end[1] == '\0')
 			return (int)(val + pointers * 4);
 	}

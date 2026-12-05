@@ -10,7 +10,7 @@
  *
  *              Usage: qoarm64 <input.s> <output.s> [--stats]
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,27 +19,32 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-03| 0.10| Initial streaming AArch64 peephole optimizer                             | agy
+ * 26-12-05| 0.11| Fixed-width types instead of long (CODING_RULES 4): statistics counters  | cla
+ *         |     | int32_t; add-sp immediate limited to four digits                         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <stdint.h>
 
 #define WIN_CAP  64
 #define LINE_CAP 256
+/* Most digits of the immediate in "add sp,sp,#<imm>" (12-bit, at most 4095). */
+#define ADD_SP_MAX_DIGITS 4
 
 static char win[WIN_CAP][LINE_CAP];
 static int winN = 0;
 
-static long statLinesIn = 0;
-static long statLinesOut = 0;
-static long statPushPopSame = 0;
-static long statPushPopMove = 0;
-static long statPushDrop = 0;
-static long statMovFold = 0;
-static long statAddSpMerge = 0;
-static long statFallthroughBr = 0;
+static int32_t statLinesIn = 0;
+static int32_t statLinesOut = 0;
+static int32_t statPushPopSame = 0;
+static int32_t statPushPopMove = 0;
+static int32_t statPushDrop = 0;
+static int32_t statMovFold = 0;
+static int32_t statAddSpMerge = 0;
+static int32_t statFallthroughBr = 0;
 
 static void fatal(const char* msg) {
 	fprintf(stderr, "qoarm64: %s\n", msg);
@@ -88,12 +93,13 @@ static int matchLoadSp0(const char* line, char* regOut) {
 static int matchAddSp(const char* line, int* immOut) {
 	const char* p = skipWs(line);
 	char* end;
-	long v;
+	int32_t v;
 	if (strncmp(p, "add", 3) != 0 || (p[3] != '\t' && p[3] != ' ')) return 0;
 	p = skipWs(p + 3);
 	if (strncmp(p, "sp,sp,#", 7) != 0) return 0;
-	v = strtol(p + 7, &end, 10);
-	if (*end != '\0' || v <= 0 || v > 4095) return 0;
+	v = (int32_t)strtol(p + 7, &end, 10);
+	/* At most four digits: the 12-bit immediate, and no value that a long would cut differently. */
+	if (*end != '\0' || end - (p + 7) > ADD_SP_MAX_DIGITS || v <= 0 || v > 4095) return 0;
 	*immOut = (int)v;
 	return 1;
 }
@@ -284,14 +290,14 @@ int main(int argc, char* argv[]) {
 	fclose(out);
 
 	if (showStats) {
-		long saved = statLinesIn - statLinesOut;
+		int32_t saved = statLinesIn - statLinesOut;
 		double pct = statLinesIn > 0 ? (100.0 * (double)saved / (double)statLinesIn) : 0.0;
 		fprintf(stderr,
-			"qoarm64 stats: in=%ld out=%ld saved=%ld (%.1f%%)\n"
-			"  push+pop(same)=%ld push+pop(mov)=%ld push+drop=%ld movFold=%ld addSp=%ld fallBr=%ld\n",
-			statLinesIn, statLinesOut, saved, pct,
-			statPushPopSame, statPushPopMove, statPushDrop,
-			statMovFold, statAddSpMerge, statFallthroughBr);
+			"qoarm64 stats: in=%d out=%d saved=%d (%.1f%%)\n"
+			"  push+pop(same)=%d push+pop(mov)=%d push+drop=%d movFold=%d addSp=%d fallBr=%d\n",
+			(int)statLinesIn, (int)statLinesOut, (int)saved, pct,
+			(int)statPushPopSame, (int)statPushPopMove, (int)statPushDrop,
+			(int)statMovFold, (int)statAddSpMerge, (int)statFallthroughBr);
 	}
 	return 0;
 }

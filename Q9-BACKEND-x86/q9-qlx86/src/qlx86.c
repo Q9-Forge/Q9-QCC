@@ -9,7 +9,7 @@
  *              -O=<file>. Written in the C subset that QCC translates: no unions, no floating
  *              point, fixed tables.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.31
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,10 +20,13 @@
  * 26-09-18| 0.10| Initial version                                                          | afoe
  * 26-11-26| 0.20| Inspection modes, module candidate                                       | afoe
  * 26-11-30| 0.30| Migration: English, neutral wording, headers                             | cla
+ * 26-12-05| 0.31| Fixed-width types instead of long (CODING_RULES 4): reference-area check | cla
+ *         |     | with int64_t, flag counters uint32_t                                     |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 
 /* ================================================================ Constants */
@@ -1035,10 +1038,10 @@ static void writePrototypeHeader(int codeSize, int dataSize, int statSize)
  * Parameter:   int psect                             offset of the PSECT index entry
  *              int dataAt                            offset of the records
  *              int count                             number of records
- *              unsigned long *flagCounts             counters per flag value
+ *              uint32_t *flagCounts                  counters per flag value
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void validateLibraryReferenceData(int psect, int dataAt, int count, unsigned long *flagCounts)
+static void validateLibraryReferenceData(int psect, int dataAt, int count, uint32_t *flagCounts)
 {
 	int i;
 
@@ -1047,7 +1050,7 @@ static void validateLibraryReferenceData(int psect, int dataAt, int count, unsig
 		int flags = le16(at);
 		int offset = le32(at + 2);
 		int widthCode = (flags >> 3) & 3;
-		long width, limit;
+		int64_t width, limit;
 
 		if (widthCode == 1)
 			width = 1;
@@ -1058,12 +1061,12 @@ static void validateLibraryReferenceData(int psect, int dataAt, int count, unsig
 		else
 			fatal("ROF library reference has an invalid field width");
 		if (flags & 0x20)
-			limit = (unsigned long)le32(psect + 18);
+			limit = (int64_t)le32(psect + 18);
 		else if (flags & 0x200)
-			limit = (unsigned long)le32(psect + 10) + (unsigned long)le32(psect + 14);
+			limit = (int64_t)le32(psect + 10) + (int64_t)le32(psect + 14);
 		else
-			limit = (unsigned long)le32(psect + 2) + (unsigned long)le32(psect + 6);
-		if (offset < 0 || (long)offset > limit || width > limit - offset)
+			limit = (int64_t)le32(psect + 2) + (int64_t)le32(psect + 6);
+		if (offset < 0 || (int64_t)offset > limit || width > limit - offset)
 			fatal("ROF-Bibliotheksreferenz liegt ausserhalb ihres PSECT-Bereichs");
 		flagCounts[flags]++;
 	}
@@ -1077,12 +1080,12 @@ static void validateLibraryReferenceData(int psect, int dataAt, int count, unsig
  *              int localAt                           offset of the table
  *              int countSize                         width of the count (2 or 4)
  *              int strictBounds                      nonzero: fail on records outside the PSECT
- *              unsigned long *flagCounts             counters per flag value
+ *              uint32_t *flagCounts                  counters per flag value
  *              int *outOfArea                        counts records outside the PSECT
  * Return:      int                                   number of records
  *-------------------------------------------------------------------------------------------------*/
 static int inspectLibraryLocalReferences(int psect, int localAt, int countSize, int strictBounds,
-					 unsigned long *flagCounts, int *outOfArea)
+					 uint32_t *flagCounts, int *outOfArea)
 {
 	int count, i, recordsAt;
 
@@ -1097,7 +1100,7 @@ static int inspectLibraryLocalReferences(int psect, int localAt, int countSize, 
 		int flags = le16(at);
 		int offset = le32(at + 2);
 		int widthCode = (flags >> 3) & 3;
-		long width, limit;
+		int64_t width, limit;
 
 		if (widthCode == 1)
 			width = 1;
@@ -1108,12 +1111,12 @@ static int inspectLibraryLocalReferences(int psect, int localAt, int countSize, 
 		else
 			fatal("ROF local reference has an invalid field width");
 		if (flags & 0x20)
-			limit = (unsigned long)le32(psect + 18);
+			limit = (int64_t)le32(psect + 18);
 		else if (flags & 0x200)
-			limit = (unsigned long)le32(psect + 10) + (unsigned long)le32(psect + 14);
+			limit = (int64_t)le32(psect + 10) + (int64_t)le32(psect + 14);
 		else
-			limit = (unsigned long)le32(psect + 2) + (unsigned long)le32(psect + 6);
-		if (offset < 0 || (long)offset > limit || width > limit - offset) {
+			limit = (int64_t)le32(psect + 2) + (int64_t)le32(psect + 6);
+		if (offset < 0 || (int64_t)offset > limit || width > limit - offset) {
 			(*outOfArea)++;
 			if (strictBounds)
 				fatal("ROF-Local-Referenz liegt ausserhalb ihres PSECT-Bereichs");
@@ -1133,8 +1136,8 @@ static int inspectLibraryLocalReferences(int psect, int localAt, int countSize, 
 static void inspectLibrary(int listSymbols)
 {
 	enum { LIB_GLOBAL_ENTRY_SIZE = 22 };
-	static unsigned long flagCounts[65536];
-	static unsigned long localFlagCounts[65536];
+	static uint32_t flagCounts[65536];
+	static uint32_t localFlagCounts[65536];
 	static const char *sectionNames[] = {
 	    "global-definition hash", "global definitions", "strings", "psects",
 	    "internal references",    "external references"};
@@ -1440,7 +1443,7 @@ static void inspectLibrary(int listSymbols)
 	printf("Reference sites by flags:");
 	for (i = 0; i < 65536; i++) {
 		if (flagCounts[i] != 0)
-			printf(" $%04X=%lu", i, flagCounts[i]);
+			printf(" $%04X=%u", i, (unsigned)flagCounts[i]);
 	}
 	printf("\n");
 	printf("Local reference sites: %d", localSites);

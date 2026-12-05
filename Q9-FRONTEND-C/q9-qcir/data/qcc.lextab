@@ -934,7 +934,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.45
+ * Version:     0.47
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -957,6 +957,10 @@
  * 26-12-03| 0.44| Struct copy scratch __structCopySrc/Dst declared as pointers (tag p):    | ada
  *         |     | as int they overlapped on 64-bit targets                                 |
  * 26-12-04| 0.45| tcErrAt honours #line markers: diagnostics name the source file and line | ada
+ * 26-12-05| 0.46| Keywords only as whole words (tcKwAt): int32_t, int16_t and int64_t were | cla
+ *         |     | read as int plus a name                                                  |
+ * 26-12-05| 0.47| Fixed-width types instead of long in the action code (CODING_RULES 4):   | cla
+ *         |     | int32_t/uint32_t, no L literals, printf with %d/%u and casts             |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -2042,14 +2046,7 @@ call      = funcName "(" argList ")" .
    access and computes the address. */
 callMember = member [ index ] .
 /* Call through a function pointer expression, e.g.
-   "actionLog[i].fn(a, b)". varRef already covers "ident [index...]
-   [.member]" and puts the pointer on the stack as a value; indCallOpen then
-   takes it over as the callee (see tc_indcallbegin). A bare name does NOT
-   end up here -- the preceding call rule catches it. */
-indirectCall = varRef indCallOpen argList ")" .
-indCallOpen  = "(" .
-argList   = [ arg { "," arg } ] .
-arg   
+  
 [END]
 
 [TS-SYMBOL-TABLE]
@@ -3813,6 +3810,8 @@ ACTION AFTER switchStmt CALL tc_switchend
 ACTION AFTER castType CALL tc_castcapture
 ACTION AFTER castExpr CALL tc_cast
 ROUTINE C tc_defname
+/* Fixed-width types (CODING_RULES 4): the frontend runs on 68k, x86, ARM64 and the host. */
+#include <stdint.h>
 /* ---- QCC frontend: global state + helpers (PARSEC_ARCHITECTURE.md section 6) ---- */
 typedef struct TCType {
 	char base;                    /* i=int32, u=uint32, c=char, b=bool, z=Nullkonstante, s=struct */
@@ -4057,7 +4056,7 @@ static int tcFnSigSame(int sigA, int sigB) {
    interchangeable with int). */
 #define MAX_ENUM_CONSTANTS 128
 static char tcEnumConstNames[MAX_ENUM_CONSTANTS][32];
-static long tcEnumConstValues[MAX_ENUM_CONSTANTS];
+static int32_t tcEnumConstValues[MAX_ENUM_CONSTANTS];
 static int  tcEnumConstCount = 0;
 #define MAX_ENUM_TYPES 16
 static char tcEnumTypeNames[MAX_ENUM_TYPES][32];
@@ -4240,9 +4239,9 @@ static char tcDefOsName[32];
    PROG|SYSTEM|NOOS, no IR emission. -1 = "not specified" for the numeric
    values, empty string for the text values. */
 static char tcDefModulName[32];
-static long tcDefModulEdition = -1;
-static long tcDefModulStack = -1;
-static long tcDefModulAttr = -1;
+static int32_t tcDefModulEdition = -1;
+static int32_t tcDefModulStack = -1;
+static int32_t tcDefModulAttr = -1;
 static char tcDefModulType[16];   /* "PROG" | "SYSTEM" | "NOOS" */
 static char tcDefModulEntry[32];  /* optional entry name, empty = default */
 static char tcDefModulSubtype[32];
@@ -4303,7 +4302,7 @@ static void tcAssignStore(int leaveValue);
    emits routines in a fixed order, and tcGlobalOne comes before it).
    Needed for initializers of global doubles. */
 int qccDecToDouble(const char* start, const char* end, int neg,
-                   unsigned long* hi, unsigned long* lo);
+                   uint32_t* hi, uint32_t* lo);
 /* End of a floating-point literal from p: digits, optional dot with
    fraction digits, optional exponent. ONE function, because otherwise the
    delimitation would be in two places (with and without dot) -- and that
@@ -4316,8 +4315,8 @@ int qccDecToDouble(const char* start, const char* end, int neg,
    of initValues[]. At file level, because the stack of a target module is
    small (the same reasoning as for the converter in tc_floatlit). */
 #define TC_MAX_DBL_INIT 64
-static unsigned long tcDblInitHi[TC_MAX_DBL_INIT];
-static unsigned long tcDblInitLo[TC_MAX_DBL_INIT];
+static uint32_t tcDblInitHi[TC_MAX_DBL_INIT];
+static uint32_t tcDblInitLo[TC_MAX_DBL_INIT];
 static int tcDblInitCount = 0;
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcFloatLitEnd
@@ -4604,7 +4603,7 @@ static int tcModHeaderEmitted = 0;
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 static void tcEmitModHeaderIfNeeded(void) {
-	long edition, stack, attr;
+	int32_t edition, stack, attr;
 	const char* type;
 	if (tcModHeaderEmitted) return;
 	tcModHeaderEmitted = 1;
@@ -4627,8 +4626,8 @@ static void tcEmitModHeaderIfNeeded(void) {
 	attr = tcDefModulAttr >= 0 ? tcDefModulAttr : 0x8000;
 	printf("MODHEADER");
 	if (tcDefModulName[0]) printf(" name=%s", tcDefModulName);
-	if (tcDefModulSubtype[0]) printf(" type=%s subtype=%s attr=0x%lx edition=%ld stack=%ld\n", type, tcDefModulSubtype, (unsigned long)attr, edition, stack);
-	else printf(" type=%s attr=0x%lx edition=%ld stack=%ld\n", type, (unsigned long)attr, edition, stack);
+	if (tcDefModulSubtype[0]) printf(" type=%s subtype=%s attr=0x%x edition=%d stack=%d\n", type, tcDefModulSubtype, (unsigned)attr, (int)edition, (int)stack);
+	else printf(" type=%s attr=0x%x edition=%d stack=%d\n", type, (unsigned)attr, (int)edition, (int)stack);
 	if (tcDefModulEntry[0]) printf("ENTRY %s\n", tcDefModulEntry);
 	else if (tcEq(type, "PROG") || tcEq(type, "NOOS")) printf("ENTRY main\n");
 	if (tcEq(type, "DRIVER") && tcDefModulEntryCount == 0)
@@ -4748,6 +4747,18 @@ static const char* tcWordEnd(const char* s, const char* e) {
 static int tcEqSpan(const char* s, const char* e, const char* lit) {
 	while (s < e && *lit && *s == *lit) { s++; lit++; }
 	return s == e && *lit == 0;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcKwAt
+ * Description: Check whether the keyword kw stands at p as a whole word. A plain prefix test
+ *              read "int32_t" as "int" followed by the name "32_t".
+ * Parameter:   const char* p                         start of the text
+ *              const char* end                       end of the text
+ *              const char* kw                        keyword
+ * Return:      int                                   1 if the word at p is kw, 0 otherwise
+ *-------------------------------------------------------------------------------------------------*/
+static int tcKwAt(const char* p, const char* end, const char* kw) {
+	return tcEqSpan(p, tcWordEnd(p, end), kw);
 }
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcLookupStruct
@@ -5093,7 +5104,7 @@ static void tcEmitFieldOffset(int sid, int fi) {
  *              long v                                v
  * Return:      long                                  result
  *-------------------------------------------------------------------------------------------------*/
-static long tcTruncInit(TCType t, long v) {
+static int32_t tcTruncInit(TCType t, int32_t v) {
 	if (t.pointers) return v;
 	if (t.base == 'c') return v & 255;
 	if (t.base == 'h') return v & 65535;
@@ -6297,18 +6308,18 @@ static void tcCompoundAssign(void) {
  * Parameter:   long v                                v
  * Return:      long                                  result
  *-------------------------------------------------------------------------------------------------*/
-static long tcNarrowTo32(long v) {
-	unsigned long u;
-	unsigned long neg;
+static int32_t tcNarrowTo32(int32_t v) {
+	uint32_t u;
+	uint32_t neg;
 
-	u = (unsigned long)v & 0xFFFFFFFFUL;
-	if ((u & 0x80000000UL) != 0UL) {
+	u = (uint32_t)v & 0xFFFFFFFFu;
+	if ((u & 0x80000000u) != 0u) {
 		/* The magnitude of -2^31 itself no longer fits into a signed long,
 		   so negate one less and subtract afterwards. */
-		neg = 0xFFFFFFFFUL - u;
-		return -(long)neg - 1L;
+		neg = 0xFFFFFFFFu - u;
+		return -(int32_t)neg - 1;
 	}
-	return (long)u;
+	return (int32_t)u;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -6319,8 +6330,8 @@ static long tcNarrowTo32(long v) {
  *              const char* e                         end of the text
  * Return:      long                                  result
  *-------------------------------------------------------------------------------------------------*/
-static long tcNum(const char* s, const char* e) {
-	long v = 0; const char* q; const char* limit = e;
+static int32_t tcNum(const char* s, const char* e) {
+	int32_t v = 0; const char* q; const char* limit = e;
 	/* Integer suffixes affect the C type, not the numeric value. */
 	while (limit > s && (limit[-1] == 'u' || limit[-1] == 'U' || limit[-1] == 'l' || limit[-1] == 'L')) limit--;
 	/* Hex form "0x.."/"0X.." (see hexNumber in the grammar). */
@@ -6399,15 +6410,15 @@ static int tcCEPtrUsed = 0;         /* 1 = a sizeof with a pointer part was eval
 static int tcCEBad = 0;             /* 1 = not an integer constant expression (reported) */
 static int tcCEUns = 0;             /* 1 = the value just returned has an unsigned type */
 static int tcCESkip = 0;            /* > 0 = operand not selected by && || ?: (not evaluated) */
-static long tcCECond(const char** pp, const char* end);
+static int32_t tcCECond(const char** pp, const char* end);
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcCEU32
  * Description: The 32-bit pattern of a constant-expression value as an unsigned number.
  * Parameter:   long v                                value
  * Return:      unsigned long                         value modulo 2^32
  *-------------------------------------------------------------------------------------------------*/
-static unsigned long tcCEU32(long v) {
-	return (unsigned long)v & 0xFFFFFFFFUL;
+static uint32_t tcCEU32(int32_t v) {
+	return (uint32_t)v & 0xFFFFFFFFu;
 }
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcCEFail
@@ -6418,7 +6429,7 @@ static unsigned long tcCEU32(long v) {
  *              const char* e                         end of the offending text
  * Return:      long                                  always 0
  *-------------------------------------------------------------------------------------------------*/
-static long tcCEFail(const char* what, const char* s, const char* e) {
+static int32_t tcCEFail(const char* what, const char* s, const char* e) {
 	if (!tcCEBad) {
 		tcErrAt(parserActionAt);
 		fprintf(stderr, "array size: %s '%.*s'\n", what, (int)(e - s > 24 ? 24 : e - s), s);
@@ -6458,14 +6469,14 @@ static int tcIsTypeKeyword(const char* s, const char* e) {
  *              const char* e                         end of the type text
  * Return:      long                                  size in bytes
  *-------------------------------------------------------------------------------------------------*/
-static long tcCESizeofType(const char* s, const char* e) {
+static int32_t tcCESizeofType(const char* s, const char* e) {
 	TCType saved = tcCurrentType;
 	int savedBase = tcBasePointers;
 	TCType t;
 	const char* te = e;
 	const char* we;
 	int ptrs = 0;
-	long size;
+	int32_t size;
 	s = tcSkipWs(s, e);
 	/* qualifiers do not change the size */
 	for (;;) {
@@ -6492,7 +6503,7 @@ static long tcCESizeofType(const char* s, const char* e) {
 	if (ptrs > 0 || t.pointers) { tcCEPtrUsed = 1; return tcCEPtr; }
 	if (t.base == 's') {
 		if (tcStructByteSizeN[t.structId - 1]) tcCEPtrUsed = 1;
-		return tcStructByteSizeK[t.structId - 1] + (long)tcStructByteSizeN[t.structId - 1] * tcCEPtr;
+		return tcStructByteSizeK[t.structId - 1] + (int32_t)tcStructByteSizeN[t.structId - 1] * tcCEPtr;
 	}
 	if (t.base == 'v') return tcCEFail("sizeof of", s, e);
 	size = (t.base == 'c' || t.base == 'b') ? 1 : t.base == 'h' ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4;
@@ -6506,10 +6517,10 @@ static long tcCESizeofType(const char* s, const char* e) {
  *              const char* end                       end of the text
  * Return:      long                                  value
  *-------------------------------------------------------------------------------------------------*/
-static long tcCEPrimary(const char** pp, const char* end) {
+static int32_t tcCEPrimary(const char** pp, const char* end) {
 	const char* p = tcSkipWs(*pp, end);
 	const char* q;
-	long v;
+	int32_t v;
 	int ec;
 	if (p >= end) return tcCEFail("expression expected at", p, end);
 	if (*p == '-' || *p == '+' || *p == '~' || *p == '!') {
@@ -6601,20 +6612,20 @@ static int tcCEBinOp(const char* p, const char* end, int* len) {
  *              int minPrec                           lowest precedence to accept
  * Return:      long                                  value
  *-------------------------------------------------------------------------------------------------*/
-static long tcCEBinary(const char** pp, const char* end, int minPrec) {
-	long lhs = tcCEPrimary(pp, end);
+static int32_t tcCEBinary(const char** pp, const char* end, int minPrec) {
+	int32_t lhs = tcCEPrimary(pp, end);
 	int lu = tcCEUns;
 	for (;;) {
 		const char* p = tcSkipWs(*pp, end);
 		const char* opAt = p;
 		int len;
 		int prec = tcCEBinOp(p, end, &len);
-		long rhs;
+		int32_t rhs;
 		int ru;
 		int uns;
 		int skip;
-		unsigned long a;
-		unsigned long b;
+		uint32_t a;
+		uint32_t b;
 		if (prec == 0 || prec < minPrec || tcCEBad) break;
 		*pp = p + len;
 		/* the right operand of || after a true, of && after a false one is not evaluated */
@@ -6639,8 +6650,8 @@ static long tcCEBinary(const char** pp, const char* end, int minPrec) {
 			continue;
 		}
 		if (prec == 8) {                               /* shifts take the type of the left operand */
-			if (opAt[0] == '<') lhs = tcNarrowTo32((long)(a << (b & 31)));
-			else lhs = lu ? tcNarrowTo32((long)(a >> (b & 31))) : lhs >> (b & 31);
+			if (opAt[0] == '<') lhs = tcNarrowTo32((int32_t)(a << (b & 31)));
+			else lhs = lu ? tcNarrowTo32((int32_t)(a >> (b & 31))) : lhs >> (b & 31);
 			continue;
 		}
 		if ((opAt[0] == '/' || opAt[0] == '%') && rhs == 0) {
@@ -6656,7 +6667,7 @@ static long tcCEBinary(const char** pp, const char* end, int minPrec) {
 			else if (opAt[0] == '*') a = a * b;
 			else if (opAt[0] == '/') a = a / b;
 			else a = a % b;
-			lhs = tcNarrowTo32((long)(a & 0xFFFFFFFFUL));
+			lhs = tcNarrowTo32((int32_t)(a & 0xFFFFFFFFu));
 		} else {
 			if (opAt[0] == '|') lhs = lhs | rhs;
 			else if (opAt[0] == '^') lhs = lhs ^ rhs;
@@ -6679,10 +6690,10 @@ static long tcCEBinary(const char** pp, const char* end, int minPrec) {
  *              const char* end                       end of the text
  * Return:      long                                  value
  *-------------------------------------------------------------------------------------------------*/
-static long tcCECond(const char** pp, const char* end) {
-	long c = tcCEBinary(pp, end, 1);
-	long a;
-	long b;
+static int32_t tcCECond(const char** pp, const char* end) {
+	int32_t c = tcCEBinary(pp, end, 1);
+	int32_t a;
+	int32_t b;
 	int au;
 	int bu;
 	const char* p = tcSkipWs(*pp, end);
@@ -6714,7 +6725,7 @@ static long tcCECond(const char** pp, const char* end) {
 static int tcConstArrayLen(const char** pp, const char* end) {
 	const char* start = tcSkipWs(*pp, end);
 	const char* p = start;
-	long v;
+	int32_t v;
 	tcCEBad = 0;
 	tcCESkip = 0;
 	if (p >= end || *p == ']') { *pp = p; return 0; }
@@ -6723,13 +6734,13 @@ static int tcConstArrayLen(const char** pp, const char* end) {
 	v = tcCECond(&p, end);
 	if (!tcCEBad && tcCEPtrUsed) {
 		const char* p8 = start;
-		long v8;
+		int32_t v8;
 		tcCEPtr = TC_PTR_LARGE;
 		v8 = tcCECond(&p8, end);
 		tcCEPtr = TC_PTR_SMALL;
 		if (!tcCEBad && v8 != v) {
 			tcErrAt(parserActionAt);
-			fprintf(stderr, "array size depends on the pointer size of the target (%ld or %ld)\n", v, v8);
+			fprintf(stderr, "array size depends on the pointer size of the target (%d or %d)\n", (int)v, (int)v8);
 			actionErrors++;
 			tcCEBad = 1;
 		}
@@ -7143,7 +7154,7 @@ static int tcEmitStringGlobal(const char* start, const char* end);
  *              int rowLen                            rowLen
  * Return:      int                                   result
  *-------------------------------------------------------------------------------------------------*/
-static int tcInitList(const char* start, const char* end, long* values, int* syms, int cap, int rowLen) {
+static int tcInitList(const char* start, const char* end, int32_t* values, int* syms, int cap, int rowLen) {
 	const char* p = start;
 	int count = 0;
 	int depth = 0;
@@ -7153,7 +7164,7 @@ static int tcInitList(const char* start, const char* end, long* values, int* sym
 	p++;
 	depth = 1;
 	for (;;) {
-		int neg = 0; long value = 0; int digits = 0; int hd = 0;
+		int neg = 0; int32_t value = 0; int digits = 0; int hd = 0;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		if (p >= end) return -2;
 		if (*p == ',') { p++; continue; }
@@ -8816,7 +8827,7 @@ static void tcGlobalOne(const char* start, const char* end);
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 void tc_staticlocal(const char* start, const char* end) {
-	int isConst = tcPendingConst; int i, neg = 0; long value = 0; const char* p = start;
+	int isConst = tcPendingConst; int i, neg = 0; int32_t value = 0; const char* p = start;
 	int arrayLen = 0; const char* q = start;
 	int emptyDim = 0;    /* "[]": size left open (2026-11-30) */
 	int runtimeInit = tcStaticRuntimeInitPending;
@@ -8932,7 +8943,7 @@ void tc_staticlocal(const char* start, const char* end) {
 		printf("GARRAY %s %c %d 1\n", tcStaticLocalName, tcTypeTag(tcCurrentType), arrayLen);
 		return;
 	}
-	printf("GLOBAL %s %ld %c 1\n", tcStaticLocalName, value, tcTypeTag(tcCurrentType));
+	printf("GLOBAL %s %d %c 1\n", tcStaticLocalName, (int)value, tcTypeTag(tcCurrentType));
 	if (runtimeInit) {
 		char flagName[40]; int doInitLabel = tcNextLabel++, afterLabel = tcNextLabel++;
 		const char* storeSuffix = tcIsPointer(tcCurrentType) ? "P" : tcWordSuffix(tcTypeTag(tcCurrentType));
@@ -9080,13 +9091,13 @@ void tc_globalend(const char* start, const char* end) {
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 static void tcGlobalOne(const char* start, const char* end) {
-const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 0, neg = 0, arrayLen = 0, arrayNDims = 1, initCount = -1; int hadBrackets = 0; long value = 0, initValues[256]; int i; int arrayDims[TC_MAXDIMS - 1]; int initSyms[256];
+const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 0, neg = 0, arrayLen = 0, arrayNDims = 1, initCount = -1; int hadBrackets = 0; int32_t value = 0, initValues[256]; int i; int arrayDims[TC_MAXDIMS - 1]; int initSyms[256];
 	int ptrStrSym = -1;   /* __strN of a scalar pointer initializer */
 	int rowLen = 1;
 	int dimI;
 	/* Initializer on a global double: the value goes into the data as a BIT
 	   PATTERN, not as a number -- "value" (long) cannot carry it. */
-	unsigned long dblHi = 0UL, dblLo = 0UL;
+	uint32_t dblHi = 0u, dblLo = 0u;
 	int hasDbl = 0;
 	int isConst = tcPendingConst; int isStatic = 0; tcPendingConst = 0;
 	tcPendingStatic = 0;
@@ -9104,12 +9115,12 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   translation (visibility control for the linker in the backends) --
 	   that is why it is recognized here by a raw text scan AND remembered
 	   (not just skipped). */
-	if (end - p >= 6 && p[0] == 's' && p[1] == 't' && p[2] == 'a' && p[3] == 't' && p[4] == 'i' && p[5] == 'c') {
+	if (tcKwAt(p, end, "static")) {
 		isStatic = 1;
 		p += 6;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
-	if (end - p >= 5 && p[0] == 'c' && p[1] == 'o' && p[2] == 'n' && p[3] == 's' && p[4] == 't') {
+	if (tcKwAt(p, end, "const")) {
 		p += 5;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
@@ -9117,7 +9128,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   because the code generator routes every access through memory anyway;
 	   the reasoning is written out at volatileKw in qcc.ebnf and is checked
 	   by the suite on the assembler output. */
-	if (end - p >= 8 && p[0] == 'v' && p[1] == 'o' && p[2] == 'l' && p[3] == 'a' && p[4] == 't' && p[5] == 'i' && p[6] == 'l' && p[7] == 'e') {
+	if (tcKwAt(p, end, "volatile")) {
 		p += 8;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
@@ -9127,8 +9138,8 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   "const"/"static" but a base type of its own. */
 	/* "union" leads here like "struct": internally a union IS a struct
 	   with a different layout (see tc_unionbegin), so the same lookup. */
-	if ((end - p >= 6 && p[0] == 's' && p[1] == 't' && p[2] == 'r' && p[3] == 'u' && p[4] == 'c' && p[5] == 't') ||
-	    (end - p >= 5 && p[0] == 'u' && p[1] == 'n' && p[2] == 'i' && p[3] == 'o' && p[4] == 'n')) {
+	if ((tcKwAt(p, end, "struct")) ||
+	    (tcKwAt(p, end, "union"))) {
 		const char* ne; int sid;
 		p += (p[0] == 'u') ? 5 : 6;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
@@ -9141,8 +9152,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	/* "unsigned" is now evaluated WORD BY WORD instead of skipping a flat 12
 	   characters -- that only matched "unsigned int" and ran into the middle
 	   of the identifier for "unsigned char" (13 characters). */
-	else if (end - p >= 8 && p[0] == 'u' && p[1] == 'n' && p[2] == 's' && p[3] == 'i'
-	         && p[4] == 'g' && p[5] == 'n' && p[6] == 'e' && p[7] == 'd') {
+	else if (tcKwAt(p, end, "unsigned")) {
 		const char* q; const char* qe;
 		p += 8;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
@@ -9155,7 +9165,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	/* "signed" (2026-09-16): the same following-word check as for
 	   "unsigned" further up, only the type stays signed. Previously
 	   "signed char g;" reported a "bad global declaration". */
-	else if (end - p >= 6 && p[0] == 's' && p[1] == 'i' && p[2] == 'g' && p[3] == 'n' && p[4] == 'e' && p[5] == 'd') {
+	else if (tcKwAt(p, end, "signed")) {
 		const char* sq; const char* sqe;
 		p += 6;
 		sq = tcSkipWs(p, end); sqe = tcWordEnd(sq, end);
@@ -9164,7 +9174,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		else if (tcEqSpan(sq, sqe, "int") || tcEqSpan(sq, sqe, "long")) { type.base = 'i'; p = sqe; }
 		else type.base = 'i';
 	}
-	else if (end - p >= 3 && p[0] == 'i' && p[1] == 'n' && p[2] == 't') p += 3;
+	else if (tcKwAt(p, end, "int")) p += 3;
 	/* On the 68k target long is identical to int (32 bits); type.base stays 'i'. */
 	/* Check "long double" before the bare "long" (2026-09-16): otherwise
 	   "long" swallows the type and the double part ends up as declarator
@@ -9184,22 +9194,22 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
 		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'q';
 	}
-	else if (end - p >= 4 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g') p += 4;
+	else if (tcKwAt(p, end, "long")) p += 4;
 	/* short (2026-09-09): a REAL 16-bit type, see tc_type/tcTypeTag. */
-	else if (end - p >= 5 && p[0] == 's' && p[1] == 'h' && p[2] == 'o' && p[3] == 'r' && p[4] == 't') { p += 5; type.base = 'h'; }
-	else if (end - p >= 4 && p[0] == 'c' && p[1] == 'h' && p[2] == 'a' && p[3] == 'r') { p += 4; type.base = 'c'; }
-	else if (end - p >= 4 && p[0] == 'b' && p[1] == 'o' && p[2] == 'o' && p[3] == 'l') { p += 4; type.base = 'b'; }
-	else if (end - p >= 4 && p[0] == 'v' && p[1] == 'o' && p[2] == 'i' && p[3] == 'd') { p += 4; type.base = 'v'; }
+	else if (tcKwAt(p, end, "short")) { p += 5; type.base = 'h'; }
+	else if (tcKwAt(p, end, "char")) { p += 4; type.base = 'c'; }
+	else if (tcKwAt(p, end, "bool")) { p += 4; type.base = 'b'; }
+	else if (tcKwAt(p, end, "void")) { p += 4; type.base = 'v'; }
 	/* double (2026-09-16) -- was missing in BOTH places, while the same
 	   declaration as a LOCAL had long worked: "double g;" failed with "bad
 	   global declaration". The base type recognition lives separately in
 	   tcGlobalOne and in tc_externglobaldecl -- whoever touches only one
 	   builds in the next silent deviation. */
-	else if (end - p >= 6 && p[0] == 'd' && p[1] == 'o' && p[2] == 'u' && p[3] == 'b' && p[4] == 'l' && p[5] == 'e') { p += 6; type.base = 'd'; }
+	else if (tcKwAt(p, end, "double")) { p += 6; type.base = 'd'; }
 	/* float (2026-09-17) gets THE SAME base type as double -- C89 6.2.1.2
 	   explicitly allows that, see tc_type. Here too in BOTH places, for
 	   exactly the reason the paragraph above gives. */
-	else if (end - p >= 5 && p[0] == 'f' && p[1] == 'l' && p[2] == 'o' && p[3] == 'a' && p[4] == 't') { p += 5; type.base = 'd'; }
+	else if (tcKwAt(p, end, "float")) { p += 5; type.base = 'd'; }
 	else {
 		/* Typedef name as the base type ("TCType x;") -- the same resolution as
 		   in tc_type. Comes LAST so that the built-in keywords are not
@@ -9469,13 +9479,13 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		if (initCount > 0) {
 			int di;
 			for (di = 0; di < initCount; di++)
-				printf("GINITD %s %d %lu %lu\n", name, di, tcDblInitHi[di], tcDblInitLo[di]);
+				printf("GINITD %s %d %u %u\n", name, di, (unsigned)tcDblInitHi[di], (unsigned)tcDblInitLo[di]);
 		}
 		/* Two 32-bit halves, hi first -- like PUSHD. Which one ends up first in
 		   memory is decided by the BACKEND: hi on the big-endian 68k, the other
 		   way round on little-endian ARM64. The frontend must therefore not fix
 		   the order. */
-		if (hasDbl) printf("GINITD %s 0 %lu %lu\n", name, dblHi, dblLo);
+		if (hasDbl) printf("GINITD %s 0 %u %u\n", name, (unsigned)dblHi, (unsigned)dblLo);
 		return;
 	}
 	/* long long (2026-09-23): the same necessity as for double two lines
@@ -9499,9 +9509,9 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 			actionErrors++; return;
 		}
 		if (value != 0) {
-			unsigned long qhi = (unsigned long)(value < 0 ? -1L : 0L);
-			unsigned long qlo = (unsigned long)value;
-			printf("GINITQ %s 0 %lu %lu\n", name, qhi, qlo);
+			uint32_t qhi = (uint32_t)(value < 0 ? -1 : 0);
+			uint32_t qlo = (uint32_t)value;
+			printf("GINITQ %s 0 %u %u\n", name, (unsigned)qhi, (unsigned)qlo);
 		}
 		return;
 	}
@@ -9543,7 +9553,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 				}
 				printf("GINITAT %s ", name);
 				tcEmitFieldOffset(ssid, fi2);
-				printf(" %c %ld\n", tcTypeTag(gft), tcTruncInit(gft, initValues[fi2]));
+				printf(" %c %d\n", tcTypeTag(gft), (int)tcTruncInit(gft, initValues[fi2]));
 			}
 		}
 		return;
@@ -9556,14 +9566,14 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 			   load time (the loader relocates it via the module's
 			   initialized-reference table). */
 			if (initSyms[i] >= 0) printf("GINITADDR %s %d __str%d\n", name, i, initSyms[i]);
-			else printf("GINIT %s %d %ld\n", name, i, tcTruncInit(type, initValues[i]));
+			else printf("GINIT %s %d %d\n", name, i, (int)tcTruncInit(type, initValues[i]));
 		}
 		return;
 	}
 	if (!type.pointers && type.base == 'c') value &= 255;
 	if (!type.pointers && type.base == 'h') value &= 65535;
 	if (!type.pointers && type.base == 'b') value = value ? 1 : 0;
-	printf("GLOBAL %s %ld %c %d\n", name, value, tcTypeTag(type), isStatic);
+	printf("GLOBAL %s %d %c %d\n", name, (int)value, tcTypeTag(type), isStatic);
 	if (ptrStrSym >= 0) printf("GINITADDR %s 0 __str%d\n", name, ptrStrSym);
 }
 END
@@ -9590,7 +9600,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	int arrayDims[TC_MAXDIMS - 1];
 	int isConst = 0;
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
-	if (end - p >= 6 && p[0] == 'e' && p[1] == 'x' && p[2] == 't' && p[3] == 'e' && p[4] == 'r' && p[5] == 'n') {
+	if (tcKwAt(p, end, "extern")) {
 		p += 6;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
@@ -9603,7 +9613,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		else if (!tcEqSpan(p, ne, "volatile")) break;
 		p = tcSkipWs(ne, end);
 	}
-	if (end - p >= 8 && strncmp(p, "unsigned", 8) == 0) {
+	if (tcKwAt(p, end, "unsigned")) {
 		const char* q; const char* qe;
 		p += 8; while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		q = p; qe = tcWordEnd(q, end);
@@ -9615,7 +9625,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	/* "signed" (2026-09-16): the same following-word check as for
 	   "unsigned" further up, only the type stays signed. Previously
 	   "signed char g;" reported a "bad global declaration". */
-	else if (end - p >= 6 && p[0] == 's' && p[1] == 'i' && p[2] == 'g' && p[3] == 'n' && p[4] == 'e' && p[5] == 'd') {
+	else if (tcKwAt(p, end, "signed")) {
 		const char* sq; const char* sqe;
 		p += 6;
 		sq = tcSkipWs(p, end); sqe = tcWordEnd(sq, end);
@@ -9624,7 +9634,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		else if (tcEqSpan(sq, sqe, "int") || tcEqSpan(sq, sqe, "long")) { type.base = 'i'; p = sqe; }
 		else type.base = 'i';
 	}
-	else if (end - p >= 3 && p[0] == 'i' && p[1] == 'n' && p[2] == 't') p += 3;
+	else if (tcKwAt(p, end, "int")) p += 3;
 	/* Check "long double" before the bare "long" (2026-09-16): otherwise
 	   "long" swallows the type and the double part ends up as declarator
 	   text. C89 allows long double to have the same precision as double --
@@ -9643,21 +9653,21 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
 		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'q';
 	}
-	else if (end - p >= 4 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g') p += 4;
-	else if (end - p >= 5 && p[0] == 's' && p[1] == 'h' && p[2] == 'o' && p[3] == 'r' && p[4] == 't') { p += 5; type.base = 'h'; }
-	else if (end - p >= 4 && p[0] == 'c' && p[1] == 'h' && p[2] == 'a' && p[3] == 'r') { p += 4; type.base = 'c'; }
-	else if (end - p >= 4 && p[0] == 'b' && p[1] == 'o' && p[2] == 'o' && p[3] == 'l') { p += 4; type.base = 'b'; }
-	else if (end - p >= 4 && p[0] == 'v' && p[1] == 'o' && p[2] == 'i' && p[3] == 'd') { p += 4; type.base = 'v'; }
+	else if (tcKwAt(p, end, "long")) p += 4;
+	else if (tcKwAt(p, end, "short")) { p += 5; type.base = 'h'; }
+	else if (tcKwAt(p, end, "char")) { p += 4; type.base = 'c'; }
+	else if (tcKwAt(p, end, "bool")) { p += 4; type.base = 'b'; }
+	else if (tcKwAt(p, end, "void")) { p += 4; type.base = 'v'; }
 	/* double (2026-09-16) -- was missing in BOTH places, while the same
 	   declaration as a LOCAL had long worked: "double g;" failed with "bad
 	   global declaration". The base type recognition lives separately in
 	   tcGlobalOne and in tc_externglobaldecl -- whoever touches only one
 	   builds in the next silent deviation. */
-	else if (end - p >= 6 && p[0] == 'd' && p[1] == 'o' && p[2] == 'u' && p[3] == 'b' && p[4] == 'l' && p[5] == 'e') { p += 6; type.base = 'd'; }
+	else if (tcKwAt(p, end, "double")) { p += 6; type.base = 'd'; }
 	/* float (2026-09-17) gets THE SAME base type as double -- C89 6.2.1.2
 	   explicitly allows that, see tc_type. Here too in BOTH places, for
 	   exactly the reason the paragraph above gives. */
-	else if (end - p >= 5 && p[0] == 'f' && p[1] == 'l' && p[2] == 'o' && p[3] == 'a' && p[4] == 't') { p += 5; type.base = 'd'; }
+	else if (tcKwAt(p, end, "float")) { p += 5; type.base = 'd'; }
 	else {
 		ne = tcWordEnd(p, end); td = tcLookupTypedef(p, ne);
 		if (td < 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "bad extern global declaration\n"); return; }
@@ -9717,7 +9727,7 @@ ROUTINE C tc_varinit
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 void tc_varinit(const char* start, const char* end) {
-	int slot = tcLocalCount - 1, count, i; long values[256];
+	int slot = tcLocalCount - 1, count, i; int32_t values[256];
 	if (slot >= 0 && tcLocalArrayLen[slot]) {
 		/* String literal as an array initializer (char msg[6] = "hello";):
 		   already handled completely by tc_arrayinitstring (arrayStringInit is
@@ -9734,7 +9744,7 @@ void tc_varinit(const char* start, const char* end) {
 		if (count == -4) { actionErrors++; tcErrAt(start); fprintf(stderr, "nested initializer list is only supported for a global in this version\n"); return; }
 		if (count < 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "malformed array initializer\n"); return; }
 		if (count > tcLocalArrayLen[slot]) { actionErrors++; tcErrAt(start); fprintf(stderr, "too many values in array initializer (array holds %d)\n", tcLocalArrayLen[slot]); return; }
-		for (i = 0; i < count; i++) printf("PUSH %d\nPUSH %ld\nSTOREIDX L %d %c\n", i, tcTruncInit(tcLocalTypes[slot], values[i]), slot, tcTypeTag(tcLocalTypes[slot]));
+		for (i = 0; i < count; i++) printf("PUSH %d\nPUSH %d\nSTOREIDX L %d %c\n", i, (int)tcTruncInit(tcLocalTypes[slot], values[i]), slot, tcTypeTag(tcLocalTypes[slot]));
 		return;
 	}
 	/* "int a[] = {1,2,3};" also ends up here -- an ARRAY without a given
@@ -9781,7 +9791,7 @@ void tc_varinit(const char* start, const char* end) {
 					}
 					{ printf("PUSH "); tcEmitFieldOffset(lsid, li); printf("\n"); }
 					printf("PUSHADDR L %d\nIPADD c\n", slot);
-					printf("PUSH %ld\n", tcTruncInit(lft, values[li]));
+					printf("PUSH %d\n", (int)tcTruncInit(lft, values[li]));
 					printf("STOREIND %c\n", tcTypeTag(lft));
 				}
 				return;
@@ -9840,9 +9850,9 @@ void tc_number(const char* start, const char* end) {
 	if (end - start == 4 && start[0] == 't') { printf("PUSH 1\n"); tcTypePush4('b', 0, 0, 0); }
 	else if (end - start == 5 && start[0] == 'f') { printf("PUSH 0\n"); tcTypePush4('b', 0, 0, 0); }
 	else {
-		long value = tcNum(start, end);
+		int32_t value = tcNum(start, end);
 		if (hasU || value < 0) base = 'u';
-		printf("PUSH %ld\n", value);
+		printf("PUSH %d\n", (int)value);
 		tcTypePush4(value == 0 ? (hasU ? 'Z' : 'z') : base, 0, 0, 0);
 	}
 }
@@ -10544,7 +10554,7 @@ void tc_varref(const char* start, const char* end) {
 	else {
 		int ec = tcLookupEnumConst(start, identEnd);
 		int fnv;
-		if (ec >= 0 && !indexed) { printf("PUSH %ld\n", tcEnumConstValues[ec]); tcTypePush(tcMakeType('i', 0)); }
+		if (ec >= 0 && !indexed) { printf("PUSH %d\n", (int)tcEnumConstValues[ec]); tcTypePush(tcMakeType('i', 0)); }
 		/* A bare function name OUTSIDE a call is its own pointer (implicit "&"
 		   as in real C: "push(tc_foo)"). This branch is reached only if the
 		   name is neither a local nor a global variable nor an enum constant --
@@ -13254,7 +13264,7 @@ ROUTINE C tc_floatlit
 
 typedef struct {
     int n;                      /* number of used limbs, 0 = value zero */
-    unsigned long d[260]; /* base 2^16, least significant limb first.
+    uint32_t d[260]; /* base 2^16, least significant limb first.
                              260 limbs = 4160 bits, enough for 10^325
                              including room for shifting. */
 } Big;
@@ -13281,7 +13291,7 @@ static void bigZero(Big* a) { a->n = 0; }
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 static void bigTrim(Big* a) {
-    while (a->n > 0 && a->d[a->n - 1] == 0UL) a->n--;
+    while (a->n > 0 && a->d[a->n - 1] == 0u) a->n--;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -13299,10 +13309,10 @@ static int bigIsZero(const Big* a) { return a->n == 0; }
  *              unsigned long v                       value
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void bigSetSmall(Big* a, unsigned long v) {
+static void bigSetSmall(Big* a, uint32_t v) {
     bigZero(a);
-    while (v != 0UL && a->n < 260) {
-        a->d[a->n++] = v & 0xFFFFUL;
+    while (v != 0u && a->n < 260) {
+        a->d[a->n++] = v & 0xFFFFu;
         v >>= 16;
     }
 }
@@ -13316,17 +13326,17 @@ static void bigSetSmall(Big* a, unsigned long v) {
  *              unsigned long add                     summand below 2^16
  * Return:      int                                   result
  *-------------------------------------------------------------------------------------------------*/
-static int bigMulAddSmall(Big* a, unsigned long d2iRound, unsigned long add) {
-    unsigned long carry = add;
+static int bigMulAddSmall(Big* a, uint32_t d2iRound, uint32_t add) {
+    uint32_t carry = add;
     int i;
     for (i = 0; i < a->n; i++) {
-        unsigned long t = a->d[i] * d2iRound + carry;
-        a->d[i] = t & 0xFFFFUL;
+        uint32_t t = a->d[i] * d2iRound + carry;
+        a->d[i] = t & 0xFFFFu;
         carry = t >> 16;
     }
-    while (carry != 0UL) {
+    while (carry != 0u) {
         if (a->n >= 260) return 0;      /* overflow */
-        a->d[a->n++] = carry & 0xFFFFUL;
+        a->d[a->n++] = carry & 0xFFFFu;
         carry >>= 16;
     }
     return 1;
@@ -13339,14 +13349,14 @@ static int bigMulAddSmall(Big* a, unsigned long d2iRound, unsigned long add) {
  * Parameter:   const Big* a                          big number
  * Return:      long                                  result
  *-------------------------------------------------------------------------------------------------*/
-static long bigBitLen(const Big* a) {
-    unsigned long top;
-    long bits;
-    if (a->n == 0) return 0L;
+static int32_t bigBitLen(const Big* a) {
+    uint32_t top;
+    int32_t bits;
+    if (a->n == 0) return 0;
     top = a->d[a->n - 1];
-    bits = 0L;
-    while (top != 0UL) { bits++; top >>= 1; }
-    return (long)(a->n - 1) * 16L + bits;
+    bits = 0;
+    while (top != 0u) { bits++; top >>= 1; }
+    return (int32_t)(a->n - 1) * 16 + bits;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -13356,10 +13366,10 @@ static long bigBitLen(const Big* a) {
  *              long bit                              bit index
  * Return:      int                                   result
  *-------------------------------------------------------------------------------------------------*/
-static int bigGetBit(const Big* a, long bit) {
-    long limb = bit / 16L;
-    if (bit < 0L || limb >= (long)a->n) return 0;
-    return (int)((a->d[limb] >> (bit % 16L)) & 1UL);
+static int bigGetBit(const Big* a, int32_t bit) {
+    int32_t limb = bit / 16;
+    if (bit < 0 || limb >= (int32_t)a->n) return 0;
+    return (int)((a->d[limb] >> (bit % 16)) & 1u);
 }
 
 /* Are there still set bits below bit `bit`? (sticky) */
@@ -13370,15 +13380,15 @@ static int bigGetBit(const Big* a, long bit) {
  *              long bit                              bit index
  * Return:      int                                   result
  *-------------------------------------------------------------------------------------------------*/
-static int bigAnyBitBelow(const Big* a, long bit) {
-    long i;
-    long limb = bit / 16L;
-    int off = (int)(bit % 16L);
-    for (i = 0L; i < limb && i < (long)a->n; i++)
-        if (a->d[i] != 0UL) return 1;
-    if (off > 0 && limb < (long)a->n) {
-        unsigned long mask = (1UL << off) - 1UL;
-        if ((a->d[limb] & mask) != 0UL) return 1;
+static int bigAnyBitBelow(const Big* a, int32_t bit) {
+    int32_t i;
+    int32_t limb = bit / 16;
+    int off = (int)(bit % 16);
+    for (i = 0; i < limb && i < (int32_t)a->n; i++)
+        if (a->d[i] != 0u) return 1;
+    if (off > 0 && limb < (int32_t)a->n) {
+        uint32_t mask = (1u << off) - 1u;
+        if ((a->d[limb] & mask) != 0u) return 1;
     }
     return 0;
 }
@@ -13390,25 +13400,25 @@ static int bigAnyBitBelow(const Big* a, long bit) {
  *              long bits                             shift count
  * Return:      int                                   result
  *-------------------------------------------------------------------------------------------------*/
-static int bigShiftLeft(Big* a, long bits) {
-    long limbShift = bits / 16L;
-    int bitShift = (int)(bits % 16L);
-    long i;
-    if (bigIsZero(a) || bits <= 0L) return 1;
-    if (a->n + limbShift + 1L > (long)260) return 0;
-    if (limbShift > 0L) {
-        for (i = (long)a->n - 1L; i >= 0L; i--) a->d[i + limbShift] = a->d[i];
-        for (i = 0L; i < limbShift; i++) a->d[i] = 0UL;
+static int bigShiftLeft(Big* a, int32_t bits) {
+    int32_t limbShift = bits / 16;
+    int bitShift = (int)(bits % 16);
+    int32_t i;
+    if (bigIsZero(a) || bits <= 0) return 1;
+    if (a->n + limbShift + 1 > (int32_t)260) return 0;
+    if (limbShift > 0) {
+        for (i = (int32_t)a->n - 1; i >= 0; i--) a->d[i + limbShift] = a->d[i];
+        for (i = 0; i < limbShift; i++) a->d[i] = 0u;
         a->n += (int)limbShift;
     }
     if (bitShift > 0) {
-        unsigned long carry = 0UL;
-        for (i = limbShift; i < (long)a->n; i++) {
-            unsigned long t = (a->d[i] << bitShift) | carry;
-            a->d[i] = t & 0xFFFFUL;
+        uint32_t carry = 0u;
+        for (i = limbShift; i < (int32_t)a->n; i++) {
+            uint32_t t = (a->d[i] << bitShift) | carry;
+            a->d[i] = t & 0xFFFFu;
             carry = t >> 16;
         }
-        if (carry != 0UL) {
+        if (carry != 0u) {
             if (a->n >= 260) return 0;
             a->d[a->n++] = carry;
         }
@@ -13423,21 +13433,21 @@ static int bigShiftLeft(Big* a, long bits) {
  *              long bits                             shift count
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void bigShiftRight(Big* a, long bits) {
-    long limbShift = bits / 16L;
-    int bitShift = (int)(bits % 16L);
-    long i;
-    if (bigIsZero(a) || bits <= 0L) return;
-    if (limbShift >= (long)a->n) { bigZero(a); return; }
-    if (limbShift > 0L) {
-        for (i = 0L; i + limbShift < (long)a->n; i++) a->d[i] = a->d[i + limbShift];
+static void bigShiftRight(Big* a, int32_t bits) {
+    int32_t limbShift = bits / 16;
+    int bitShift = (int)(bits % 16);
+    int32_t i;
+    if (bigIsZero(a) || bits <= 0) return;
+    if (limbShift >= (int32_t)a->n) { bigZero(a); return; }
+    if (limbShift > 0) {
+        for (i = 0; i + limbShift < (int32_t)a->n; i++) a->d[i] = a->d[i + limbShift];
         a->n -= (int)limbShift;
     }
     if (bitShift > 0) {
-        for (i = 0L; i < (long)a->n; i++) {
-            unsigned long lo = a->d[i] >> bitShift;
-            unsigned long hi = (i + 1L < (long)a->n) ? a->d[i + 1L] : 0UL;
-            a->d[i] = (lo | (hi << (16 - bitShift))) & 0xFFFFUL;
+        for (i = 0; i < (int32_t)a->n; i++) {
+            uint32_t lo = a->d[i] >> bitShift;
+            uint32_t hi = (i + 1 < (int32_t)a->n) ? a->d[i + 1] : 0u;
+            a->d[i] = (lo | (hi << (16 - bitShift))) & 0xFFFFu;
         }
     }
     bigTrim(a);
@@ -13468,12 +13478,12 @@ static int bigCmp(const Big* a, const Big* b) {
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 static void bigSub(Big* a, const Big* b) {
-    long borrow = 0L;
+    int32_t borrow = 0;
     int i;
     for (i = 0; i < a->n; i++) {
-        long t = (long)a->d[i] - borrow - (i < b->n ? (long)b->d[i] : 0L);
-        if (t < 0L) { t += 65536L; borrow = 1L; } else borrow = 0L;
-        a->d[i] = (unsigned long)t;
+        int32_t t = (int32_t)a->d[i] - borrow - (i < b->n ? (int32_t)b->d[i] : 0);
+        if (t < 0) { t += 65536; borrow = 1; } else borrow = 0;
+        a->d[i] = (uint32_t)t;
     }
     bigTrim(a);
 }
@@ -13498,13 +13508,13 @@ static void bigCopy(Big* dst, const Big* src) {
  *              long e                                exponent
  * Return:      int                                   result
  *-------------------------------------------------------------------------------------------------*/
-static int bigSetPow10(Big* a, long e) {
-    long i;
-    bigSetSmall(a, 1UL);
-    for (i = 0L; i + 4L <= e; i += 4L)
-        if (!bigMulAddSmall(a, 10000UL, 0UL)) return 0;
+static int bigSetPow10(Big* a, int32_t e) {
+    int32_t i;
+    bigSetSmall(a, 1u);
+    for (i = 0; i + 4 <= e; i += 4)
+        if (!bigMulAddSmall(a, 10000u, 0u)) return 0;
     for (; i < e; i++)
-        if (!bigMulAddSmall(a, 10UL, 0UL)) return 0;
+        if (!bigMulAddSmall(a, 10u, 0u)) return 0;
     return 1;
 }
 
@@ -13519,23 +13529,23 @@ static int bigSetPow10(Big* a, long e) {
  * Return:      int                                   result
  *-------------------------------------------------------------------------------------------------*/
 static int bigDivMod(const Big* d2iNum, const Big* d2iDen, Big* q, Big* d2iRem) {
-    long shift, i;
+    int32_t shift, i;
     if (bigIsZero(d2iDen)) return 0;
     bigZero(q);
     bigZero(&d2iCur);
-    shift = bigBitLen(d2iNum) - 1L;
-    if (shift < 0L) { bigZero(d2iRem); return 1; }
-    q->n = (int)(shift / 16L) + 1;
-    for (i = 0L; i < (long)q->n; i++) q->d[i] = 0UL;
-    for (i = shift; i >= 0L; i--) {
-        if (!bigShiftLeft(&d2iCur, 1L)) return 0;
+    shift = bigBitLen(d2iNum) - 1;
+    if (shift < 0) { bigZero(d2iRem); return 1; }
+    q->n = (int)(shift / 16) + 1;
+    for (i = 0; i < (int32_t)q->n; i++) q->d[i] = 0u;
+    for (i = shift; i >= 0; i--) {
+        if (!bigShiftLeft(&d2iCur, 1)) return 0;
         if (bigGetBit(d2iNum, i)) {
-            if (d2iCur.n == 0) { d2iCur.n = 1; d2iCur.d[0] = 1UL; }
-            else d2iCur.d[0] |= 1UL;
+            if (d2iCur.n == 0) { d2iCur.n = 1; d2iCur.d[0] = 1u; }
+            else d2iCur.d[0] |= 1u;
         }
         if (bigCmp(&d2iCur, d2iDen) >= 0) {
             bigSub(&d2iCur, d2iDen);
-            q->d[i / 16L] |= (1UL << (i % 16L));
+            q->d[i / 16] |= (1u << (i % 16));
         }
     }
     bigTrim(q);
@@ -13550,8 +13560,8 @@ static int bigDivMod(const Big* d2iNum, const Big* d2iDen, Big* q, Big* d2iRem) 
  *              int i                                 limb index
  * Return:      unsigned long                         result
  *-------------------------------------------------------------------------------------------------*/
-static unsigned long bigLimb(const Big* a, int i) {
-    return (i < a->n) ? a->d[i] : 0UL;
+static uint32_t bigLimb(const Big* a, int i) {
+    return (i < a->n) ? a->d[i] : 0u;
 }
 
 /* Rounds the value q * 2^e0 (plus a remainder, indicated by stickyIn) to
@@ -13574,72 +13584,72 @@ static unsigned long bigLimb(const Big* a, int i) {
  *              unsigned long* lo                     receives the lower half
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void roundToDouble(const Big* q, long e0, int stickyIn, int neg,
-                          unsigned long* hi, unsigned long* lo) {
-    long len, drop, exp2, biased;   /* 53 = mantissa bits of binary64 */
+static void roundToDouble(const Big* q, int32_t e0, int stickyIn, int neg,
+                          uint32_t* hi, uint32_t* lo) {
+    int32_t len, drop, exp2, biased;   /* 53 = mantissa bits of binary64 */
     int roundBit, sticky;
-    unsigned long field_lo, field_hi;
+    uint32_t field_lo, field_hi;
 
     if (bigIsZero(q) && !stickyIn) {
-        *hi = neg ? 0x80000000UL : 0UL;
-        *lo = 0UL;
+        *hi = neg ? 0x80000000u : 0u;
+        *lo = 0u;
         return;
     }
 
     len = bigBitLen(q);
-    drop = len - (long)53;
-    if (drop < -1074L - e0) drop = -1074L - e0;   /* not below the smallest step */
+    drop = len - (int32_t)53;
+    if (drop < -1074 - e0) drop = -1074 - e0;   /* not below the smallest step */
 
     bigCopy(&d2iRound, q);
-    if (drop <= 0L) {
+    if (drop <= 0) {
         bigShiftLeft(&d2iRound, -drop);
         roundBit = 0;
         sticky = stickyIn;
     } else {
-        roundBit = bigGetBit(q, drop - 1L);
-        sticky = bigAnyBitBelow(q, drop - 1L) || stickyIn;
+        roundBit = bigGetBit(q, drop - 1);
+        sticky = bigAnyBitBelow(q, drop - 1) || stickyIn;
         bigShiftRight(&d2iRound, drop);
     }
 
     /* To the nearest number, at exactly half to the even one (ties-to-even) */
-    if (roundBit && (sticky || (bigLimb(&d2iRound, 0) & 1UL))) {
-        unsigned long carry = 1UL;
+    if (roundBit && (sticky || (bigLimb(&d2iRound, 0) & 1u))) {
+        uint32_t carry = 1u;
         int i = 0;
-        while (carry != 0UL) {
-            if (i >= d2iRound.n) d2iRound.d[d2iRound.n++] = 0UL;
+        while (carry != 0u) {
+            if (i >= d2iRound.n) d2iRound.d[d2iRound.n++] = 0u;
             d2iRound.d[i] += carry;
             carry = d2iRound.d[i] >> 16;
-            d2iRound.d[i] &= 0xFFFFUL;
+            d2iRound.d[i] &= 0xFFFFu;
             i++;
         }
     }
 
     /* If rounding up carries over one bit, the exponent shifts. */
-    if (bigBitLen(&d2iRound) > (long)53) {
-        bigShiftRight(&d2iRound, 1L);
-        drop += 1L;
+    if (bigBitLen(&d2iRound) > (int32_t)53) {
+        bigShiftRight(&d2iRound, 1);
+        drop += 1;
     }
 
     exp2 = e0 + drop;
 
-    if (bigBitLen(&d2iRound) == (long)53) {
-        biased = exp2 + 52L + 1023L;
+    if (bigBitLen(&d2iRound) == (int32_t)53) {
+        biased = exp2 + 52 + 1023;
     } else {
-        biased = 0L;                 /* denormal: no implicit bit */
+        biased = 0;                 /* denormal: no implicit bit */
     }
 
-    if (biased >= 2047L) {           /* overflow -> infinity */
-        *hi = (neg ? 0x80000000UL : 0UL) | 0x7FF00000UL;
-        *lo = 0UL;
+    if (biased >= 2047) {           /* overflow -> infinity */
+        *hi = (neg ? 0x80000000u : 0u) | 0x7FF00000u;
+        *lo = 0u;
         return;
     }
 
     field_lo = bigLimb(&d2iRound, 0) | (bigLimb(&d2iRound, 1) << 16);
-    field_hi = (bigLimb(&d2iRound, 2) | ((bigLimb(&d2iRound, 3) & 0xFUL) << 16)) & 0xFFFFFUL;
+    field_hi = (bigLimb(&d2iRound, 2) | ((bigLimb(&d2iRound, 3) & 0xFu) << 16)) & 0xFFFFFu;
 
     *lo = field_lo;
-    *hi = (neg ? 0x80000000UL : 0UL)
-        | ((unsigned long)(biased & 0x7FFL) << 20)
+    *hi = (neg ? 0x80000000u : 0u)
+        | ((uint32_t)(biased & 0x7FF) << 20)
         | field_hi;
 }
 
@@ -13663,21 +13673,21 @@ static void roundToDouble(const Big* q, long e0, int stickyIn, int neg,
  * Return:      int                                   result
  *-------------------------------------------------------------------------------------------------*/
 int qccDecToDouble(const char* start, const char* end, int neg,
-                   unsigned long* hi, unsigned long* lo) {
+                   uint32_t* hi, uint32_t* lo) {
     const char* p = start;
-    long decExp = 0L;
-    long ndig = 0L;
+    int32_t decExp = 0;
+    int32_t ndig = 0;
     int seenDigit = 0, seenDot = 0, cut = 0;
-    long e;
+    int32_t e;
 
-    bigSetSmall(&d2iMant, 0UL);
+    bigSetSmall(&d2iMant, 0u);
 
     while (p < end) {
         if (*p >= '0' && *p <= '9') {
             seenDigit = 1;
             if (ndig < 800) {
                 if (!(bigIsZero(&d2iMant) && *p == '0')) {
-                    if (!bigMulAddSmall(&d2iMant, 10UL, (unsigned long)(*p - '0'))) return 0;
+                    if (!bigMulAddSmall(&d2iMant, 10u, (uint32_t)(*p - '0'))) return 0;
                     ndig++;
                 }
             } else {
@@ -13695,12 +13705,12 @@ int qccDecToDouble(const char* start, const char* end, int neg,
 
     if (p < end && (*p == 'e' || *p == 'E')) {
         int esign = 0;
-        long ev = 0L;
+        int32_t ev = 0;
         const char* q = p + 1;
         if (q < end && (*q == '+' || *q == '-')) { esign = (*q == '-'); q++; }
         if (q >= end || *q < '0' || *q > '9') return 0;
         while (q < end && *q >= '0' && *q <= '9') {
-            if (ev < 100000L) ev = ev * 10L + (long)(*q - '0');
+            if (ev < 100000) ev = ev * 10 + (int32_t)(*q - '0');
             q++;
         }
         decExp += esign ? -ev : ev;
@@ -13710,37 +13720,37 @@ int qccDecToDouble(const char* start, const char* end, int neg,
     if (p != end) return 0;
 
     if (bigIsZero(&d2iMant)) {
-        *hi = neg ? 0x80000000UL : 0UL;
-        *lo = 0UL;
+        *hi = neg ? 0x80000000u : 0u;
+        *lo = 0u;
         return 1;
     }
 
     /* Estimate roughly before computing: otherwise 10^E grows without bound */
-    if (decExp + ndig > 330L) {
-        *hi = (neg ? 0x80000000UL : 0UL) | 0x7FF00000UL;
-        *lo = 0UL;
+    if (decExp + ndig > 330) {
+        *hi = (neg ? 0x80000000u : 0u) | 0x7FF00000u;
+        *lo = 0u;
         return 1;
     }
-    if (decExp + ndig < -360L) {
-        *hi = neg ? 0x80000000UL : 0UL;
-        *lo = 0UL;
+    if (decExp + ndig < -360) {
+        *hi = neg ? 0x80000000u : 0u;
+        *lo = 0u;
         return 1;
     }
 
-    if (decExp >= 0L) {
+    if (decExp >= 0) {
         /* Integer: mantissa times 10^E, then round */
         bigCopy(&d2iNum, &d2iMant);
-        for (e = 0L; e < decExp; e++)
-            if (!bigMulAddSmall(&d2iNum, 10UL, 0UL)) return 0;
-        roundToDouble(&d2iNum, 0L, cut, neg, hi, lo);
+        for (e = 0; e < decExp; e++)
+            if (!bigMulAddSmall(&d2iNum, 10u, 0u)) return 0;
+        roundToDouble(&d2iNum, 0, cut, neg, hi, lo);
     } else {
         /* Fraction: shift the numerator up far enough that the quotient has
          * well over 53 bits -- the division remainder becomes the sticky bit. */
-        long s;
+        int32_t s;
         if (!bigSetPow10(&d2iDen, -decExp)) return 0;
         bigCopy(&d2iNum, &d2iMant);
-        s = 64L + bigBitLen(&d2iDen) - bigBitLen(&d2iNum);
-        if (s < 0L) s = 0L;
+        s = 64 + bigBitLen(&d2iDen) - bigBitLen(&d2iNum);
+        if (s < 0) s = 0;
         if (!bigShiftLeft(&d2iNum, s)) return 0;
         if (!bigDivMod(&d2iNum, &d2iDen, &d2iQuot, &d2iRem)) return 0;
         roundToDouble(&d2iQuot, -s, cut || !bigIsZero(&d2iRem), neg, hi, lo);
@@ -13756,11 +13766,11 @@ int qccDecToDouble(const char* start, const char* end, int neg,
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 void tc_floatlit(const char* start, const char* end) {
-	unsigned long hi;
-	unsigned long lo;
+	uint32_t hi;
+	uint32_t lo;
 
-	hi = 0UL;
-	lo = 0UL;
+	hi = 0u;
+	lo = 0u;
 	if (!qccDecToDouble(start, end, 0, &hi, &lo)) {
 		tcErrAt(start);
 		fprintf(stderr, "malformed floating point literal\n");
@@ -13771,7 +13781,7 @@ void tc_floatlit(const char* start, const char* end) {
 	}
 	/* Two integers instead of floating-point text: the IR is read by tools
 	   that have no floating point themselves. */
-	printf("PUSHD %lu %lu\n", hi, lo);
+	printf("PUSHD %u %u\n", (unsigned)hi, (unsigned)lo);
 	tcTypePush(tcMakeType('d', 0));
 }
 END
@@ -14594,7 +14604,7 @@ ROUTINE C tc_enumdecl
  *-------------------------------------------------------------------------------------------------*/
 static void tcParseEnumBody(const char* start, const char* end) {
 	const char* p = start;
-	long value = 0;
+	int32_t value = 0;
 	while (p < end && *p != '{') p++;
 	if (p == end) return;
 	p++;
@@ -14614,7 +14624,7 @@ static void tcParseEnumBody(const char* start, const char* end) {
 		   REMEMBERED and the entry written afterwards: before, the value already
 		   stood in the table before the "=" had even been read. */
 		if (p < end && *p == '=') {
-			int neg = 0; long v = 0; int digits = 0;
+			int neg = 0; int32_t v = 0; int digits = 0;
 			p++;
 			while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 			if (p < end && *p == '-') { neg = 1; p++; }
@@ -14935,7 +14945,7 @@ ROUTINE C tc_caselabel
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 void tc_caselabel(const char* start, const char* end) {
-	int d = tcSwitchDepth - 1; long value; const char* p = start + 4; const char* ne;
+	int d = tcSwitchDepth - 1; int32_t value; const char* p = start + 4; const char* ne;
 	if (d < 0) { tcErrAt(start); fprintf(stderr, "case outside switch\n"); actionErrors++; return; }
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	if (*p == 39) value = tcCharValue(p, end);
@@ -14958,7 +14968,7 @@ void tc_caselabel(const char* start, const char* end) {
 		tcSwitchNextLabel[d] = tcNextLabel++;
 		tcSwitchGroupOpen[d] = 1;
 	}
-	printf("DUP\nPUSH %ld\nCMPEQ\nJNZ L%d\n", value, tcSwitchBodyLabel[d]);
+	printf("DUP\nPUSH %d\nCMPEQ\nJNZ L%d\n", (int)value, tcSwitchBodyLabel[d]);
 }
 END
 ROUTINE C tc_caselabelrun_end
