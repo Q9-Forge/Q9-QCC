@@ -28,7 +28,6 @@ deshalb bleiben diese Einträge **still**.
 | 19 | Zweidimensionales Array als Parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` hat den Typ `char` statt `char *` („argument expects char*, got char“) | gemeldet |
 | 20 | `unsigned long long` | `unsigned long long v = 1;` | `FAIL`; `long long` geht | **still** |
 | 21 | `const` in einem Typnamen | `sizeof(const char *)`, `sizeof(const char)` | `FAIL`; `sizeof(char *)` geht | **still** |
-| 22 | Strukturzuweisung über einen Index oder Zeiger | `a[i] = s;` oder `*p = s;` mit einem Strukturtyp | falscher Code ohne Meldung: Das IR speichert ein einzelnes `int` (`PTRINDEX i … STOREIND i`), statt die Struktur zu kopieren; Zuweisungen an eine lokale oder globale Struktur sind richtig | **still** |
 | 23 | Selbstbezug in einem Struktur-typedef | `typedef struct N { struct N *next; } N;` | Meldung „unknown struct or union 'N'“ | gemeldet |
 | 24 | ARM64: Strukturgröße ohne Auffüllen am Ende | `struct { char *p; int a, b, c; }` | `sizeof` 20 statt 24 (clang): Arrays solcher Strukturen sind anders angeordnet als in der C-Bibliothek und in clang-Code | **still** |
 | 26 | `stdlib.h` deklariert die Speicherfunktionen ohne `void *` | `free(p)` mit `struct S *p` | Meldung „argument expects char*, got struct S*“: `malloc`/`calloc`/`realloc` liefern `char *`, `free`/`realloc` nehmen `char *` (C89: `void *`) | gemeldet |
@@ -89,6 +88,14 @@ des Namens.
 
 ## Behoben
 
+- **22 Struktur-Zuweisung über einen Zeiger oder Index** (05.12.2026): `*p = s`, `q[i] = s` mit
+  einem Zeiger `q` und `p->inner = s` speicherten mit einem 4-Byte-Befehl die Quelladresse,
+  statt die Struktur zu kopieren, und `q[i]` rückte um 4 Byte statt um die Strukturgröße vor.
+  tcAssignStore kopiert jetzt bei jedem indirekten Strukturziel über die Hilfsvariablen, und
+  indizierte Ziele über einen Zeiger nutzen die Elementgröße (tcEmitElemIndexStep). Der selbst
+  übersetzte qcir hatte den Fehler in `tcSizeofIndexStep` (`*t = tcPointee(*t)`). Tests: drei
+  `tc_check68`-Fälle in `runtests.sh` (68k-Simulator; qccvm hält typisierte Zellen und kann die
+  Byte-Kopie nicht nachbilden).
 - **30 ARM64-`printf`: kein `%l` und keine Gleitkommazahlen** (2026-12-04): zwei Ursachen.
   Der ARM64-Kernel von Q9-OS hatte FP/SIMD für EL0 nicht freigeschaltet (`CPACR_EL1.FPEN`),
   jeder `double`-Befehl beendete den Prozess (ESR-Klasse 0x7); jetzt ist es freigeschaltet, und
