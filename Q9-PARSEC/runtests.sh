@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.46
+# Version:     0.47
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -28,6 +28,7 @@
 # 26-12-03| 0.44| Extern wrapper under -largedata keeps the return address out of d7 (bug 14)| ada
 # 26-12-03| 0.45| Struct field read as a value (s.a, p->a, g.a, s.t[i]) stays its address  | ada
 # 26-12-03| 0.46| A declared putchar calls the library, only an undeclared one is built in | ada
+# 26-12-05| 0.47| Structure assignment through a pointer or an index (KNOWN_BUGS 22)       | cla
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
