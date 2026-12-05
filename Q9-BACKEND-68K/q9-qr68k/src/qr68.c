@@ -5,7 +5,7 @@
  *              native assembler syntax and writes a relocatable object file in the ROF format.
  *              Usage: qr68 [options] <input.a> <output.r>
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.31
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,7 @@
  * 26-09-03| 0.10| Initial version                                                          | afoe
  * 26-09-11| 0.20| English source header format                                             | cla
  * 26-11-30| 0.30| Migration: English, neutral wording, headers                             | cla
+ * 26-12-05| 0.31| Stream source files and allocate output blocks on demand                  | luc
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -82,13 +83,15 @@
  * diagnostic instead of producing a guess.
  *
  * Written in the QCC subset used by qcpp (no unions, no "->", no float,
- * literal array sizes, fixed tables instead of malloc), so qr68 can compile
+ * literal array sizes and explicit runtime declarations), so qr68 can compile
  * itself.
  */
 
 /* --------------------------------------------------------------- libc ---- */
 extern char *fopen(const char *path, const char *mode);
 extern int fclose(char *f);
+extern int fseek(char *f, int offset, int origin);
+extern char *malloc(int size);
 extern int fread(char *buf, int size, int n, char *f);
 extern int fwrite(const char *buf, int size, int n, char *f);
 extern int printf(const char *fmt, ...);
@@ -101,21 +104,15 @@ extern void exit(int code);
    Q9-OS kernel uses 232 symbols and large hand-written driver sources about
    1,400. */
 #ifdef _Q9OS
-/* 2026-09-30: 8 MiB were too small to assemble qir68k itself: its 137 KiB C
-   source produces about 22 MiB of assembly text (in the 64-MiB Q9 emulator),
-   and fileLoad() stopped at SRC_MAX. 32 MiB leave room for these self-builds
-   and other large modules. Together with the other arenas the module data size
-   (M$Mem) rises to about 42 MiB; this needs a 64-MiB target with a
-   sufficiently large contiguous RAM segment. With -remotedata the arrays are
-   placed in the remote data area, so the module file itself hardly grows. */
+/* Target limits include a virtual address range for reusable expansion blocks. */
 #define QR_POOL   2097152
 #define QR_POOLHASH  8192
 #define QR_PENT     65536
 #define QR_SRC   33554432
 #define QR_SYM      32768
 #define QR_SYMHASH   8192
-#define QR_CODE   2097152
-#define QR_IDATA  2097152
+#define QR_CODE  16777216
+#define QR_IDATA  8388608
 #define QR_REF      65536
 #define QR_MACTEXT 131072
 #else
@@ -152,18 +149,21 @@ static int pentOff[QR_PENT];
 static int pentNext[QR_PENT];
 static int pentN;
 
-/* Hand-written sources use less than a quarter of this arena. A Q9 backend
-   self-build produced 23 MiB without -largedata, so the target's 32-MiB source
-   arena is intentionally sized for that case. Larger inputs still need a
-   streaming reader. The arena also increases the process data size on the
-   target; keep the target build within the documented 64-MiB memory budget. */
-static char srcArena[QR_SRC];
+/* Expansion addresses use a fixed virtual range backed by reusable blocks. */
+#define QR_BLOCK_SHIFT 12
+#define QR_BLOCK_SIZE 4096
+#define QR_BLOCK_MASK 4095
+#define QR_EXP_BLOCKS (QR_SRC / QR_BLOCK_SIZE)
+static char *expBlocks[QR_EXP_BLOCKS];
 static int SRC_MAX = QR_SRC;
-static int srcTop;
-/* Macro expansion storage occupies the TOP of the same arena and grows
-   downward. Source files grow upward; expansions are stack storage released
-   on return, so expansion can never overwrite a source file. */
 static int expTop;
+
+/* One buffered source stream is reopened on file changes and passes. */
+static char sourceBuf[QR_BLOCK_SIZE];
+static char *sourceFile;
+static int sourceFileId = -1;
+static int sourceBase = -1;
+static int sourceCount;
 
 static int FILE_MAX = 64;
 static int flName[64];
@@ -208,12 +208,12 @@ static int symSnapped[QR_SYM];
 static int symN;
 
 /* Code output */
-static char codeBuf[QR_CODE];
+static char *codeBlocks[QR_CODE / QR_BLOCK_SIZE];
 static int CODE_MAX = QR_CODE;
 static int codeN;
 
 /* Initialized data (vsect). */
-static char idataBuf[QR_IDATA];
+static char *idataBlocks[QR_IDATA / QR_BLOCK_SIZE];
 static int IDATA_MAX = QR_IDATA;
 static int idataN;
 
@@ -579,56 +579,32 @@ static void fatal(const char *msg, const char *detail)
 /* ================================================================== Files = */
 /*-------------------------------------------------------------------------------------------------
  * Function:    fileLoad
- * Description: Read a file completely into the source arena and register it.
+ * Description: Verify that a source file can be opened and register its path.
  * Parameter:   const char *path                      file path
  * Return:      int                                   file id, -1 if the file cannot be opened
  *-------------------------------------------------------------------------------------------------*/
 static int fileLoad(const char *path)
 {
 	char *fp;
-	int got;
-	int want;
-	int start;
 	int id;
 
 	fp = fopen(path, "r");
 	if (fp == 0)
 		return -1;
+	fclose(fp);
 	if (flN >= FILE_MAX)
 		fatal("too many files (FILE_MAX)", "");
-
-	start = srcTop;
-	while (1) {
-		if (srcTop >= SRC_MAX)
-			fatal("source arena full (SRC_MAX)", "");
-		/* Read in chunks rather than asking for the entire remaining
-		   arena; a single large fread returned zero on the target
-		   system. */
-		want = SRC_MAX - srcTop;
-		if (want > 4096)
-			want = 4096;
-		got = fread(&srcArena[srcTop], 1, want, fp);
-		if (got <= 0)
-			got = 0;
-		srcTop = srcTop + got;
-		if (got < want)
-			break;
-	}
-	fclose(fp);
-
 	id = flN;
 	flName[id] = intern(path);
-	flStart[id] = start;
-	flEnd[id] = srcTop;
+	flStart[id] = 0;
+	flEnd[id] = -1;
 	flN++;
 	if (optVerbose)
-		printf("qr68: read: %d bytes from %s\n", srcTop - start, path);
+		printf("qr68: source: %s\n", path);
 	return id;
 }
 
-	/* Check whether a file is already loaded. Load each file only once even if
-   multiple passes reach it through "use", otherwise the source arena grows
-   on every pass. */
+/* Reuse the registered path when an include appears on another pass. */
 /*-------------------------------------------------------------------------------------------------
  * Function:    fileFind
  * Description: Look up a file that is already loaded.
@@ -774,6 +750,41 @@ static int rdPeekLine;
 static int rdPos;
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    sourceByte
+ * Description: Read a source byte through a reusable buffer or from an expansion block.
+ * Parameter:   int position                          byte offset in the current source
+ * Return:      int                                   byte value or -1 at end of source
+ *-------------------------------------------------------------------------------------------------*/
+static int sourceByte(int position)
+{
+	int base;
+	int block;
+	char *chunk;
+
+	if (flEnd[curFile] >= 0) {
+		if (position >= flEnd[curFile]) return -1;
+		block = position >> QR_BLOCK_SHIFT;
+		chunk = expBlocks[block];
+		return chunk[position & QR_BLOCK_MASK] & 255;
+	}
+	if (sourceFileId != curFile) {
+		if (sourceFile) fclose(sourceFile);
+		sourceFile = fopen(poolAt(flName[curFile]), "r");
+		if (!sourceFile) fatal("cannot reopen source: ", poolAt(flName[curFile]));
+		sourceFileId = curFile;
+		sourceBase = -1;
+	}
+	base = position & ~QR_BLOCK_MASK;
+	if (base != sourceBase) {
+		if (fseek(sourceFile, base, 0) != 0) fatal("cannot seek source: ", poolAt(flName[curFile]));
+		sourceCount = fread(sourceBuf, 1, QR_BLOCK_SIZE, sourceFile);
+		sourceBase = base;
+	}
+	if (position - sourceBase >= sourceCount) return -1;
+	return sourceBuf[position - sourceBase] & 255;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    rdPeek
  * Description: Return the next logical source character without consuming it; CR, CR+LF and LF are
  *              all returned as LF.
@@ -782,30 +793,26 @@ static int rdPos;
  *-------------------------------------------------------------------------------------------------*/
 static int rdPeek(void)
 {
-	int end;
 	int c;
 
-	end = flEnd[curFile];
-	if (rdPos >= end) {
+	c = sourceByte(rdPos);
+	if (c < 0) {
 		rdPeekCh = -1;
 		rdPeekPos = rdPos;
 		rdPeekLine = curLine;
 		return -1;
 	}
-	c = srcArena[rdPos] & 255;
 	if (c == 13) {
 		rdPeekCh = 10;
 		rdPeekPos = rdPos + 1;
-		if (rdPeekPos < end && srcArena[rdPeekPos] == 10)
-			rdPeekPos = rdPeekPos + 1;
+		if (sourceByte(rdPeekPos) == 10) rdPeekPos++;
 		rdPeekLine = curLine + 1;
 		return 10;
 	}
 	rdPeekCh = c;
 	rdPeekPos = rdPos + 1;
 	rdPeekLine = curLine;
-	if (c == 10)
-		rdPeekLine = curLine + 1;
+	if (c == 10) rdPeekLine++;
 	return c;
 }
 
@@ -1464,6 +1471,42 @@ static void outStrZ(const char *s)
 
 /* ============================================================ Emit code ==== */
 /*-------------------------------------------------------------------------------------------------
+ * Function:    putBlockByte
+ * Description: Store one byte in a lazily allocated output block.
+ * Parameter:   char **blocks                         output block table
+ *              int position                          byte offset
+ *              int value                             byte value
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void putBlockByte(char **blocks, int position, int value)
+{
+	int block;
+	char *chunk;
+
+	block = position >> QR_BLOCK_SHIFT;
+	if (!blocks[block]) {
+		blocks[block] = malloc(QR_BLOCK_SIZE);
+		if (!blocks[block]) fatal("out of memory for output", "");
+	}
+	chunk = blocks[block];
+	chunk[position & QR_BLOCK_MASK] = value;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    getBlockByte
+ * Description: Read one byte from an allocated output block.
+ * Parameter:   char **blocks                         output block table
+ *              int position                          byte offset
+ * Return:      int                                   byte value
+ *-------------------------------------------------------------------------------------------------*/
+static int getBlockByte(char **blocks, int position)
+{
+	char *chunk;
+	chunk = blocks[position >> QR_BLOCK_SHIFT];
+	return chunk[position & QR_BLOCK_MASK] & 255;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    emitByte
  * Description: Emit one byte into the current section and advance its location; bytes are stored
  *              only in the output pass.
@@ -1479,13 +1522,13 @@ static void emitByte(int b)
 		if (codeN >= CODE_MAX)
 			fatal("code buffer full (CODE_MAX)", "");
 		if (emitting)
-			codeBuf[codeN] = b & 255;
+			putBlockByte(codeBlocks, codeN, b & 255);
 		codeN++;
 	} else if (curSect == SECT_IDATA) {
 		if (idataN >= IDATA_MAX)
 			fatal("data buffer full (IDATA_MAX)", "");
 		if (emitting)
-			idataBuf[idataN] = b & 255;
+			putBlockByte(idataBlocks, idataN, b & 255);
 		idataN++;
 		idataPC++;
 		curPC = idataPC;
@@ -1674,12 +1717,6 @@ static void selfCheck(void)
 	slot = (int)sizeof(symName) / SYM_MAX;
 	if ((int)sizeof(pool) != POOL_MAX)
 		fatal("internal error: POOL_MAX does not match pool[]", "");
-	if ((int)sizeof(srcArena) != SRC_MAX)
-		fatal("internal error: SRC_MAX does not match srcArena[]", "");
-	if ((int)sizeof(codeBuf) != CODE_MAX)
-		fatal("internal error: CODE_MAX does not match codeBuf[]", "");
-	if ((int)sizeof(idataBuf) != IDATA_MAX)
-		fatal("internal error: IDATA_MAX does not match idataBuf[]", "");
 	if ((int)sizeof(symName) != SYM_MAX * slot)
 		fatal("internal error: SYM_MAX does not match symName[]", "");
 	if ((int)sizeof(refName) != REF_MAX * slot)
@@ -3095,11 +3132,18 @@ static void macAppendLine(const char *line)
  *-------------------------------------------------------------------------------------------------*/
 static void expPut(int c)
 {
-	if (expTop <= srcTop)
-		fatal("source arena full (SRC_MAX) while expanding a macro",
-		      "");
+	int block;
+	char *chunk;
+
+	if (expTop <= 0) fatal("macro expansion storage full", "");
 	expTop--;
-	srcArena[expTop] = c;
+	block = expTop >> QR_BLOCK_SHIFT;
+	if (!expBlocks[block]) {
+		expBlocks[block] = malloc(QR_BLOCK_SIZE);
+		if (!expBlocks[block]) fatal("out of memory for macro expansion", "");
+	}
+	chunk = expBlocks[block];
+	chunk[expTop & QR_BLOCK_MASK] = c;
 }
 
 /* Write body [from..to) backwards into expansion storage and substitute
@@ -6380,6 +6424,10 @@ static void runPass(void)
 	int size;
 	char base[64];
 
+	if (sourceFile) fclose(sourceFile);
+	sourceFile = 0;
+	sourceFileId = -1;
+	sourceBase = -1;
 	curFile = 0;
 	rdPos = flStart[0];
 	curLine = 1;
@@ -6870,15 +6918,15 @@ static void writeRof(void)
 	if ((codeN % 2) != 0) {
 		if (codeN >= CODE_MAX)
 			fatal("code buffer full (CODE_MAX)", "");
-		codeBuf[codeN] = 0;
+		putBlockByte(codeBlocks, codeN, 0);
 		codeN++;
 	}
 	if (!(optMpuSet && optMpu <= 1)) {
 		while ((codeN % 4) != 0) {
 			if (codeN + 1 >= CODE_MAX)
 				fatal("code buffer full (CODE_MAX)", "");
-			codeBuf[codeN] = (fillWord() >> 8) & 255;
-			codeBuf[codeN + 1] = fillWord() & 255;
+			putBlockByte(codeBlocks, codeN, (fillWord() >> 8) & 255);
+			putBlockByte(codeBlocks, codeN + 1, fillWord() & 255);
 			codeN = codeN + 2;
 		}
 	}
@@ -6890,7 +6938,7 @@ static void writeRof(void)
 	while ((idataN % 4) != 0) {
 		if (idataN >= IDATA_MAX)
 			fatal("data buffer full (IDATA_MAX)", "");
-		idataBuf[idataN] = 0;
+		putBlockByte(idataBlocks, idataN, 0);
 		idataN++;
 	}
 	while ((statStorage % 4) != 0)
@@ -6975,11 +7023,11 @@ static void writeRof(void)
 
 	/* Code */
 	for (i = 0; i < codeN; i++)
-		outByte(codeBuf[i] & 255);
+		outByte(getBlockByte(codeBlocks, i));
 
 	/* Initialized data */
 	for (i = 0; i < idataN; i++)
-		outByte(idataBuf[i] & 255);
+		outByte(getBlockByte(idataBlocks, i));
 
 	/* External names with their references: one entry per name, followed
 	   by all its occurrences (three jsr to two different names give two
