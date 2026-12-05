@@ -84,6 +84,15 @@ des Namens.
 
 ## Behoben
 
+- **`float` war ein `double`** (05.12.2026, Zweig `feature/arm64-lp64`): `sizeof(float)` war 8,
+  sodass Strukturen mit `float`-Feldern anders lagen als bei clang, und auf ARM64 ging ein
+  `float`-Parameter in ein d- statt in ein s-Register (ABI-Fall `mixed_fp`). Jetzt ist `float`
+  im Speicher ein 4-Byte-IEEE-Single und wird als double gerechnet (Kennung `f`, `LOADF`/
+  `STOREF`, `LOADGF`/`STOREGF`, `GINITF`, `FROUND`, siehe `docs/IR_OPCODES_de.md`), auf 68k
+  (`fmove.s`) und ARM64 (`fcvt`, s-Register); Zuweisungen, Casts und `return` runden auf
+  Single-Genauigkeit. qclib-`scanf` schreibt bei `%f` 4 und bei `%lf` 8 Byte. x86 hat noch kein
+  Gleitkomma. Tests: `runtests.sh`, `tools/test_float_68k.sh` (68k-Zielsystem, 20 Fälle), der
+  ABI-Test (38 von 38).
 - **15, 36 `char`/`short` mit und ohne Vorzeichen** (05.12.2026, Zweig `feature/arm64-lp64`): Das IR
   hatte für `char` und `short` je nur eine Kennung, und jedes Backend erweiterte 1- und 2-Byte-
   Ladevorgänge mit Nullen, sodass `short s = -1` auf allen CPUs als 65535 gelesen wurde und auf
@@ -106,7 +115,7 @@ des Namens.
   sie wurden bisher still abgeschnitten); ein globaler Zeiger mit einer Zeichenkette oder Adresse
   als Anfangswert landet in `.data` (35, 34 für einzelne Zeiger); Casts zwischen `long` und
   Zeigern (31 auf ARM64). Das IR für 68k und x86 bleibt unverändert. Test:
-  `Q9-BACKEND-ARM64/tests/abi_mixed`, 37 von 38 Fällen mit 15/36 (offen: `float`).
+  `Q9-BACKEND-ARM64/tests/abi_mixed`, 38 von 38 Fällen mit 15/36 und dem 4-Byte-`float`.
 - **30 ARM64-`printf`: kein `%l` und keine Gleitkommazahlen** (2026-12-04): zwei Ursachen.
   Der ARM64-Kernel von Q9-OS hatte FP/SIMD für EL0 nicht freigeschaltet (`CPACR_EL1.FPEN`),
   jeder `double`-Befehl beendete den Prozess (ESR-Klasse 0x7); jetzt ist es freigeschaltet, und

@@ -157,8 +157,7 @@ taugen deshalb nur Werte, die in beiden exakt sind.
 Gemischte Ausdrücke (`a + 1`, `10 - a`) lösen die üblichen arithmetischen
 Konversionen aus; welcher Opcode das tut, hängt an der Stapellage.
 
-**Noch nicht in der IR:** Initialisierer an globalen `double` und `float`
-als eigener Typ.
+`float` ist seit 05.12.2026 ein eigener 4-Byte-Typ (Abschnitt „float“ unten).
 
 ## Vergleiche
 
@@ -205,6 +204,17 @@ Argument auf den Stack geht, folgen ihm alle weiteren Argumente.
   char) und `h` (short) mit Vorzeichen. Opcodes: `LOADC`/`LOADCS`, `LOADLH`/`LOADLHU`,
   `LOADGC`/`LOADGCS`, `LOADGH`/`LOADGHU` (und die `STORE`-Gegenstücke, die dieselben Bytes
   schreiben); `NARROWC`/`NARROWHU` erweitern mit Nullen, `NARROWCS`/`NARROWH` mit Vorzeichen.
+
+## float
+
+- **`float` als 4-Byte-Typ** (05.12.2026, alle Ziele mit Gleitkomma): Kennung `f`. Ein float
+  liegt im Speicher als IEEE-Single (4 Byte) und auf dem Operandenstapel als double, float-Rechnung
+  nutzt deshalb die `D*`-Opcodes (FLT_EVAL_METHOD 1). `LOADF n`/`STOREF n` (Rahmenblock,
+  `LARRAY n f 1`), `LOADGF name`/`STOREGF name` (global, `GARRAY name f n`), `LOADIND f`/
+  `STOREIND f`, `LOADIDX .. f`/`STOREIDX .. f` wandeln zwischen beiden Formaten; `GINITF name idx
+  bits` gibt einem globalen float seinen Anfangswert als Single-Bitmuster; `FROUND` rundet den
+  obersten double auf Single-Genauigkeit (Casts nach `float`, `return` in einer float-Funktion auf
+  68k/x86). Auf ARM64 gehen float-Parameter und -Ergebnisse in s-Registern (Signaturklasse `f`).
 
 ## LP64 (Q9-ARM64)
 

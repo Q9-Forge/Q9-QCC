@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.67
+ * Version:     0.68
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -32,6 +32,8 @@
  * 26-12-05| 0.67| Signed and unsigned char/short (KNOWN_BUGS 15): tags C (signed char) and | cla
  *         |     | H (unsigned short), h and C load sign-extended;                          |
  *         |     | LOADCS/LOADLHU/LOADGCS/LOADGHU, NARROWCS/NARROWHU                        |
+ * 26-12-05| 0.68| float as a 4-byte type: tag f (fmove.s), LOADF/STOREF, LOADGF/STOREGF,   | cla
+ *         |     | GINITF, FROUND                                                           |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -817,7 +819,7 @@ static void emitCall(FILE* out, const char* asmName, int tableOffset, int* seria
 static int isNumWord(const char* w) {
 	return strcmp(w, "i") == 0 || strcmp(w, "u") == 0 || strcmp(w, "c") == 0 || strcmp(w, "b") == 0 ||
 	       strcmp(w, "h") == 0 || strcmp(w, "p") == 0 || strcmp(w, "d") == 0 || strcmp(w, "q") == 0 ||
-	       strcmp(w, "C") == 0 || strcmp(w, "H") == 0;
+	       strcmp(w, "C") == 0 || strcmp(w, "H") == 0 || strcmp(w, "f") == 0;
 }
 
 /* Byte size of a type tag for LOAD/STORE width and pointer/index scaling
@@ -1179,7 +1181,8 @@ static void collectGlobals(void) {
 			if (!found) fatal("GINITADDR for unknown global variable");
 			continue;
 		}
-		if (strcmp(insP->op, "GINIT") == 0) {
+		/* GINITF: a float initial value, one 32-bit IEEE single bit pattern (2026-12-05) */
+		if (strcmp(insP->op, "GINIT") == 0 || strcmp(insP->op, "GINITF") == 0) {
 			int found = 0;
 			if (insP->argc != 3) fatal("invalid GINIT");
 			gi = findGlobal(insP->args[0]);
@@ -1204,7 +1207,8 @@ static void collectGlobals(void) {
 					   the supported subset. The intermediate pointer is the idiom used
 					   throughout this file. */
 					initP = globals[gi].init;
-					initP[idx] = number(insP->args[2], insP->line);
+					if (strcmp(insP->op, "GINITF") == 0) initP[idx] = (int)(uint32_t)strtoul(insP->args[2], 0, 10);
+					else initP[idx] = number(insP->args[2], insP->line);
 					if (globals[gi].elemSize == 1) initP[idx] &= 255;
 					else if (globals[gi].elemSize == 2) initP[idx] &= 65535;
 					globals[gi].hasGinit = 1;
@@ -1441,7 +1445,7 @@ static void collectFunctions(void) {
 	for (i = 0; i < irCount; i++) {
 		Instr* insP = irAt(i);
 		if (strcmp(insP->op, "Q9SRC") == 0) continue;
-		if (strcmp(insP->op, "GLOBAL") == 0 || strcmp(insP->op, "GARRAY") == 0 || strcmp(insP->op, "GINIT") == 0 || strcmp(insP->op, "GINITD") == 0 || strcmp(insP->op, "GINITQ") == 0 || strcmp(insP->op, "GINITAT") == 0 || strcmp(insP->op, "GINITADDR") == 0) {
+		if (strcmp(insP->op, "GLOBAL") == 0 || strcmp(insP->op, "GARRAY") == 0 || strcmp(insP->op, "GINIT") == 0 || strcmp(insP->op, "GINITD") == 0 || strcmp(insP->op, "GINITF") == 0 || strcmp(insP->op, "GINITQ") == 0 || strcmp(insP->op, "GINITAT") == 0 || strcmp(insP->op, "GINITADDR") == 0) {
 			/* Allowed before the first function (true globals), inside an open
 			   function (static locals), and between functions since 2026-08-10.
 			   C permits declarations and functions to be mixed freely; collectGlobals
@@ -2042,11 +2046,13 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		   instead of fmove.d. d2/d3 (instead of d0/d1) hold HI/LO across the
 		   address computation, which itself touches only a0/d1. */
 		int isQ = strcmp(insP->args[2], "q") == 0;
-		if (strcmp(insP->args[2], "i") != 0 && strcmp(insP->args[2], "p") != 0 &&
+		/* 'f' float (2026-12-05): four bytes in memory (fmove.s), a double on the stack */
+		int isF = strcmp(insP->args[2], "f") == 0;
+		if (strcmp(insP->args[2], "i") != 0 && strcmp(insP->args[2], "p") != 0 && !isF &&
 		    strcmp(insP->args[2], "h") != 0 && strcmp(insP->args[2], "c") != 0 &&
 		    strcmp(insP->args[2], "b") != 0 && !isD && !isQ) fatal("unknown array type");
 		if (strcmp(op, "STOREIDX") == 0 || keepValue) {
-			if (isD) fputs("\tfmove.d\t(a7)+,fp0\n", out);
+			if (isD || isF) fputs("\tfmove.d\t(a7)+,fp0\n", out);
 			else if (isQ) fputs("\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n", out);
 			else fputs("\tmove.l\t(a7)+,d0\n", out);
 		}
@@ -2066,6 +2072,7 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		fputs("\tadd.l\td1,a0\n", out);
 		if (strcmp(op, "LOADIDX") == 0) {
 			if (isD) fputs("\tfmove.d\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
+			else if (isF) fputs("\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
 			else if (isQ) fputs("\tmove.l\t(a0),d0\n\tmove.l\t4(a0),d1\n\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
 			else {
 				if (elemSize == 4) fputs("\tmove.l\t(a0),d0\n", out);
@@ -2075,6 +2082,9 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		} else if (isD) {
 			fputs("\tfmove.d\tfp0,(a0)\n", out);
 			if (keepValue) fputs("\tfmove.d\tfp0,-(a7)\n", out);
+		} else if (isF) {
+			fputs("\tfmove.s\tfp0,(a0)\n", out);
+			if (keepValue) fputs("\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
 		} else if (isQ) {
 			fputs("\tmove.l\td2,(a0)\n\tmove.l\td3,4(a0)\n", out);
 			if (keepValue) fputs("\tmove.l\td3,-(a7)\n\tmove.l\td2,-(a7)\n", out);
@@ -2150,7 +2160,14 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		/* 2026-09-09: byte flag (bool) -> elemSize (1/2/4). */
 		int elemSize = tagSize(insP->args[0]);
 		int keepValue = strcmp(op, "STOREINDKEEP") == 0;
-		if (strcmp(op, "LOADIND") == 0) {
+		if (strcmp(insP->args[0], "f") == 0) {
+			/* float through a pointer (2026-12-05): four bytes, a double on the stack */
+			if (strcmp(op, "LOADIND") == 0) fputs("\tmove.l\t(a7)+,a0\n\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
+			else {
+				fputs("\tfmove.d\t(a7)+,fp0\n\tmove.l\t(a7)+,a0\n\tfmove.s\tfp0,(a0)\n", out);
+				if (keepValue) fputs("\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
+			}
+		} else if (strcmp(op, "LOADIND") == 0) {
 			fputs("\tmove.l\t(a7)+,a0\n", out);
 			if (elemSize == 8 && strcmp(insP->args[0], "q") == 0) {
 				/* long long THROUGH A POINTER (2026-09-23): the same necessity as in
@@ -2240,6 +2257,43 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		fputs("\tmove.l\td0,-(a7)\n", out);
 	} else return 0;
 	return 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitFloatOp
+ * Description: Emit the float storage opcodes (tag f, 2026-12-05): LOADF/STOREF (frame),
+ *              LOADGF/STOREGF (global) and FROUND. A float has four bytes in memory (fmove.s) and
+ *              is a double on the operand stack. A function of its own, so that emitIR stays
+ *              within the reach of word branches when QCC translates this file for the 68k.
+ * Parameter:   FILE* out                             output file
+ *              const char* op                        opcode
+ *              Instr* insP                           instruction
+ *              const Function* fn                    current function
+ * Return:      int                                   1 if the opcode was handled
+ *-------------------------------------------------------------------------------------------------*/
+static int emitFloatOp(FILE* out, const char* op, Instr* insP, const Function* fn) {
+	if ((strcmp(op, "LOADF") == 0 || strcmp(op, "STOREF") == 0) && insP->argc == 1) {
+		int ignored;
+		int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
+		if (strcmp(op, "LOADF") == 0) fprintf(out, "\tlea\t-%d(%s),a0\n\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", off, framePtr());
+		else fprintf(out, "\tfmove.d\t(a7)+,fp0\n\tlea\t-%d(%s),a0\n\tfmove.s\tfp0,(a0)\n", off, framePtr());
+		return 1;
+	}
+	if ((strcmp(op, "LOADGF") == 0 || strcmp(op, "STOREGF") == 0) && insP->argc == 1) {
+		int gidx = findGlobal(insP->args[0]);
+		char gmsg[200];
+		if (gidx < 0) { sprintf(gmsg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(gmsg); }
+		emitLeaGlobal(out, gidx, "a0");
+		if (strcmp(op, "LOADGF") == 0) fputs("\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
+		else fputs("\tfmove.d\t(a7)+,fp0\n\tfmove.s\tfp0,(a0)\n", out);
+		return 1;
+	}
+	if (strcmp(op, "FROUND") == 0) {
+		/* (float)x: round to single precision through a 4-byte scratch below the stack */
+		fputs("\tfmove.d\t(a7),fp0\n\tfmove.s\tfp0,-(a7)\n\tfmove.s\t(a7)+,fp0\n\tfmove.d\tfp0,(a7)\n", out);
+		return 1;
+	}
+	return 0;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -2840,6 +2894,8 @@ static void emitIR(FILE* out) {
 				int ignored;
 				int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
 				fprintf(out, "\tfmove.d\t(a7)+,fp0\n\tlea\t-%d(%s),a0\n\tfmove.d\tfp0,(a0)\n", off, framePtr());
+			} else if (emitFloatOp(out, op, insP, fn)) {
+				/* float storage, see emitFloatOp */
 			} else if (strcmp(op, "LOADGD") == 0 && insP->argc == 1) {
 				int gidx = findGlobal(insP->args[0]);
 				char gmsg[200];
@@ -3329,7 +3385,7 @@ static void emitIR(FILE* out) {
 			} else if (strcmp(op, "PRINTC") == 0) {
 				fputs("\tmove.l\t(a7)+,d0\n", out);
 				emitCall(out, "tc_putchar", helperTableOffset("tc_putchar"), &serial, psectName);
-			} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 || strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 || strcmp(op, "GINITADDR") == 0) {
+			} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 || strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITF") == 0 || strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 || strcmp(op, "GINITADDR") == 0) {
 				/* Static local variable: already processed by collectGlobals() (its address
 				   and initial value are emitted in the DATA/BSS section); this point in the
 				   function body is a pure no-op with no runtime action.

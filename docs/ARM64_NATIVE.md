@@ -71,8 +71,8 @@ the DHF host filesystem. There is no output capture yet (no `tmpfile`), so comma
 - Stages need `--stack 64K` (the parser and the backend recurse deeply).
 - Data model LP64 (since 2026-12-05): `long`, `size_t` and pointers have 64 bits, structures and
   calls follow AAPCS64, so QCC code and clang code call each other (test:
-  `Q9-BACKEND-ARM64/tests/abi_mixed`). Still different from clang: `float` is a `double`
-  (8 bytes), and `unsigned long` is computed as signed (KNOWN_BUGS 20).
+  `Q9-BACKEND-ARM64/tests/abi_mixed`). Still different from clang: `unsigned long` is
+  computed as signed (KNOWN_BUGS 20).
 - A program can hold at most 64 allocations at a time, because each `malloc` is a kernel
   memory block.
 - File permissions: programs use the attribute byte of `modes.h`, as on 68k; `stat` reads it from

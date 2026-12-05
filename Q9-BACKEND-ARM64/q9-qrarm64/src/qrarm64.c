@@ -11,7 +11,7 @@
  *
  *              Usage: qrarm64 <input.s> <output.r> [-mcpu=<cpu>] [--stats]
  * Owner:       afoe / cla
- * Version:     0.14
+ * Version:     0.15
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -28,6 +28,7 @@
  * 26-12-05| 0.13| ldrsw; ldr/str/ldur/stur of d registers; stp/ldp of q registers          | cla
  * 26-12-05| 0.14| ldrsb, ldrsh, ldursb, ldursh, sxtb, sxth (signed char and short,         | cla
  *         |     | KNOWN_BUGS 15)                                                           |
+ * 26-12-05| 0.15| fcvt between d and s registers; ldr/str/ldur/stur of s registers (float) | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -366,6 +367,22 @@ static int parseQReg(const char* s) {
 	int num;
 	char* end;
 	if (s[0] == 'q' && isdigit((unsigned char)s[1])) {
+		num = (int)strtol(s + 1, &end, 10);
+		if (*end == '\0' && num >= 0 && num <= 31) return num;
+	}
+	return -1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    parseSReg
+ * Description: Parse a 32-bit floating-point register name s0..s31 (float).
+ * Parameter:   const char* s                         register text
+ * Return:      int                                   register number, -1 if not an s register
+ *-------------------------------------------------------------------------------------------------*/
+static int parseSReg(const char* s) {
+	int num;
+	char* end;
+	if (s[0] == 's' && isdigit((unsigned char)s[1])) {
 		num = (int)strtol(s + 1, &end, 10);
 		if (*end == '\0' && num >= 0 && num <= 31) return num;
 	}
@@ -1000,6 +1017,8 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		int isSignedLoad = len >= 2 && mnem[len - 2] == 's' && (mnem[len - 1] == 'b' || mnem[len - 1] == 'h');
 		r0 = parseGpReg(ops[0], &s0, &sp0);
 		if (r0 < 0 && parseFpReg(ops[0]) >= 0 && mnem[len - 1] == 'r') { r0 = parseFpReg(ops[0]); sp0 = 0; s0 = 1; vbit = 1u << 26; }
+		/* s0..s31: 32-bit floating-point load/store (float) */
+		if (r0 < 0 && parseSReg(ops[0]) >= 0 && mnem[len - 1] == 'r') { r0 = parseSReg(ops[0]); sp0 = 0; s0 = 0; vbit = 1u << 26; }
 		if (r0 < 0 || sp0) fatalLine(line, "invalid load/store target register");
 		if (mnem[len - 1] == 'b') size = 0;
 		else if (mnem[len - 1] == 'h') size = 1;
@@ -1122,6 +1141,14 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		if (d0 < 0 || d1 < 0) fatalLine(line, "invalid fcmp");
 		emitInsn32(pass, 0x1E602000u | ((uint32_t)d1 << 16) | ((uint32_t)d0 << 5));
 		return;
+	}
+	if (strcmp(mnem, "fcvt") == 0 && nops == 2) {
+		/* fcvt Dd,Sn (float -> double) and fcvt Sd,Dn (double -> float) */
+		int dd = parseFpReg(ops[0]), sn = parseSReg(ops[1]);
+		int sd = parseSReg(ops[0]), dn = parseFpReg(ops[1]);
+		if (dd >= 0 && sn >= 0) { emitInsn32(pass, 0x1E22C000u | ((uint32_t)sn << 5) | (uint32_t)dd); return; }
+		if (sd >= 0 && dn >= 0) { emitInsn32(pass, 0x1E624000u | ((uint32_t)dn << 5) | (uint32_t)sd); return; }
+		fatalLine(line, "invalid fcvt");
 	}
 	if (strcmp(mnem, "scvtf") == 0 && nops == 2) {
 		int d0 = parseFpReg(ops[0]);

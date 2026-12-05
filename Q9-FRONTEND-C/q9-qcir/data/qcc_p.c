@@ -1204,7 +1204,7 @@ static int tcLocalIsBlock(int slot, TCType t) {
 	/* 'q' (long long, 2026-09-23) added -- like 'd' it ALWAYS lives as an
 	   8-byte block (LARRAY), never in a 4-byte slot, for the same reason: the
 	   slot address points into nowhere for a block. */
-	return t.base == 's' || t.base == 'd' || t.base == 'q';
+	return t.base == 's' || t.base == 'd' || t.base == 'f' || t.base == 'q';
 }
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcIsFnPtr
@@ -1240,7 +1240,7 @@ static int tcIsBool(TCType t) { return !t.pointers && t.base == 'b'; }
  * Parameter:   TCType t                              type
  * Return:      int                                   1 if true, 0 otherwise
  *-------------------------------------------------------------------------------------------------*/
-static int tcIsDouble(TCType t) { return !t.pointers && t.base == 'd'; }
+static int tcIsDouble(TCType t) { return !t.pointers && (t.base == 'd' || t.base == 'f'); }
 /* 'q' (long long, 2026-09-23): a category of its OWN, like 'd' NOT part of
    tcIsInteger -- a long long is eight bytes on the 68k; none of the
    generic "four byte" integer paths (array index, bit field width, shift
@@ -1337,6 +1337,7 @@ static char tcSigClass(TCType t) {
 	}
 	if (tcIsPointer(t) || tcIsFnPtr(t)) return 'p';
 	if (t.base == 'd') return 'd';
+	if (t.base == 'f') return 'f';
 	if (t.base == 'q') return 'q';
 	return 'i';
 }
@@ -1401,7 +1402,33 @@ static void tcNum64(const char* s, const char* e, uint32_t* hi, uint32_t* lo) {
  *-------------------------------------------------------------------------------------------------*/
 static int tcRetWide(TCType t) {
 	if (tcIsPointer(t)) return 1;
-	return tcLP64 && (t.base == 'q' || t.base == 'd' || t.base == 's');
+	return tcLP64 && (t.base == 'q' || t.base == 'd' || t.base == 'f' || t.base == 's');
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcDblToFloatBits
+ * Description: Round an IEEE 754 double (two 32-bit halves) to the bit pattern of a float, to
+ *              nearest with ties to even, in integer arithmetic only (qcir runs on 68k too).
+ *              Values below the float range become a signed zero, values above it infinity.
+ * Parameter:   uint32_t hi                           upper half of the double
+ *              uint32_t lo                           lower half of the double
+ * Return:      uint32_t                              float bit pattern
+ *-------------------------------------------------------------------------------------------------*/
+static uint32_t tcDblToFloatBits(uint32_t hi, uint32_t lo) {
+	uint32_t sign = hi & 0x80000000u;
+	int32_t e = (int32_t)((hi >> 20) & 0x7FFu);
+	uint32_t m, rest;
+	if (e == 0x7FF) return sign | 0x7F800000u | (((hi & 0xFFFFFu) | lo) != 0 ? 0x400000u : 0u);
+	if (e == 0) return sign;
+	e = e - 1023 + 127;
+	m = ((hi & 0xFFFFFu) << 3) | (lo >> 29);
+	rest = lo & 0x1FFFFFFFu;
+	if (rest > 0x10000000u || (rest == 0x10000000u && (m & 1u) != 0)) {
+		m++;
+		if (m == 0x800000u) { m = 0; e++; }
+	}
+	if (e >= 255) return sign | 0x7F800000u;
+	if (e <= 0) return sign;
+	return sign | ((uint32_t)e << 23) | m;
 }
 static TCType tcPointerTo(TCType t) { if (t.pointers < 255) t.pointers++; else actionErrors++; return t; }
 static TCType tcPointee(TCType t) { if (t.pointers) t.pointers--; else actionErrors++; return t; }
@@ -1410,7 +1437,7 @@ static TCType tcPointee(TCType t) { if (t.pointers) t.pointers--; else actionErr
    needed. From here on qcc_backend_c.cpp must know 'h' everywhere it so far
    only distinguished between "byte-wise" (isByteWord: 'c'/'b') and
    "long-word-wise" (everything else) -- see tagSize() there. */
-static char tcTypeTag(TCType t) { return t.pointers ? 'p' : (TC_IS_CHAR(t.base) || t.base == 'b' || TC_IS_SHORT(t.base) || t.base == 'd' || t.base == 'q') ? t.base : 'i'; }
+static char tcTypeTag(TCType t) { return t.pointers ? 'p' : (TC_IS_CHAR(t.base) || t.base == 'b' || TC_IS_SHORT(t.base) || t.base == 'd' || t.base == 'f' || t.base == 'q') ? t.base : 'i'; }
 /* Opcode name suffix for LOADL/LOADLH/LOADC-like pairs (2026-09-09, added
    with short): "" for the normal 4-byte case (LOADL, LOADG, ...), "C" for
    char/bool (1 byte), "H" for short (2 bytes) -- needed in THREE places
@@ -1432,7 +1459,7 @@ static char tcTypeTag(TCType t) { return t.pointers ? 'p' : (TC_IS_CHAR(t.base) 
  * Parameter:   char tag                              tag
  * Return:      const char*                           position or pointer
  *-------------------------------------------------------------------------------------------------*/
-static const char* tcWordSuffix(char tag) { return tag == 'i' ? "" : tag == 'h' ? "H" : tag == 'H' ? "HU" : tag == 'C' ? "CS" : tag == 'd' ? "D" : tag == 'q' ? "Q" : "C"; }
+static const char* tcWordSuffix(char tag) { return tag == 'i' ? "" : tag == 'h' ? "H" : tag == 'H' ? "HU" : tag == 'C' ? "CS" : tag == 'd' ? "D" : tag == 'f' ? "F" : tag == 'q' ? "Q" : "C"; }
 /* The same three-way split as tcWordSuffix, but for LOAD%s/STORE%s (local,
    WITHOUT the G prefix): the int case needs an "L" there instead of ""
    (LOADL/STOREL are opcode names of their own; there is no bare
@@ -1444,7 +1471,7 @@ static const char* tcWordSuffix(char tag) { return tag == 'i' ? "" : tag == 'h' 
  * Parameter:   char tag                              tag
  * Return:      const char*                           position or pointer
  *-------------------------------------------------------------------------------------------------*/
-static const char* tcWordSuffixL(char tag) { return tag == 'i' ? "L" : tag == 'h' ? "LH" : tag == 'H' ? "LHU" : tag == 'C' ? "CS" : tag == 'd' ? "D" : tag == 'q' ? "Q" : "C"; }
+static const char* tcWordSuffixL(char tag) { return tag == 'i' ? "L" : tag == 'h' ? "LH" : tag == 'H' ? "LHU" : tag == 'C' ? "CS" : tag == 'd' ? "D" : tag == 'f' ? "F" : tag == 'q' ? "Q" : "C"; }
 /* Byte size of a scalar type for the 2D field row stride
    (tcEmitFieldRowColIndex, duplicated twice -- added with short on
    2026-09-09). NOT the same size as in the 68k backend (it has its own,
@@ -1873,6 +1900,8 @@ static int tcCompatible4(const TCType* wanted, const TCType* got) {
 	   three times here; without 'h', short would silently have needed an
 	   exception of its own again). */
 	if (tcIsInteger(*wanted) && !wanted->pointers && !got->pointers && got->base == 'b') return 1;
+	/* float and double (float is a double value stored with 4 bytes). */
+	if (tcIsDouble(*wanted) && tcIsDouble(*got)) return 1;
 	return !wanted->pointers && !got->pointers && tcIsInteger(*wanted) && tcIsInteger(*got);
 }
 #define TC_SET_CURRENT(B, P) do { tcCurrentType.base = (unsigned char)(B); tcCurrentType.pointers = (unsigned char)(P); tcCurrentType.structId = 0; tcCurrentType.pointeeConst = 0; } while (0)
@@ -1981,7 +2010,7 @@ static void tcDerefIncDec(const char* start, const char* end, int isDec, int isP
 	if (slot >= 0) printf("%s %d\n", ld, slot); else printf("%s %s\n", ld, tcGlobalNames[global]);
 	/* tcDerefIncDec loads the pointer several times instead of moving it
 	   around -- that is why this case gets by without DSWAP. */
-	if (tcIsDouble(vt)) printf("LOADIND d\n%s\n%s\nSTOREIND d\n", TC_DBL_ONE, isDec ? "DSUB" : "DADD");
+	if (tcIsDouble(vt)) printf("LOADIND %c\n%s\n%s\nSTOREIND %c\n", tcTypeTag(vt), TC_DBL_ONE, isDec ? "DSUB" : "DADD", tcTypeTag(vt));
 	else printf("LOADIND %c\nPUSH 1\n%s\nSTOREIND %c\n", tag, isDec ? "SUB" : "ADD", tag);
 	if (isPre) {
 		if (slot >= 0) printf("%s %d\n", ld, slot); else printf("%s %s\n", ld, tcGlobalNames[global]);
@@ -2110,8 +2139,9 @@ static void tcMemberIncDec(const char* start, const char* end, int isDec, int is
 	   stayed green (2026-09-16). In the index branch below DUP stays right:
 	   there an INDEX is duplicated, not a pointer. */
 	if (tcIsDouble(ft)) {
-		if (isPre) printf("DUPP\nDUPP\nLOADIND d\n%s\n%s\nSTOREIND d\nLOADIND d\n", TC_DBL_ONE, isDec ? "DSUB" : "DADD");
-		else       printf("DUPP\nLOADIND d\nDSWAP\nDUPP\nLOADIND d\n%s\n%s\nSTOREIND d\n", TC_DBL_ONE, isDec ? "DSUB" : "DADD");
+		char ftg = tcTypeTag(ft);
+		if (isPre) printf("DUPP\nDUPP\nLOADIND %c\n%s\n%s\nSTOREIND %c\nLOADIND %c\n", ftg, TC_DBL_ONE, isDec ? "DSUB" : "DADD", ftg, ftg);
+		else       printf("DUPP\nLOADIND %c\nDSWAP\nDUPP\nLOADIND %c\n%s\n%s\nSTOREIND %c\n", ftg, ftg, TC_DBL_ONE, isDec ? "DSUB" : "DADD", ftg);
 	}
 	/* LP64: long long field, every stack item is a 64-bit slot (SWAP is safe). */
 	else if (ft.base == 'q') {
@@ -2252,6 +2282,8 @@ static int tcIncDecCheck(int slot, int global, TCType t) {
  *-------------------------------------------------------------------------------------------------*/
 static int tcCompatible(TCType wanted, TCType got) {
 	if (tcSameType(wanted, got)) return 1;
+	/* float and double are both floating values (float is stored with 4 bytes). */
+	if (tcIsDouble(wanted) && tcIsDouble(got)) return 1;
 	/* void*: generic object pointer. ISO C allows the implicit conversion
 	   in BOTH directions, also for multi-level target types: malloc() returns
 	   void* and may therefore initialize e.g. char** or T**. */
@@ -2336,7 +2368,7 @@ static void tcPrintType(FILE* out, TCType t) {
 		fputs("function pointer", out);
 		return;
 	}
-	name = t.base == 'u' ? "unsigned int" : t.base == 'c' ? "char" : t.base == 'C' ? "signed char" : t.base == 'h' ? "short" : t.base == 'H' ? "unsigned short" : t.base == 'b' ? "bool" : t.base == 'z' ? "null" : t.base == 'Z' ? "unsigned int" : t.base == 'i' ? "int" : t.base == 'v' ? "void" : t.base == 'd' ? "double" : t.base == 'q' ? "long long" : t.base == 's' ? "struct" : "?";
+	name = t.base == 'u' ? "unsigned int" : t.base == 'c' ? "char" : t.base == 'C' ? "signed char" : t.base == 'h' ? "short" : t.base == 'H' ? "unsigned short" : t.base == 'f' ? "float" : t.base == 'b' ? "bool" : t.base == 'z' ? "null" : t.base == 'Z' ? "unsigned int" : t.base == 'i' ? "int" : t.base == 'v' ? "void" : t.base == 'd' ? "double" : t.base == 'q' ? "long long" : t.base == 's' ? "struct" : "?";
 	fputs(name, out); for (i = 0; i < t.pointers; i++) fputc('*', out);
 }
 /*-------------------------------------------------------------------------------------------------
@@ -4257,7 +4289,9 @@ void tc_type(const char* start, const char* end) {
 	   of its own; that is a step of its own and deliberately not built in
 	   here. */
 	else if (tcEqSpan(start, we, "double")) TC_SET_CURRENT('d', 0);
-	else if (tcEqSpan(start, we, "float")) TC_SET_CURRENT('d', 0);
+	/* float (2026-12-05): a type of its own, 'f'. Its values are computed as double (C allows
+	   FLT_EVAL_METHOD 1); only the storage has 4 bytes, so loads and stores convert. */
+	else if (tcEqSpan(start, we, "float")) TC_SET_CURRENT('f', 0);
 	/* "va_list" (2026-09-23): PLAIN INT, see the head comment at the grammar
 	   rule in qcc.ebnf -- the value is never touched outside
 	   va_start/va_arg/va_end. A TRAP FOUND: the grammar alone (qcc.ebnf) is
@@ -4360,7 +4394,7 @@ void tc_param(const char* start, const char* end) {
 	   error -- tc_funcbodybegin copies the value into a real local block on
 	   entry and lets the NAME point to it. From the body on the parameter is
 	   thus a perfectly normal local double variable. */
-	if (!tcLocalTypes[tcLocalCount].pointers && tcLocalTypes[tcLocalCount].base == 'd') {
+	if (tcIsDouble(tcLocalTypes[tcLocalCount])) {
 		tcLocalDoubleByAddr[tcLocalCount] = 1;
 	} else {
 		tcLocalDoubleByAddr[tcLocalCount] = 0;
@@ -4906,9 +4940,11 @@ void tc_funcbodybegin(const char* start, const char* end) {
 				tcLocalDoubleByAddr[nslot] = 0;
 				tcNames[pi][0] = '.';
 				tcNames[pi][1] = 0;
-				printf("LARRAY %d d 1\n", nslot);
-				if (tcLP64) printf("LOADP %d\nSTORED %d\n", pi, nslot);
-				else printf("LOADP %d\nLOADIND d\nSTORED %d\n", pi, nslot);
+				/* float parameter: the value arrives as double and is stored as float */
+				tcLocalTypes[nslot].base = tcLocalTypes[pi].base;
+				printf("LARRAY %d %c 1\n", nslot, tcLocalTypes[pi].base);
+				if (tcLP64) printf("LOADP %d\nSTORE%c %d\n", pi, tcLocalTypes[pi].base == 'f' ? 'F' : 'D', nslot);
+				else printf("LOADP %d\nLOADIND d\nSTORE%c %d\n", pi, tcLocalTypes[pi].base == 'f' ? 'F' : 'D', nslot);
 			} else if (tcLocalLongLongByAddr[pi]) {
 				/* unpack long long (2026-09-23): exactly the same choreography
 				   as in the double branch directly above, only 'q'/STOREQ instead
@@ -5058,7 +5094,7 @@ void tc_localdecl(const char* start, const char* end) {
 	int isStruct = tcLocalTypes[slot].base == 's' && !tcLocalTypes[slot].pointers;
 	/* Like a struct, a double ALWAYS needs block storage (8 bytes), never
 	   the single-cell slot -- see docs/FLOAT_IR_ENTWURF_de.md. */
-	int isDouble = tcLocalTypes[slot].base == 'd' && !tcLocalTypes[slot].pointers;
+	int isDouble = tcIsDouble(tcLocalTypes[slot]);
 	/* long long (2026-09-23): the same necessity as for double -- WITHOUT
 	   this branch a SCALAR "long long n;" (no array suffix; the array branch
 	   below already emits correctly via tcTypeTag) stayed completely WITHOUT
@@ -5071,7 +5107,7 @@ void tc_localdecl(const char* start, const char* end) {
 	while (p < end && *p != '[') p++;
 	if (p == end) {
 		if (isStruct) { printf("LARRAY %d c ", slot); tcEmitNum(structSizeK, structSizeN); printf("\n"); }
-		else if (isDouble) printf("LARRAY %d d 1\n", slot);
+		else if (isDouble) printf("LARRAY %d %c 1\n", slot, tcTypeTag(tcLocalTypes[slot]));
 		else if (isLongLong) printf("LARRAY %d q 1\n", slot);
 		return;
 	}
@@ -5618,7 +5654,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	/* float (2026-09-17) gets THE SAME base type as double -- C89 6.2.1.2
 	   explicitly allows that, see tc_type. Here too in BOTH places, for
 	   exactly the reason the paragraph above gives. */
-	else if (tcKwAt(p, end, "float")) { p += 5; type.base = 'd'; }
+	else if (tcKwAt(p, end, "float")) { p += 5; type.base = 'f'; }
 	else {
 		/* Typedef name as the base type ("TCType x;") -- the same resolution as
 		   in tc_type. Comes LAST so that the built-in keywords are not
@@ -5706,7 +5742,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 				   untouched. Nesting ("{{1.0},{2.0}}") is deliberately REPORTED
 				   instead of silently swallowed; multi-dimensional double arrays
 				   are not provided for here. */
-				if (!type.pointers && type.base == 'd') {
+				if (tcIsDouble(type)) {
 					const char* q = p;
 					tcDblInitCount = 0;
 					while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
@@ -5838,7 +5874,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 				   exponent: "1e2" has no dot. If the target is a double, EVERY
 				   number takes this path -- also "double g = 5;", because it too
 				   must go into the data as a bit pattern. */
-				if (!type.pointers && type.base == 'd' && !isHexLit && dot > p) {
+				if (tcIsDouble(type) && !isHexLit && dot > p) {
 					/* FLOATING-POINT INITIALIZER (implemented 2026-09-16).
 					   Converted with the same converter as for the literal in an
 					   expression (tc_floatlit), so that "double g = 0.1;" and
@@ -5906,6 +5942,18 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   list for GLOBAL as for GARRAY, ADDRG makes no distinction). */
 	/* Like a struct, a double needs block storage (8 bytes), never the
 	   single-cell GLOBAL form -- see docs/FLOAT_IR_ENTWURF_de.md. */
+	if (!type.pointers && type.base == 'f') {
+		/* float: 4-byte block, initial values as float bit patterns (GINITF) */
+		int dcount = arrayLen > 0 ? arrayLen : 1;
+		printf("GARRAY %s f %d %d\n", name, dcount, isStatic);
+		if (initCount > 0) {
+			int di;
+			for (di = 0; di < initCount; di++)
+				printf("GINITF %s %d %u\n", name, di, (unsigned)tcDblToFloatBits(tcDblInitHi[di], tcDblInitLo[di]));
+		}
+		if (hasDbl) printf("GINITF %s 0 %u\n", name, (unsigned)tcDblToFloatBits(dblHi, dblLo));
+		return;
+	}
 	if (!type.pointers && type.base == 'd') {
 		int dcount = arrayLen > 0 ? arrayLen : 1;
 		printf("GARRAY %s d %d %d\n", name, dcount, isStatic);
@@ -6107,7 +6155,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	/* float (2026-09-17) gets THE SAME base type as double -- C89 6.2.1.2
 	   explicitly allows that, see tc_type. Here too in BOTH places, for
 	   exactly the reason the paragraph above gives. */
-	else if (tcKwAt(p, end, "float")) { p += 5; type.base = 'd'; }
+	else if (tcKwAt(p, end, "float")) { p += 5; type.base = 'f'; }
 	else {
 		ne = tcWordEnd(p, end); td = tcLookupTypedef(p, ne);
 		if (td < 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "bad extern global declaration\n"); return; }
@@ -8854,7 +8902,7 @@ void tc_call(const char* start, const char* end) {
 		   tc_return) -- here it becomes a value again. That happens IMMEDIATELY
 		   after the call, so ONE buffer for the whole program is enough: it is
 		   free before the next call needs it. */
-		if (!tcLP64 && !tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'd') printf("LOADIND d\n");
+		if (!tcLP64 && tcIsDouble(tcFunctionReturnTypes[f])) printf("LOADIND d\n");
 		if (!tcLP64 && !tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'q') printf("LOADIND q\n");
 		if (!tcIsPointer(tcFunctionReturnTypes[f]) && tcNarrowOp(tcFunctionReturnTypes[f].base)) printf("%s\n", tcNarrowOp(tcFunctionReturnTypes[f].base));
 		tcTypePush(tcFunctionReturnTypes[f]);
@@ -8918,8 +8966,16 @@ void tc_return(const char* start, const char* end) {
 	else if (!tcRetHasVal) printf("PUSH 0\n");
 	/* Return conversion (C89 3.6.6.4: the value is converted into the return
 	   type) -- "double f(void){ return 3; }" is valid C. */
-	if (tcRetHasVal) tcRetType = tcCoerceToTarget(tcFuncType, tcRetType);
-	if (tcRetHasVal && !tcCompatible4(&tcFuncType, &tcRetType)) tcTypeError("return", tcFuncType, tcRetType);
+	/* A float function returns its value rounded to single precision (C11 6.8.6.4: a value
+	   computed in a wider format is converted as if by assignment; float expressions are computed
+	   as double here). ARM64 rounds when it moves the result into s0; the ILP32 targets return
+	   a double, so round it here. */
+	{
+		int retRound = !tcLP64 && tcRetHasVal && !tcFuncType.pointers && tcFuncType.base == 'f';
+		if (tcRetHasVal) tcRetType = tcCoerceToTarget(tcFuncType, tcRetType);
+		if (tcRetHasVal && !tcCompatible4(&tcFuncType, &tcRetType)) tcTypeError("return", tcFuncType, tcRetType);
+		if (retRound && tcIsDouble(tcRetType)) printf("FROUND\n");
+	}
 	if (!tcLP64 && tcRetHasVal && tcIsDouble(tcFuncType)) {
 		if (!tcDoubleRetDeclared) { printf("GARRAY __dblRet d 1 0\n"); tcDoubleRetDeclared = 1; }
 		printf("STOREGD __dblRet\n");
@@ -11582,6 +11638,9 @@ void tc_cast(const char* start, const char* end) {
 		if (tcNarrowOp(target.base)) printf("%s\n", tcNarrowOp(target.base));
 		else if (target.base == 'b') printf("PUSH 0\nCMPNE\n");
 	}
+	/* (float)x rounds the value to float precision (FROUND), also when x is a float expression,
+	   which is computed as double; the value stays a double on the stack like every float value. */
+	if (!target.pointers && target.base == 'f') printf("FROUND\n");
 	tcTypePush(target);
 }
 

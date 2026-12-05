@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.69
+ * Version:     0.70
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -53,6 +53,8 @@
  * 26-12-05| 0.69| Signed and unsigned char/short (KNOWN_BUGS 15): tags C (signed char) and | cla
  *         |     | H (unsigned short), h and C load sign-extended;                          |
  *         |     | LOADCS/LOADLHU/LOADGCS/LOADGHU, NARROWCS/NARROWHU                        |
+ * 26-12-05| 0.70| float as a 4-byte type: tag f (ldr/str s, fcvt), LOADF/STOREF,           | cla
+ *         |     | LOADGF/STOREGF, GINITF, FROUND; signature class f in s registers         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -484,8 +486,14 @@ static Instr* pushFnInstr(void) {
 
 static int isNumWord(const char* w) {
 	return strcmp(w, "i") == 0 || strcmp(w, "u") == 0 || strcmp(w, "c") == 0 || strcmp(w, "b") == 0 ||
-	       strcmp(w, "h") == 0 || strcmp(w, "p") == 0 || strcmp(w, "d") == 0 || strcmp(w, "q") == 0;
+	       strcmp(w, "h") == 0 || strcmp(w, "p") == 0 || strcmp(w, "d") == 0 || strcmp(w, "q") == 0 ||
+	       strcmp(w, "f") == 0;
 }
+
+/* float (tag f): stored with 4 bytes in IEEE single format; on the IR stack every floating
+   value is a double (x register bit pattern). FLOAT_TO_X converts s16 to that form. */
+#define FLOAT_FROM_X "\tfmov\td16,x0\n\tfcvt\ts16,d16\n"
+#define FLOAT_TO_X   "\tfcvt\td16,s16\n\tfmov\tx0,d16\n"
 
 /* Type tags of 1- and 2-byte values (KNOWN_BUGS 15): c char/unsigned char, C signed char,
    h short, H unsigned short, b bool. C and h are loaded sign-extended. */
@@ -737,6 +745,21 @@ static void pass1Collect(const char* path) {
 			if (globals[gi].isChar) node->val &= 255;
 			else if (globals[gi].isShort) node->val &= 65535;
 			appendGlobalInit(&globals[gi], node);
+		} else if (strcmp(op, "GINITF") == 0) {
+			/* float initial value: one 32-bit IEEE single bit pattern */
+			int gi, idx;
+			GInitNode* node;
+			if (argc != 3) fatal("invalid GINITF");
+			gi = findGlobal(args[0]);
+			if (gi < 0 || !globals[gi].isArray) fatal("GINITF for unknown array");
+			idx = number(args[1], line);
+			if (idx < 0 || idx >= globals[gi].length) fatal("GINITF index outside the array");
+			node = (GInitNode*)arenaAlloc(&permArena, sizeof(GInitNode));
+			memset(node, 0, sizeof(GInitNode));
+			node->kind = INIT_SCALAR;
+			node->idx = idx;
+			node->val = (int32_t)(uint32_t)strtoul(args[2], NULL, 10);
+			appendGlobalInit(&globals[gi], node);
 		} else if (strcmp(op, "GINITD") == 0 || strcmp(op, "GINITQ") == 0) {
 			int gi, idx;
 			GInitNode* node;
@@ -937,7 +960,7 @@ static void variadicNamedRegs(const Function* f, int n, int* gr, int* vr, int* s
 	*gr = *vr = *stack = 0;
 	for (i = 0; i < n; i++) {
 		char c = (cls != NULL && cls[i] != '\0') ? cls[i] : 'i';
-		if (c == 'd') { if (*vr < 8) (*vr)++; else *stack += 8; }
+		if (c == 'd' || c == 'f') { if (*vr < 8) (*vr)++; else *stack += 8; }
 		else { if (*gr < 8) (*gr)++; else *stack += 8; }
 	}
 }
@@ -948,8 +971,8 @@ static int variadicParamOffset(const Function* f, int n) {
 	char c = (cls != NULL && cls[n] != '\0') ? cls[n] : 'i';
 	int gr, vr, stack;
 	variadicNamedRegs(f, n, &gr, &vr, &stack);
-	if (c == 'd' && vr < 8) return VA_VR_AREA + VA_VR_STEP * vr;
-	if (c != 'd' && gr < 8) return VA_GR_AREA + VA_GR_STEP * gr;
+	if ((c == 'd' || c == 'f') && vr < 8) return VA_VR_AREA + VA_VR_STEP * vr;
+	if (c != 'd' && c != 'f' && gr < 8) return VA_GR_AREA + VA_GR_STEP * gr;
 	return VA_STACK_AREA + stack;
 }
 
@@ -1174,12 +1197,13 @@ static int arrayOffset(const Function* f, int wanted, int* isChar, int line) {
 #define CALL_RET_INT    0
 #define CALL_RET_PTR    1
 #define CALL_RET_DOUBLE 2
+#define CALL_RET_FLOAT  3
 
 /* Signature classes of structures (see tcSigClass in qcc.lextab): 'A' up to 8 bytes (one x
    register), 'B' up to 16 bytes (two), 'E'..'H' HFA of 1..4 doubles (d registers); a return class
    'M<size>' is a structure returned in memory through x8. The IR holds the structure address. */
 static int sigXRegs(char c) { return c == 'B' ? 2 : (c == 'A' || c == 'i' || c == 'q' || c == 'p') ? 1 : 0; }
-static int sigDRegs(char c) { return c == 'd' ? 1 : (c >= 'E' && c <= 'H') ? c - 'E' + 1 : 0; }
+static int sigDRegs(char c) { return (c == 'd' || c == 'f') ? 1 : (c >= 'E' && c <= 'H') ? c - 'E' + 1 : 0; }
 static int sigIsStruct(char c) { return c == 'A' || c == 'B' || (c >= 'E' && c <= 'H'); }
 /* Bytes of a structure class in registers or on the stack (multiple of 8). */
 static int sigStructBytes(char c) { return c == 'A' ? 8 : c == 'B' ? 16 : (c >= 'E' && c <= 'H') ? 8 * (c - 'E' + 1) : 8; }
@@ -1260,6 +1284,7 @@ static int emitSigCall(FILE* o, const char* fullSymOrNull, int n, const char* si
 		int xr = sigXRegs(c), dr = sigDRegs(c);
 		if (dr > 0 && nsrn + dr <= AAPCS_ARG_REGS) {
 			if (c == 'd') fprintf(o, "\tldr\td%d,[sp,#%d]\n", nsrn++, off);
+			else if (c == 'f') { fprintf(o, "\tldr\td%d,[sp,#%d]\n\tfcvt\ts%d,d%d\n", nsrn, off, nsrn, nsrn); nsrn++; }
 			else {
 				fprintf(o, "\tldr\tx9,[sp,#%d]\n", off);
 				for (j = 0; j < dr; j++) fprintf(o, "\tldr\td%d,[x9,#%d]\n", nsrn++, 8 * j);
@@ -1273,7 +1298,11 @@ static int emitSigCall(FILE* o, const char* fullSymOrNull, int n, const char* si
 		} else {
 			if (dr > 0) nsrn = AAPCS_ARG_REGS; else ngrn = AAPCS_ARG_REGS;
 			fprintf(o, "\tldr\tx9,[sp,#%d]\n", off);
-			if (!sigIsStruct(c)) { fprintf(o, "\tstr\tx9,[sp,#%d]\n", nstack); nstack += 8; }
+			if (c == 'f') {
+				/* float on the stack: an 8-byte slot holding the single in its low 4 bytes */
+				fprintf(o, "\tfmov\td16,x9\n\tfcvt\ts16,d16\n\tstr\ts16,[sp,#%d]\n", nstack);
+				nstack += 8;
+			} else if (!sigIsStruct(c)) { fprintf(o, "\tstr\tx9,[sp,#%d]\n", nstack); nstack += 8; }
 			else for (j = 0; j < sigStructBytes(c); j += 8) {
 				fprintf(o, "\tldr\tx11,[x9,#%d]\n\tstr\tx11,[sp,#%d]\n", j, nstack);
 				nstack += 8;
@@ -1299,6 +1328,7 @@ static int emitSigCall(FILE* o, const char* fullSymOrNull, int n, const char* si
 		emitFpOffsetAddr(o, "x0", -bufOff);
 		return CALL_RET_PTR;
 	}
+	if (sig[0] == 'f') return CALL_RET_FLOAT;
 	return sig[0] == 'd' ? CALL_RET_DOUBLE : (sig[0] == 'p' || sig[0] == 'q') ? CALL_RET_PTR : CALL_RET_INT;
 }
 
@@ -1311,6 +1341,7 @@ static void emitAapcsCall(FILE* o, const char* fullSymOrNull, int n, int retKind
 	if (sig != NULL && (int)strlen(strchr(sig, ':') + 1) == n) {
 		retKind = emitSigCall(o, fullSymOrNull, n, sig, bufOff);
 		if (retKind == CALL_RET_DOUBLE) { fputs("\tfmov\tx0,d0\n", o); push(o, "x0"); }
+		else if (retKind == CALL_RET_FLOAT) { fputs("\tfcvt\td0,s0\n\tfmov\tx0,d0\n", o); push(o, "x0"); }
 		else if (retKind == CALL_RET_PTR) push(o, "x0");
 		else push(o, "w0");
 		return;
@@ -1415,9 +1446,16 @@ static void emitFunction(FILE* o, Function* f) {
 					emitStoreFpSlot(o, "", "x9", -16 * (ai + 1));
 					continue;
 				}
-				if (c == 'd' && nsrn < AAPCS_ARG_REGS) sprintf(regName, "d%d", nsrn++);
-				else if (c != 'd' && ngrn < AAPCS_ARG_REGS) sprintf(regName, "x%d", ngrn++);
-				else { emitLoadFpSlot(o, "", "x9", 16 + nstack); nstack += 8; strcpy(regName, "x9"); }
+				if (c == 'f' && nsrn < AAPCS_ARG_REGS) {
+					/* float parameter: kept as a double in its slot, like every float value */
+					fprintf(o, "\tfcvt\td%d,s%d\n", nsrn, nsrn);
+					sprintf(regName, "d%d", nsrn++);
+				} else if (c == 'd' && nsrn < AAPCS_ARG_REGS) sprintf(regName, "d%d", nsrn++);
+				else if (c != 'd' && c != 'f' && ngrn < AAPCS_ARG_REGS) sprintf(regName, "x%d", ngrn++);
+				else {
+					emitLoadFpSlot(o, "", "x9", 16 + nstack); nstack += 8; strcpy(regName, "x9");
+					if (c == 'f') fputs("\tfmov\td16,x9\n\tfcvt\td16,s16\n\tfmov\tx9,d16\n", o);
+				}
 				emitStoreFpSlot(o, "", regName, -16 * (ai + 1));
 			}
 		} else if (!f->isVariadic) {
@@ -1467,8 +1505,11 @@ static void emitFunction(FILE* o, Function* f) {
 			pop(o, "w0");
 			emitStoreFpSlot(o, "h", "w0", off);
 		} else if (strcmp(op, "LOADP") == 0 && x->argc == 1) {
-			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
+			int pn = number(x->args[0], x->line);
+			int off = slotByteOffset(pn, f, x->line);
 			emitLoadFpSlot(o, "", "x0", off);
+			if (f->isVariadic && f->sig != NULL && pn < f->nargs && strchr(f->sig, ':')[1 + pn] == 'f')
+				fputs("\tfmov\td16,x0\n" FLOAT_TO_X, o);
 			push(o, "x0");
 		} else if (strcmp(op, "STOREP") == 0 && x->argc == 1) {
 			int off = slotByteOffset(number(x->args[0], x->line), f, x->line);
@@ -1557,7 +1598,8 @@ static void emitFunction(FILE* o, Function* f) {
 			}
 			push(o, "x0");
 		} else if ((strcmp(op, "LOADIDX") == 0 || strcmp(op, "STOREIDX") == 0 || strcmp(op, "STOREIDXKEEP") == 0) && x->argc == 3) {
-			int isWide = strcmp(x->args[2], "p") == 0 || strcmp(x->args[2], "d") == 0 || strcmp(x->args[2], "q") == 0;
+			int isFloat = strcmp(x->args[2], "f") == 0;
+			int isWide = strcmp(x->args[2], "p") == 0 || strcmp(x->args[2], "d") == 0 || strcmp(x->args[2], "q") == 0 || isFloat;
 			int keepValue = strcmp(op, "STOREIDXKEEP") == 0;
 			if (strcmp(x->args[2], "i") != 0 && strcmp(x->args[2], "u") != 0 &&
 			    !isByteWord(x->args[2]) && !isShortWord(x->args[2]) && !isWide)
@@ -1579,7 +1621,13 @@ static void emitFunction(FILE* o, Function* f) {
 				fatal("unknown array");
 			}
 			fprintf(o, "\tadd\tx9,x9,w1,sxtw%s", scaleSuffix(x->args[2]));
-			if (strcmp(op, "LOADIDX") == 0) {
+			if (isFloat) {
+				if (strcmp(op, "LOADIDX") == 0) { fputs("\tldr\ts16,[x9]\n" FLOAT_TO_X, o); push(o, "x0"); }
+				else {
+					fputs(FLOAT_FROM_X "\tstr\ts16,[x9]\n", o);
+					if (keepValue) { fputs(FLOAT_TO_X, o); push(o, "x0"); }
+				}
+			} else if (strcmp(op, "LOADIDX") == 0) {
 				fprintf(o, "\tldr%s\t%s,[x9]\n", loadSuffix(x->args[2]), isWide ? "x0" : "w0");
 				if (isWide) push(o, "x0"); else push(o, "w0");
 			} else {
@@ -1620,7 +1668,14 @@ static void emitFunction(FILE* o, Function* f) {
 		} else if ((strcmp(op, "LOADIND") == 0 || strcmp(op, "STOREIND") == 0 || strcmp(op, "STOREINDKEEP") == 0) && x->argc == 1) {
 			int ptr = strcmp(x->args[0], "p") == 0 || strcmp(x->args[0], "d") == 0 || strcmp(x->args[0], "q") == 0;
 			int keepValue = strcmp(op, "STOREINDKEEP") == 0;
-			if (strcmp(op, "LOADIND") == 0) {
+			if (strcmp(x->args[0], "f") == 0) {
+				if (strcmp(op, "LOADIND") == 0) { pop(o, "x9"); fputs("\tldr\ts16,[x9]\n" FLOAT_TO_X, o); push(o, "x0"); }
+				else {
+					pop(o, "x0"); pop(o, "x9");
+					fputs(FLOAT_FROM_X "\tstr\ts16,[x9]\n", o);
+					if (keepValue) { fputs(FLOAT_TO_X, o); push(o, "x0"); }
+				}
+			} else if (strcmp(op, "LOADIND") == 0) {
 				pop(o, "x9");
 				fprintf(o, "\tldr%s\t%s,[x9]\n", loadSuffix(x->args[0]), ptr ? "x0" : "w0");
 				if (ptr) push(o, "x0"); else push(o, "w0");
@@ -1753,6 +1808,29 @@ static void emitFunction(FILE* o, Function* f) {
 			pop(o, "x0");
 			emitFpOffsetAddr(o, "x1", -off);
 			fputs("\tstr\tx0,[x1]\n", o);
+		} else if (strcmp(op, "LOADF") == 0 && x->argc == 1) {
+			int ignored;
+			int off = arrayOffset(f, number(x->args[0], x->line), &ignored, x->line);
+			emitFpOffsetAddr(o, "x1", -off);
+			fputs("\tldr\ts16,[x1]\n" FLOAT_TO_X, o);
+			push(o, "x0");
+		} else if (strcmp(op, "STOREF") == 0 && x->argc == 1) {
+			int ignored;
+			int off = arrayOffset(f, number(x->args[0], x->line), &ignored, x->line);
+			pop(o, "x0");
+			emitFpOffsetAddr(o, "x1", -off);
+			fputs(FLOAT_FROM_X "\tstr\ts16,[x1]\n", o);
+		} else if ((strcmp(op, "LOADGF") == 0 || strcmp(op, "STOREGF") == 0) && x->argc == 1) {
+			int gi = findGlobal(x->args[0]);
+			if (gi < 0) fatal("unknown global variable");
+			emitGlobalAddr(o, "x9", gi);
+			if (strcmp(op, "LOADGF") == 0) { fputs("\tldr\ts16,[x9]\n" FLOAT_TO_X, o); push(o, "x0"); }
+			else { pop(o, "x0"); fputs(FLOAT_FROM_X "\tstr\ts16,[x9]\n", o); }
+		} else if (strcmp(op, "FROUND") == 0) {
+			/* (float)x: round the double to single precision, keep it as a double */
+			pop(o, "x0");
+			fputs(FLOAT_FROM_X FLOAT_TO_X, o);
+			push(o, "x0");
 		} else if ((strcmp(op, "LOADGD") == 0 || strcmp(op, "STOREGD") == 0) && x->argc == 1) {
 			int gi = findGlobal(x->args[0]);
 			if (gi < 0) fatal("unknown global variable");
@@ -1923,6 +2001,7 @@ static void emitFunction(FILE* o, Function* f) {
 		} else if (strcmp(op, "RET") == 0 || strcmp(op, "RETP") == 0) {
 			if (strcmp(op, "RETP") == 0) pop(o, "x0"); else pop(o, "w0");
 			if (f->sig != NULL && f->sig[0] == 'd') fputs("\tfmov\td0,x0\n", o);
+			if (f->sig != NULL && f->sig[0] == 'f') fputs("\tfmov\td0,x0\n\tfcvt\ts0,d0\n", o);
 			if (f->sig != NULL && !f->isVariadic && sigRetNeedsBuf(f->sig)) {
 				/* Structure result: x0 holds its address. Small ones go to x0/x1 or d0..d3, a
 				   large one is copied into the caller's buffer (x8, saved in the prologue). */
@@ -1959,7 +2038,7 @@ static void emitFunction(FILE* o, Function* f) {
 		} else if (strcmp(op, "PRINTC") == 0) {
 			pop(o, "w0"); fprintf(o, "\tbl\t%stc_putchar\n", pfx);
 		} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 ||
-		           strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 ||
+		           strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITF") == 0 ||
 		           strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 ||
 		           strcmp(op, "GINITADDR") == 0) {
 			/* Static locals were handled in pass 1. */

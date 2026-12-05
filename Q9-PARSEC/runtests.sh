@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.47
+# Version:     0.48
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -30,6 +30,8 @@
 # 26-12-03| 0.46| A declared putchar calls the library, only an undeclared one is built in | ada
 # 26-12-05| 0.47| KNOWN_BUGS 15: short signed in the old cases, new cases for signed char, | cla
 #         |     | unsigned short, globals, parameters, casts and returns                   |
+# 26-12-05| 0.48| float is a 4-byte type: sizeof, layout, rounding of stores, casts and    | cla
+#         |     | returns, initialized globals                                             |
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -2163,12 +2165,10 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'int f(short a, signed char b, unsigned short c){ return a*1000+b*10+c; } int main(){ putint(f(-3, -2, 65000)); }' '61980'
 		tc_check 'int main(){ short a[2]; short *p; a[1] = -7; p = a; putint(p[1]); putint((short)70000); putint((signed char)200); putint((unsigned short)-1); }' '-7\n4464\n-56\n65535'
 		tc_check 'short h(void){ return 40000; } signed char k(void){ return 255; } int main(){ putint(h()); putint(k()); }' '-25536\n-1'
-		# --- float (2026-09-17) ---------------------------------------------------
-		# float gets THE SAME type as double. C89 6.2.1.2 only requires a minimum
-		# precision for float and explicitly allows it to coincide with double -- "long
-		# double" is treated the same way already. DELIBERATE CONSEQUENCE, recorded here:
-		# sizeof(float) is 8, not 4. A real 32-bit type would be a base type of its own
-		# with conversions in both backends and its own rounding test.
+		# --- float (2026-09-17, a 4-byte type since 2026-12-05) ------------------
+		# float is a base type of its own ('f'): stored as a 4-byte IEEE single, computed
+		# as double (FLT_EVAL_METHOD 1). Stores and (float) casts round to single
+		# precision; the rounding cases below would give 0 with the old 8-byte float.
 		tc_check 'int main(){ float f; f=1.5; putint((int)(f*2.0)); }' '3'
 		tc_check 'float g; int main(){ g=2.5; putint((int)(g*2.0)); }' '5'
 		tc_check 'float g = 1.5; int main(){ putint((int)(g*2.0)); }' '3'
@@ -2180,7 +2180,14 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'int main(){ float f; f=1.0; f++; putint((int)f); }' '2'
 		tc_check 'int main(){ float f; float *p; f=2.5; p=&f; putint((int)(*p*2.0)); }' '5'
 		tc_check 'typedef float real; int main(){ real r; r=1.5; putint((int)(r*2.0)); }' '3'
-		tc_check 'int main(){ putint(sizeof(float)); putint(sizeof(double)); }' '8\n8'
+		tc_check 'int main(){ putint(sizeof(float)); putint(sizeof(double)); }' '4\n8'
+		tc_check 'struct S{ float x; float y; int n; }; int main(){ float a[5]; putint(sizeof(struct S)); putint(sizeof(a)); }' '12\n20'
+		tc_check 'int main(){ float f; double d; d=0.1; f=d; putint((int)((f-d)*10000000000.0)); }' '14'
+		tc_check 'int main(){ double d; d=0.1; putint((int)(((float)d)*1000000000.0)); }' '100000001'
+		tc_check 'float g = 0.1; float ga[2] = { 0.1, -2.5 }; int main(){ putint((int)(g*1000000000.0)); putint((int)(ga[1]*10.0)); }' '100000001\n-25'
+		tc_check 'float h(float a){ return a / 3.0; } int main(){ putint((int)(h(1.0)*1000000000.0)); }' '333333343'
+		tc_check 'int main(){ float x; x = 1.0; putint((int)(((float)(x/3.0))*1000000000.0)); putint((int)((x/3.0)*1000000000.0)); }' '333333343\n333333333'
+		tc_check 'int main(){ float a[2]; float *p; p = a; *p = 0.1; p[1] = 0.2; putint((int)((a[0]+a[1])*1000000000.0)); }' '300000004'
 		# the neighbors must not have changed
 		tc_check 'int main(){ double d; d=1.5; putint((int)(d*2.0)); }' '3'
 		tc_check 'int main(){ long double d; d=1.5; putint((int)(d*2.0)); }' '3'

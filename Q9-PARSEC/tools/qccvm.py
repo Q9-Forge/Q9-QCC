@@ -4,7 +4,7 @@
 #
 # Description: Interpret Q9 stack IR for compiler and optimizer tests.
 # Owner:       Q9-Forge
-# Version:     0.12
+# Version:     0.13
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -17,6 +17,8 @@
 # 26-12-05| 0.12| short and signed char sign-extended, unsigned short and char zero-       | cla
 #         |     | extended: tags C/H, LOADCS/LOADLHU/LOADGCS/LOADGHU, NARROWCS/NARROWHU    |
 #         |     | (KNOWN_BUGS 15)                                                          |
+# 26-12-05| 0.13| float as a 4-byte type: tag f rounds to single precision, LOADF/STOREF,  | cla
+#         |     | LOADGF/STOREGF, GINITF, FROUND                                           |
 #---------+-----+--------------------------------------------------------------------------+------
 import re
 import struct
@@ -180,7 +182,7 @@ class FnRef:
 #-------------------------------------------------------------------------------------------------
 def type_size(tag):
     # Short values occupy two bytes; long long and double use eight-byte blocks.
-    return 1 if tag in ("c", "C", "b") else 2 if tag in ("h", "H") else 8 if tag in ("p", "d", "q") else 4
+    return 1 if tag in ("c", "C", "b") else 2 if tag in ("h", "H") else 8 if tag in ("p", "d", "q") else 4  # f: 4
 
 
 #-------------------------------------------------------------------------------------------------
@@ -199,6 +201,8 @@ def sext16(value):
 
 def mask_for(tag, value):
     # Zero-extend byte and word loads and stores consistently.
+    if tag == "f":
+        return to_float(value)
     if isinstance(value, float):
         # Memory is modeled as typed cells, not individual bytes. A bytewise
         # structure copy therefore reaches a double as a whole cell. Preserve
@@ -214,6 +218,11 @@ def mask_for(tag, value):
     if tag == "H":
         return value & 0xffff
     return value
+
+
+def to_float(value):
+    # float storage (tag f): round the double value to single precision.
+    return struct.unpack("<f", struct.pack("<f", float(value)))[0]
 
 
 #-------------------------------------------------------------------------------------------------
@@ -297,6 +306,9 @@ def run(prog):
             ghi = int(args[2]) & 0xffffffff
             glo = int(args[3]) & 0xffffffff
             globals_[args[0]][int(args[1])] = struct.unpack(">d", struct.pack(">II", ghi, glo))[0]
+        elif op == "GINITF":
+            # A global float: one 32-bit bit pattern.
+            globals_[args[0]][int(args[1])] = struct.unpack(">f", struct.pack(">I", int(args[2]) & 0xffffffff))[0]
         elif op == "GINITQ":
             # A global long long uses two integer halves, high half first; s64
             # restores the signed value.
@@ -384,6 +396,16 @@ def run(prog):
             frames[-1][2][int(args[0])][0] = float(opstack.pop()); ip += 1
         elif op == "LOADGD":
             opstack.append(globals_[args[0]][0]); ip += 1
+        elif op == "LOADF":
+            opstack.append(float(frames[-1][2][int(args[0])][0])); ip += 1
+        elif op == "STOREF":
+            frames[-1][2][int(args[0])][0] = to_float(opstack.pop()); ip += 1
+        elif op == "LOADGF":
+            opstack.append(float(globals_[args[0]][0])); ip += 1
+        elif op == "STOREGF":
+            globals_[args[0]][0] = to_float(opstack.pop()); ip += 1
+        elif op == "FROUND":
+            opstack.append(to_float(opstack.pop())); ip += 1
         elif op == "STOREGD":
             globals_[args[0]][0] = float(opstack.pop()); ip += 1
         elif op == "DADD":
@@ -656,7 +678,7 @@ def run(prog):
                 if a.block is not b.block: raise RuntimeError("qccvm: comparison of unrelated pointers")
                 result = a.offset < b.offset if op == "PCMPLT" else a.offset <= b.offset if op == "PCMPLE" else a.offset > b.offset if op == "PCMPGT" else a.offset >= b.offset
             opstack.append(1 if result else 0); ip += 1
-        elif op == "GLOBAL" or op == "GARRAY" or op == "GINIT" or op == "GINITD" or op == "GINITQ" or op == "GINITAT" or op == "GINITADDR" or op == "LABEL" or op == "FUNC" or op == "ENDFUNC":
+        elif op == "GLOBAL" or op == "GARRAY" or op == "GINIT" or op == "GINITD" or op == "GINITF" or op == "GINITQ" or op == "GINITAT" or op == "GINITADDR" or op == "LABEL" or op == "FUNC" or op == "ENDFUNC":
             ip += 1
         elif op == "JMP":
             ip = label_at[args[0]]

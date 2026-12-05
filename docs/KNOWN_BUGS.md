@@ -82,6 +82,14 @@ the name.
 
 ## Fixed
 
+- **`float` was a `double`** (2026-12-05, branch `feature/arm64-lp64`): `sizeof(float)` was 8,
+  so structures with `float` fields had another layout than in clang, and on ARM64 a `float`
+  parameter went in a d register instead of an s register (ABI case `mixed_fp`). Now `float` is
+  a 4-byte IEEE single in memory, computed as double (tag `f`, `LOADF`/`STOREF`, `LOADGF`/
+  `STOREGF`, `GINITF`, `FROUND`, see `docs/IR_OPCODES.md`) on 68k (`fmove.s`) and ARM64
+  (`fcvt`, s registers); stores, casts and `return` round to single precision. qclib `scanf`
+  stores 4 bytes for `%f` and 8 for `%lf`. x86 has no floating point yet. Tests: `runtests.sh`,
+  `tools/test_float_68k.sh` (68k target, 20 cases), the ABI test (38 of 38).
 - **15, 36 Signed and unsigned `char`/`short`** (2026-12-05, branch `feature/arm64-lp64`): the IR
   had one tag each for `char` and `short`, and every backend zero-extended 1- and 2-byte loads,
   so `short s = -1` read as 65535 on all CPUs, and on ARM64 a callee did not extend narrow
@@ -102,7 +110,7 @@ the name.
   integer literals above 32 bits and with `LL`/`ULL` are 64-bit constants (28; they used to be
   cut silently); a global pointer initialized with a string or an address lands in `.data`
   (35, 34 for single pointers); `long`/pointer casts (31 on ARM64). The IR for 68k and x86 is
-  unchanged. Test: `Q9-BACKEND-ARM64/tests/abi_mixed`, 37 of 38 cases with 15/36 (open: `float`).
+  unchanged. Test: `Q9-BACKEND-ARM64/tests/abi_mixed`, 38 of 38 cases with 15/36 and the 4-byte `float`.
 - **30 ARM64 `printf`: no `%l` and no floating point** (2026-12-04): two causes. The Q9-OS
   ARM64 kernel did not enable FP/SIMD for EL0 (`CPACR_EL1.FPEN`), so every `double` instruction
   ended the process (ESR class 0x7); it now enables it and keeps `fpcr`, `fpsr` and `q0`–`q31`

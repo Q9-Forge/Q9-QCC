@@ -145,6 +145,17 @@ All comparisons: `a, b → 0|1`.
   `LOADGH`/`LOADGHU` (and the `STORE` counterparts, which store the same bytes);
   `NARROWC`/`NARROWHU` zero-extend, `NARROWCS`/`NARROWH` sign-extend.
 
+## float
+
+- **`float`, a 4-byte type** (2026-12-05, all targets with floating point): tag `f`. A float is
+  stored as an IEEE single (4 bytes) and is a double on the operand stack, so float arithmetic
+  uses the `D*` opcodes (FLT_EVAL_METHOD 1). `LOADF n`/`STOREF n` (frame block, `LARRAY n f 1`),
+  `LOADGF name`/`STOREGF name` (global, `GARRAY name f n`), `LOADIND f`/`STOREIND f`,
+  `LOADIDX .. f`/`STOREIDX .. f` convert between the two formats; `GINITF name idx bits` gives a
+  global float its initial value as a single bit pattern; `FROUND` rounds the top double to single
+  precision (casts to `float`, `return` in a float function on 68k/x86). On ARM64 a float
+  parameter or result is passed in an s register (signature class `f`).
+
 ## LP64 (Q9-ARM64)
 
 Since 2026-12-05 qcir translates in the data model LP64 when the preprocessed source starts with
