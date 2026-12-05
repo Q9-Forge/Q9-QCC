@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.47
+ * Version:     0.48
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -32,6 +32,8 @@
  *         |     | read as int plus a name                                                  |
  * 26-12-05| 0.47| Fixed-width types instead of long in the action code (CODING_RULES 4):   | cla
  *         |     | int32_t/uint32_t, no L literals, printf with %d/%u and casts             |
+ * 26-12-05| 0.48| Directive #defmodel LP64|ILP32 selects the data model of the target      | cla
+ *         |     | (tcLP64); no effect on the IR yet                                        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -42,7 +44,7 @@
    funcdef comes LAST: for "static void fatal(...)" plainGlobalDecl fails only
    at the "(" after the name, and the ordered choice correctly falls back to
    this alternative. */
-program   = { globalDecl | structDecl | unionDecl | typedefDecl | enumDecl | externDecl | funcdef | defosDecl | defmodulEntryDecl | defmodulDecl } .
+program   = { globalDecl | structDecl | unionDecl | typedefDecl | enumDecl | externDecl | funcdef | defosDecl | defmodelDecl | defmodulEntryDecl | defmodulDecl } .
 
 /* Module definition (see docs/SYSTEM_INTERFACE.md sections 2/3). This step
    covers only NAME/EDITION/STACK/ATTR and TYPE PROG/SYSTEM/NOOS -- pure
@@ -130,6 +132,14 @@ defmodulUnknown   = ident .
    space, exactly as qcpp already does when passing it through. */
 defosDecl = "#defos" defosArg .
 defosArg  = ident .
+
+/* Data model of the target (2026-12-05). qcc puts "#defmodel LP64" in front of
+   the preprocessed source when qcc.conf says datamodel=LP64 (Q9-ARM64): long is
+   then 64 bits wide, structures get their real alignment, and calls carry a type
+   signature (see docs/IR_OPCODES.md). Without the directive the model is ILP32,
+   as before; the IR for 68k and x86 does not change. */
+defmodelDecl = "#defmodel" defmodelArg .
+defmodelArg  = ident .
 
 /* Calling convention prefix for functions (phase 5, see
    docs/SYSTEM_INTERFACE.md section 4). Four conventions plus a system call
