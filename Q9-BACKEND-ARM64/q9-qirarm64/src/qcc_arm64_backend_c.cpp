@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.66
+ * Version:     0.67
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -46,6 +46,8 @@
  *         |     | 64-bit accesses fault)                                                   |
  * 26-12-05| 0.66| Scalar pointers initialized with an address go to .data (were null in    | cla
  *         |     | .bss); GINITADDR with byte offset and function targets                   |
+ * 26-12-05| 0.67| Variadic functions after AAPCS64: q0..q7/x0..x7 save areas, va_list      | cla
+ *         |     | block, VAARG from GR/VR area or stack                                    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -289,7 +291,26 @@ typedef struct {
 	   d double), or NULL. With a signature double arguments and results use d0..d7. */
 	const char* sig;
 	int structArea; /* frame offset where the structure copies and result buffers start */
+	int vaBlock;    /* frame offset (below x29) of the AAPCS64 va_list block, 0 if none */
 } Function;
+
+/* Variadic functions after AAPCS64: the prologue saves q0..q7 (VR area) and x0..x7 (GR area)
+   right below the caller's stack arguments; va_list points to a 32-byte block
+   { __stack, __gr_top, __vr_top, __gr_offs, __vr_offs } as clang uses it. */
+#define VA_VR_BYTES     128
+#define VA_GR_BYTES     64
+#define VA_SAVE_BYTES   (VA_VR_BYTES + VA_GR_BYTES)
+#define VA_VR_AREA      16                              /* x29 + 16: q0 */
+#define VA_GR_AREA      (VA_VR_AREA + VA_VR_BYTES)     /* x29 + 144: x0 */
+#define VA_STACK_AREA   (VA_GR_AREA + VA_GR_BYTES)     /* x29 + 208: caller stack */
+#define VA_BLOCK_BYTES  32
+#define VA_OFF_STACK    0
+#define VA_OFF_GR_TOP   8
+#define VA_OFF_VR_TOP   16
+#define VA_OFF_GR_OFFS  24
+#define VA_OFF_VR_OFFS  28
+#define VA_GR_STEP      8
+#define VA_VR_STEP      16
 
 #define INIT_SCALAR 1 /* GINIT: element index + int value */
 #define INIT_QUAD   2 /* GINITD/GINITQ: element index + hi/lo */
@@ -874,6 +895,40 @@ static void emitFpOffsetAddr(FILE* o, const char* xdst, int off) {
 	}
 }
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    variadicNamedRegs
+ * Description: Count the GR and VR registers and the stack bytes used by the first n named
+ *              parameters of a variadic function (classes from its signature; without one every
+ *              parameter is an integer).
+ * Parameter:   const Function* f                     function
+ *              int n                                 number of named parameters to count
+ *              int* gr, int* vr, int* stack          results
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void variadicNamedRegs(const Function* f, int n, int* gr, int* vr, int* stack) {
+	const char* cls = f->sig != NULL ? strchr(f->sig, ':') + 1 : NULL;
+	int i;
+	*gr = *vr = *stack = 0;
+	for (i = 0; i < n; i++) {
+		char c = (cls != NULL && cls[i] != '\0') ? cls[i] : 'i';
+		if (c == 'd') { if (*vr < 8) (*vr)++; else *stack += 8; }
+		else { if (*gr < 8) (*gr)++; else *stack += 8; }
+	}
+}
+
+/* Frame offset of named parameter n of a variadic function (in the save areas or the stack). */
+static int variadicParamOffset(const Function* f, int n) {
+	const char* cls = f->sig != NULL ? strchr(f->sig, ':') + 1 : NULL;
+	char c = (cls != NULL && cls[n] != '\0') ? cls[n] : 'i';
+	int gr, vr, stack;
+	variadicNamedRegs(f, n, &gr, &vr, &stack);
+	if (c == 'd' && vr < 8) return VA_VR_AREA + VA_VR_STEP * vr;
+	if (c != 'd' && gr < 8) return VA_GR_AREA + VA_GR_STEP * gr;
+	return VA_STACK_AREA + stack;
+}
+
+static int vaLabelSerial = 0; /* unique suffix for the local labels of VAARG */
+
 static int paramSaveBytes(const Function* f) {
 	if (f->isVariadic) return 0; /* x0..x7 saved contiguously above [x29,#16] */
 	if (f->sig != NULL) return f->nargs * 16; /* every parameter copied into its own slot */
@@ -895,7 +950,7 @@ static int slotByteOffset(int n, const Function* f, int line) {
 		     so every parameter n (0..infinity) lies at [x29, #16 + 8*n].
 		   - Non-variadic functions save x0..x(min(nargs,8)-1) below x29 and read
 		     args >= 8 from [x29, #16 + 8*(n-8)]. */
-		if (f->isVariadic) return 16 + 8 * n;
+		if (f->isVariadic) return variadicParamOffset(f, n);
 		if (f->sig != NULL) return -16 * (n + 1);
 		if (n >= 8) return 16 + 8 * (n - 8);
 		return -16 * (n + 1);
@@ -1051,6 +1106,11 @@ static void computeFunctionFrame(Function* f) {
 		}
 	}
 	bytes = (bytes + 15) & ~15;
+	f->vaBlock = 0;
+	if (f->isVariadic) {
+		for (k = 0; k < fnIrCount; k++) if (strcmp(fnIr[k].op, "VASTART") == 0) break;
+		if (k < fnIrCount) { bytes += VA_BLOCK_BYTES; f->vaBlock = bytes; }
+	}
 	f->structArea = bytes;
 	bytes += sigParamAreaBytes(f);
 	for (k = 0; k < fnIrCount; k++) {
@@ -1288,11 +1348,12 @@ static void emitFunction(FILE* o, Function* f) {
 	fprintf(o, "%s%s:\n", fpfx, f->name);
 	if (f->conv != FUNC_ATTR_CONV_NAKED) {
 		if (f->isVariadic) {
-			/* Save x0..x7 contiguously right below caller stack args so va_list is a
-			   simple 64-bit pointer usable across helper functions (vfprintf/vsprintf). */
-			fputs("\tsub\tsp,sp,#64\n"
-			      "\tstp\tx0,x1,[sp,#0]\n\tstp\tx2,x3,[sp,#16]\n"
-			      "\tstp\tx4,x5,[sp,#32]\n\tstp\tx6,x7,[sp,#48]\n", o);
+			/* AAPCS64 save areas: q0..q7, then x0..x7, right below the caller's stack args. */
+			fprintf(o, "\tsub\tsp,sp,#%d\n", VA_SAVE_BYTES);
+			fputs("\tstp\tq0,q1,[sp,#0]\n\tstp\tq2,q3,[sp,#32]\n"
+			      "\tstp\tq4,q5,[sp,#64]\n\tstp\tq6,q7,[sp,#96]\n"
+			      "\tstp\tx0,x1,[sp,#128]\n\tstp\tx2,x3,[sp,#144]\n"
+			      "\tstp\tx4,x5,[sp,#160]\n\tstp\tx6,x7,[sp,#176]\n", o);
 		}
 		fputs("\tstp\tx29,x30,[sp,#-16]!\n\tmov\tx29,sp\n", o);
 		emitSubSp(o, f->frameBytes);
@@ -1397,33 +1458,52 @@ static void emitFunction(FILE* o, Function* f) {
 			/* Standard AAPCS64 passes variadic arguments in source order (x0..x7, then
 			   ascending 8-byte stack slots). No stack reversal is needed. */
 		} else if (strcmp(op, "VASTART") == 0 && x->argc == 2) {
-			/* Store real 64-bit pointer to the first variadic argument slot [x29,#16+8*(last+1)]. */
+			/* Fill the AAPCS64 va_list block and store its address into ap. */
 			int apOff = slotByteOffset(number(x->args[0], x->line), f, x->line);
 			int lastSlot = number(x->args[1], x->line);
-			emitFpOffsetAddr(o, "x0", 16 + 8 * (lastSlot + 1));
-			emitStoreFpSlot(o, "", "x0", apOff);
+			int gr, vr, stack;
+			if (f->vaBlock == 0) fatal("VASTART outside a variadic function");
+			variadicNamedRegs(f, lastSlot + 1, &gr, &vr, &stack);
+			emitFpOffsetAddr(o, "x9", -f->vaBlock);
+			emitFpOffsetAddr(o, "x10", VA_STACK_AREA + stack);
+			fprintf(o, "\tstr\tx10,[x9,#%d]\n", VA_OFF_STACK);
+			emitFpOffsetAddr(o, "x10", VA_STACK_AREA);
+			fprintf(o, "\tstr\tx10,[x9,#%d]\n", VA_OFF_GR_TOP);
+			emitFpOffsetAddr(o, "x10", VA_GR_AREA);
+			fprintf(o, "\tstr\tx10,[x9,#%d]\n", VA_OFF_VR_TOP);
+			emitMovImm32(o, "w10", (unsigned int)(-(8 - gr) * VA_GR_STEP));
+			fprintf(o, "\tstr\tw10,[x9,#%d]\n", VA_OFF_GR_OFFS);
+			emitMovImm32(o, "w10", (unsigned int)(-(8 - vr) * VA_VR_STEP));
+			fprintf(o, "\tstr\tw10,[x9,#%d]\n", VA_OFF_VR_OFFS);
+			emitStoreFpSlot(o, "", "x9", apOff);
 		} else if (strcmp(op, "VAARG") == 0 && x->argc == 2) {
-			/* Load 64-bit va_list cursor pointer, advance by 8 bytes, dereference.
-			   Works both directly in variadic functions and in helpers like vfprintf(ap). */
+			/* AAPCS64 va_arg: from the GR or VR save area while its offset is negative,
+			   then from the stack. ap holds the address of the va_list block. */
 			int apOff = slotByteOffset(number(x->args[0], x->line), f, x->line);
 			const char* tag = x->args[1];
+			int isFp = strcmp(tag, "d") == 0;
+			int offsField = isFp ? VA_OFF_VR_OFFS : VA_OFF_GR_OFFS;
+			int topField = isFp ? VA_OFF_VR_TOP : VA_OFF_GR_TOP;
+			int step = isFp ? VA_VR_STEP : VA_GR_STEP;
+			int lbl = vaLabelSerial++;
 			emitLoadFpSlot(o, "", "x9", apOff);
-			fputs("\tadd\tx10,x9,#8\n", o);
-			emitStoreFpSlot(o, "", "x10", apOff);
-			if (strcmp(tag, "d") == 0 || strcmp(tag, "q") == 0) {
-				fputs("\tldr\tx9,[x9]\n\tldr\tx0,[x9]\n", o);
-				push(o, "x0");
-			} else if (strcmp(tag, "p") == 0) {
-				fputs("\tldr\tx0,[x9]\n", o);
+			fprintf(o, "\tldrsw\tx10,[x9,#%d]\n\tcmp\tx10,#0\n\tb.ge\t%stc_va%d_stack\n", offsField, pfx, lbl);
+			fprintf(o, "\tadd\tw11,w10,#%d\n\tstr\tw11,[x9,#%d]\n", step, offsField);
+			fprintf(o, "\tldr\tx12,[x9,#%d]\n\tadd\tx12,x12,x10\n\tb\t%stc_va%d_load\n", topField, pfx, lbl);
+			fprintf(o, "%stc_va%d_stack:\n\tldr\tx12,[x9,#%d]\n\tadd\tx11,x12,#8\n\tstr\tx11,[x9,#%d]\n",
+				pfx, lbl, VA_OFF_STACK, VA_OFF_STACK);
+			fprintf(o, "%stc_va%d_load:\n", pfx, lbl);
+			if (isFp || strcmp(tag, "q") == 0 || strcmp(tag, "p") == 0) {
+				fputs("\tldr\tx0,[x12]\n", o);
 				push(o, "x0");
 			} else if (isByteWord(tag)) {
-				fputs("\tldrb\tw0,[x9]\n", o);
+				fputs("\tldrb\tw0,[x12]\n", o);
 				push(o, "w0");
 			} else if (isShortWord(tag)) {
-				fputs("\tldrh\tw0,[x9]\n", o);
+				fputs("\tldrh\tw0,[x12]\n", o);
 				push(o, "w0");
 			} else {
-				fputs("\tldr\tw0,[x9]\n", o);
+				fputs("\tldr\tw0,[x12]\n", o);
 				push(o, "w0");
 			}
 		} else if (strcmp(op, "LARRAY") == 0 && x->argc == 3) {
@@ -1835,7 +1915,7 @@ static void emitFunction(FILE* o, Function* f) {
 			if (f->conv == FUNC_ATTR_CONV_NAKED) {
 				fputs("\tret\n", o);
 			} else if (f->isVariadic) {
-				fputs("\tmov\tsp,x29\n\tldp\tx29,x30,[sp],#16\n\tadd\tsp,sp,#64\n\tret\n", o);
+				fprintf(o, "\tmov\tsp,x29\n\tldp\tx29,x30,[sp],#16\n\tadd\tsp,sp,#%d\n\tret\n", VA_SAVE_BYTES);
 			} else {
 				fputs("\tmov\tsp,x29\n\tldp\tx29,x30,[sp],#16\n\tret\n", o);
 			}

@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.53
+ * Version:     0.54
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -45,6 +45,8 @@
  *         |     | E..H HFA of doubles, M<size> returned in memory)                         |
  * 26-12-05| 0.53| Address constants as global pointer initializers (&v, &t[i], array or    | cla
  *         |     | function name), LP64 only so far                                         |
+ * 26-12-05| 0.54| LP64 va_list as address of an AAPCS64 block; signatures for variadic     | cla
+ *         |     | calls; 64-bit literals (PUSHQ) and LL/ULL suffixes (KNOWN_BUGS 28)       |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -1280,7 +1282,9 @@ ident     = letter { letter | digit } .
 /* Integer suffixes are part of the C token, not a separate identifier.  Keep
    them in the number rule so forms such as 42UL and 0x10L are accepted. */
 number    = ( hexNumber | decNumber ) [ integerSuffix ] .
-integerSuffix = "u" "l" | "U" "L" | "l" "u" | "L" "U" | "u" | "U" | "l" | "L" .
+/* "LL"/"ULL" (2026-12-05, KNOWN_BUGS 28): longest forms first, PEG takes the first match. */
+integerSuffix = "u" "l" "l" | "U" "L" "L" | "l" "l" "u" | "L" "L" "U" | "u" "l" | "U" "L"
+              | "l" "l" | "L" "L" | "l" "u" | "L" "U" | "u" | "U" | "l" | "L" .
 hexNumber = "0" hexMark hexDigit { hexDigit } .
 hexMark   = "x" | "X" .
 hexDigit  = digit | "a"~"f" | "A"~"F" .

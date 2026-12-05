@@ -893,8 +893,14 @@
  <number>                         = ( <hexNumber> 
                                   | <decNumber> ) [ <integerSuffix> ] .
 
- <integerSuffix>                  = "u" "l" 
+ <integerSuffix>                  = "u" "l" "l" 
+                                  | "U" "L" "L" 
+                                  | "l" "l" "u" 
+                                  | "L" "L" "U" 
+                                  | "u" "l" 
                                   | "U" "L" 
+                                  | "l" "l" 
+                                  | "L" "L" 
                                   | "l" "u" 
                                   | "L" "U" 
                                   | "u" 
@@ -942,7 +948,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.53
+ * Version:     0.54
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -982,6 +988,8 @@
  *         |     | E..H HFA of doubles, M<size> returned in memory)                         |
  * 26-12-05| 0.53| Address constants as global pointer initializers (&v, &t[i], array or    | cla
  *         |     | function name), LP64 only so far                                         |
+ * 26-12-05| 0.54| LP64 va_list as address of an AAPCS64 block; signatures for variadic     | cla
+ *         |     | calls; 64-bit literals (PUSHQ) and LL/ULL suffixes (KNOWN_BUGS 28)       |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -2031,10 +2039,7 @@ castType   = { castQualKw } type pointerDecl .
    (no difference in code generation). */
 castQualKw = "const" | "volatile" .
 /* castOperand is DELIBERATELY a separate copy of the old factor list, NOT
-   a reference to factor itself -- see the detailed reasoning in the
-   posFactor comment above (negFactor). If factor is later extended by
-   another form that must not stand as a cast operand after a real type
-   name in parentheses,
+   a reference to factor itself -- see the 
 [END]
 
 [TS-SYMBOL-TABLE]
@@ -2505,17 +2510,17 @@ castQualKw = "const" | "volatile" .
 312  1041        ident
 313  1044        number
 314  1047        integerSuffix
-315  1059        hexNumber
-316  1063        hexMark
-317  1065        hexDigit
-318  1068        decNumber
-319  1070        floatLit
-320  1073        floatTail
-321  1075        floatDotTail
-322  1078        floatExp
-323  1083        floatExpSign
-324  1085        letter
-325  1088        digit
+315  1075        hexNumber
+316  1079        hexMark
+317  1081        hexDigit
+318  1084        decNumber
+319  1086        floatLit
+320  1089        floatTail
+321  1091        floatDotTail
+322  1094        floatExp
+323  1099        floatExpSign
+324  1101        letter
+325  1104        digit
 [END]
 
 [PARSER-TABLE]
@@ -2549,8 +2554,8 @@ castQualKw = "const" | "volatile" .
 25    26    -2    -1    0     0     defmodulName     TS   "NAME"
 26    -1    -3    27    0     0     -                NTS  defmodulNameArg
 27    -1    -2    1041  0     0     defmodulNameArg  NTS  ident
-28    30    29    1059  0     0     defmodulNumber   NTS  hexNumber
-29    30    -2    1068  0     0     -                NTS  decNumber
+28    30    29    1075  0     0     defmodulNumber   NTS  hexNumber
+29    30    -2    1084  0     0     -                NTS  decNumber
 30    -1    -1    1047  0     0     -                NTS  integerSuffix
 31    32    -2    -1    0     0     defmodulEdition  TS   "EDITION"
 32    -1    -3    33    0     0     -                NTS  defmodulEditionArg
@@ -2830,16 +2835,16 @@ castQualKw = "const" | "volatile" .
 306   -1    307   317   0     0     -                NTS  globalNumber
 307   -1    308   314   0     0     -                NTS  globalNeg
 308   -1    -2    312   0     0     -                NTS  globalBool
-309   310   -2    1088  0     0     globalFloat      NTS  digit
-310   310   311   1088  0     0     -                NTS  digit
-311   -1    -3    1073  0     0     -                NTS  floatTail
+309   310   -2    1104  0     0     globalFloat      NTS  digit
+310   310   311   1104  0     0     -                NTS  digit
+311   -1    -3    1089  0     0     -                NTS  floatTail
 312   -1    313   -1    0     0     globalBool       TS   "true"
 313   -1    -2    -1    0     0     -                TS   "false"
 314   315   -2    -1    0     0     globalNeg        TS   "-"
 315   -1    316   309   0     0     -                NTS  globalFloat
 316   -1    -3    317   0     0     -                NTS  globalNumber
-317   319   318   1059  0     0     globalNumber     NTS  hexNumber
-318   319   -2    1068  0     0     -                NTS  decNumber
+317   319   318   1075  0     0     globalNumber     NTS  hexNumber
+318   319   -2    1084  0     0     -                NTS  decNumber
 319   -1    -1    1047  0     0     -                NTS  integerSuffix
 320   321   -2    328   0     0     funcdef          NTS  funcHead
 321   -1    322   323   0     0     -                NTS  funcBody
@@ -3013,8 +3018,8 @@ castQualKw = "const" | "volatile" .
 489   -1    -3    -1    0     0     -                TS   "'"
 490   491   -2    -1    0     0     caseNeg          TS   "-"
 491   -1    -3    492   0     0     -                NTS  caseNumber
-492   494   493   1059  0     0     caseNumber       NTS  hexNumber
-493   494   -2    1068  0     0     -                NTS  decNumber
+492   494   493   1075  0     0     caseNumber       NTS  hexNumber
+493   494   -2    1084  0     0     -                NTS  decNumber
 494   -1    -1    1047  0     0     -                NTS  integerSuffix
 495   495   -1    412   0     0     caseBody         NTS  unlabeledStmt
 496   497   -2    498   0     0     defaultGroup     NTS  defaultLabel
@@ -3068,11 +3073,11 @@ castQualKw = "const" | "volatile" .
 544   545   -2    -1    0     0     initNeg          TS   "-"
 545   -1    546   547   0     0     -                NTS  initFloat
 546   -1    -3    550   0     0     -                NTS  initNumber
-547   548   -2    1088  0     0     initFloat        NTS  digit
-548   548   549   1088  0     0     -                NTS  digit
-549   -1    -3    1073  0     0     -                NTS  floatTail
-550   552   551   1059  0     0     initNumber       NTS  hexNumber
-551   552   -2    1068  0     0     -                NTS  decNumber
+547   548   -2    1104  0     0     initFloat        NTS  digit
+548   548   549   1104  0     0     -                NTS  digit
+549   -1    -3    1089  0     0     -                NTS  floatTail
+550   552   551   1075  0     0     initNumber       NTS  hexNumber
+551   552   -2    1084  0     0     -                NTS  decNumber
 552   -1    -1    1047  0     0     -                NTS  integerSuffix
 553   -1    554   558   0     0     assignStmt       NTS  chainAssign
 554   555   -2    965   0     0     -                NTS  target
@@ -3293,7 +3298,7 @@ castQualKw = "const" | "volatile" .
 769   -1    770   948   0     0     -                NTS  derefRef
 770   -1    771   978   0     0     -                NTS  varRef
 771   -1    772   790   0     0     -                NTS  charLit
-772   -1    773   1070  0     0     -                NTS  floatLit
+772   -1    773   1086  0     0     -                NTS  floatLit
 773   -1    774   1044  0     0     -                NTS  number
 774   775   776   779   0     0     -                NTS  stringLit
 775   -1    776   778   0     0     -                NTS  postfixIndex
@@ -3433,7 +3438,7 @@ castQualKw = "const" | "volatile" .
 909   -1    910   948   0     0     -                NTS  derefRef
 910   -1    911   978   0     0     -                NTS  varRef
 911   -1    912   790   0     0     -                NTS  charLit
-912   -1    913   1070  0     0     -                NTS  floatLit
+912   -1    913   1086  0     0     -                NTS  floatLit
 913   -1    914   1044  0     0     -                NTS  number
 914   915   916   779   0     0     -                NTS  stringLit
 915   -1    916   778   0     0     -                NTS  postfixIndex
@@ -3562,54 +3567,70 @@ castQualKw = "const" | "volatile" .
 1038  -1    -2    -1    0     0     -                TS   "short"
 1039  -1    1040  -1    0     0     boolLit          TS   "true"
 1040  -1    -2    -1    0     0     -                TS   "false"
-1041  1042  -2    1085  0     0     ident            NTS  letter
-1042  1042  1043  1085  0     0     -                NTS  letter
-1043  1042  -1    1088  0     0     -                NTS  digit
-1044  1046  1045  1059  0     0     number           NTS  hexNumber
-1045  1046  -2    1068  0     0     -                NTS  decNumber
+1041  1042  -2    1101  0     0     ident            NTS  letter
+1042  1042  1043  1101  0     0     -                NTS  letter
+1043  1042  -1    1104  0     0     -                NTS  digit
+1044  1046  1045  1075  0     0     number           NTS  hexNumber
+1045  1046  -2    1084  0     0     -                NTS  decNumber
 1046  -1    -1    1047  0     0     -                NTS  integerSuffix
-1047  1048  1049  -1    0     0     integerSuffix    TS   "u"
-1048  -1    -3    -1    0     0     -                TS   "l"
-1049  1050  1051  -1    0     0     -                TS   "U"
-1050  -1    -3    -1    0     0     -                TS   "L"
-1051  1052  1053  -1    0     0     -                TS   "l"
-1052  -1    -3    -1    0     0     -                TS   "u"
-1053  1054  1055  -1    0     0     -                TS   "L"
-1054  -1    -3    -1    0     0     -                TS   "U"
-1055  -1    1056  -1    0     0     -                TS   "u"
-1056  -1    1057  -1    0     0     -                TS   "U"
-1057  -1    1058  -1    0     0     -                TS   "l"
-1058  -1    -2    -1    0     0     -                TS   "L"
-1059  1060  -2    -1    0     0     hexNumber        TS   "0"
-1060  1061  -3    1063  0     0     -                NTS  hexMark
-1061  1062  -3    1065  0     0     -                NTS  hexDigit
-1062  1062  -1    1065  0     0     -                NTS  hexDigit
-1063  -1    1064  -1    0     0     hexMark          TS   "x"
-1064  -1    -2    -1    0     0     -                TS   "X"
-1065  -1    1066  1088  0     0     hexDigit         NTS  digit
-1066  -1    1067  -1    97    102   -                RNG  "a"~"f"
-1067  -1    -2    -1    65    70    -                RNG  "A"~"F"
-1068  1069  -2    1088  0     0     decNumber        NTS  digit
-1069  1069  -1    1088  0     0     -                NTS  digit
-1070  1071  -2    1088  0     0     floatLit         NTS  digit
-1071  1071  1072  1088  0     0     -                NTS  digit
-1072  -1    -3    1073  0     0     -                NTS  floatTail
-1073  -1    1074  1075  0     0     floatTail        NTS  floatDotTail
-1074  -1    -2    1078  0     0     -                NTS  floatExp
-1075  1076  -2    -1    0     0     floatDotTail     TS   "."
-1076  1076  1077  1088  0     0     -                NTS  digit
-1077  -1    -1    1078  0     0     -                NTS  floatExp
-1078  1080  1079  -1    0     0     floatExp         TS   "e"
-1079  1080  -2    -1    0     0     -                TS   "E"
-1080  1081  1081  1083  0     0     -                NTS  floatExpSign
-1081  1082  -3    1088  0     0     -                NTS  digit
-1082  1082  -1    1088  0     0     -                NTS  digit
-1083  -1    1084  -1    0     0     floatExpSign     TS   "+"
-1084  -1    -2    -1    0     0     -                TS   "-"
-1085  -1    1086  -1    97    122   letter           RNG  "a"~"z"
-1086  -1    1087  -1    65    90    -                RNG  "A"~"Z"
-1087  -1    -2    -1    0     0     -                TS   "_"
-1088  -1    -2    -1    48    57    digit            RNG  "0"~"9"
+1047  1048  1050  -1    0     0     integerSuffix    TS   "u"
+1048  1049  -3    -1    0     0     -                TS   "l"
+1049  -1    -3    -1    0     0     -                TS   "l"
+1050  1051  1053  -1    0     0     -                TS   "U"
+1051  1052  -3    -1    0     0     -                TS   "L"
+1052  -1    -3    -1    0     0     -                TS   "L"
+1053  1054  1056  -1    0     0     -                TS   "l"
+1054  1055  -3    -1    0     0     -                TS   "l"
+1055  -1    -3    -1    0     0     -                TS   "u"
+1056  1057  1059  -1    0     0     -                TS   "L"
+1057  1058  -3    -1    0     0     -                TS   "L"
+1058  -1    -3    -1    0     0     -                TS   "U"
+1059  1060  1061  -1    0     0     -                TS   "u"
+1060  -1    -3    -1    0     0     -                TS   "l"
+1061  1062  1063  -1    0     0     -                TS   "U"
+1062  -1    -3    -1    0     0     -                TS   "L"
+1063  1064  1065  -1    0     0     -                TS   "l"
+1064  -1    -3    -1    0     0     -                TS   "l"
+1065  1066  1067  -1    0     0     -                TS   "L"
+1066  -1    -3    -1    0     0     -                TS   "L"
+1067  1068  1069  -1    0     0     -                TS   "l"
+1068  -1    -3    -1    0     0     -                TS   "u"
+1069  1070  1071  -1    0     0     -                TS   "L"
+1070  -1    -3    -1    0     0     -                TS   "U"
+1071  -1    1072  -1    0     0     -                TS   "u"
+1072  -1    1073  -1    0     0     -                TS   "U"
+1073  -1    1074  -1    0     0     -                TS   "l"
+1074  -1    -2    -1    0     0     -                TS   "L"
+1075  1076  -2    -1    0     0     hexNumber        TS   "0"
+1076  1077  -3    1079  0     0     -                NTS  hexMark
+1077  1078  -3    1081  0     0     -                NTS  hexDigit
+1078  1078  -1    1081  0     0     -                NTS  hexDigit
+1079  -1    1080  -1    0     0     hexMark          TS   "x"
+1080  -1    -2    -1    0     0     -                TS   "X"
+1081  -1    1082  1104  0     0     hexDigit         NTS  digit
+1082  -1    1083  -1    97    102   -                RNG  "a"~"f"
+1083  -1    -2    -1    65    70    -                RNG  "A"~"F"
+1084  1085  -2    1104  0     0     decNumber        NTS  digit
+1085  1085  -1    1104  0     0     -                NTS  digit
+1086  1087  -2    1104  0     0     floatLit         NTS  digit
+1087  1087  1088  1104  0     0     -                NTS  digit
+1088  -1    -3    1089  0     0     -                NTS  floatTail
+1089  -1    1090  1091  0     0     floatTail        NTS  floatDotTail
+1090  -1    -2    1094  0     0     -                NTS  floatExp
+1091  1092  -2    -1    0     0     floatDotTail     TS   "."
+1092  1092  1093  1104  0     0     -                NTS  digit
+1093  -1    -1    1094  0     0     -                NTS  floatExp
+1094  1096  1095  -1    0     0     floatExp         TS   "e"
+1095  1096  -2    -1    0     0     -                TS   "E"
+1096  1097  1097  1099  0     0     -                NTS  floatExpSign
+1097  1098  -3    1104  0     0     -                NTS  digit
+1098  1098  -1    1104  0     0     -                NTS  digit
+1099  -1    1100  -1    0     0     floatExpSign     TS   "+"
+1100  -1    -2    -1    0     0     -                TS   "-"
+1101  -1    1102  -1    97    122   letter           RNG  "a"~"z"
+1102  -1    1103  -1    65    90    -                RNG  "A"~"Z"
+1103  -1    -2    -1    0     0     -                TS   "_"
+1104  -1    -2    -1    48    57    digit            RNG  "0"~"9"
 [END]
 
 [TESTS]
@@ -5081,9 +5102,39 @@ static void tcEmitSigRet(TCType ret) {
 }
 static void tcEmitCallSig(int frame, TCType ret, int variadic) {
 	int i;
-	if (!tcLP64 || variadic || tcCallArgCount[frame] > 32) return;
+	(void)variadic; /* AAPCS64 passes variadic arguments like named ones */
+	if (!tcLP64 || tcCallArgCount[frame] > 32) return;
 	tcEmitSigRet(ret);
 	for (i = 0; i < tcCallArgCount[frame]; i++) putchar(tcCallArgClass[frame][i]);
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcNum64
+ * Description: Read an integer literal (decimal, 0x hex, 0 octal) without suffix as 64 bits, split
+ *              into two 32-bit halves. Computed in 16-bit pieces, so it needs no 64-bit arithmetic
+ *              (qcir runs on 68k too); bits above 64 are dropped.
+ * Parameter:   const char* s                         start of the digits
+ *              const char* e                         end of the digits (before any suffix)
+ *              uint32_t* hi                          upper 32 bits
+ *              uint32_t* lo                          lower 32 bits
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcNum64(const char* s, const char* e, uint32_t* hi, uint32_t* lo) {
+	uint32_t base = 10u, d, a, b;
+	*hi = 0u; *lo = 0u;
+	if (e - s > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { base = 16u; s += 2; }
+	else if (e - s > 1 && s[0] == '0') { base = 8u; s++; }
+	for (; s < e; s++) {
+		if (*s >= '0' && *s <= '9') d = (uint32_t)(*s - '0');
+		else if (*s >= 'a' && *s <= 'f') d = (uint32_t)(*s - 'a' + 10);
+		else if (*s >= 'A' && *s <= 'F') d = (uint32_t)(*s - 'A' + 10);
+		else break;
+		if (d >= base) break;
+		/* (hi:lo) = (hi:lo) * base + d, the low word in two 16-bit halves */
+		a = (*lo & 0xFFFFu) * base + d;
+		b = (*lo >> 16) * base + (a >> 16);
+		*lo = (a & 0xFFFFu) | (b << 16);
+		*hi = *hi * base + (b >> 16);
+	}
 }
 static TCType tcPointerTo(TCType t) { if (t.pointers < 255) t.pointers++; else actionErrors++; return t; }
 static TCType tcPointee(TCType t) { if (t.pointers) t.pointers--; else actionErrors++; return t; }
@@ -7978,7 +8029,12 @@ void tc_type(const char* start, const char* end) {
 	   ("the type text is read in THREE places") -- here ONE place (tc_type)
 	   is enough, because va_list is nowhere treated separately as a
 	   parameter/global special case the way double is. */
-	else if (tcEqSpan(start, we, "va_list")) TC_SET_CURRENT('i', 0);
+	/* LP64: va_list is the address of an AAPCS64 va_list block (see VASTART in qirarm64), so it
+	   needs the full 64-bit register when it is stored or passed to vfprintf and friends. */
+	else if (tcEqSpan(start, we, "va_list")) {
+		TC_SET_CURRENT(tcLP64 ? 'v' : 'i', tcLP64 ? 1 : 0);
+		tcBasePointers = tcCurrentType.pointers; /* the pointer level comes from the type itself */
+	}
 	else if (tcEqSpan(start, we, "void")) TC_SET_CURRENT('v', 0);
 	else if (tcEqSpan(start, we, "struct") || tcEqSpan(start, we, "union")) {
 		/* union is kept as a struct (see tc_unionbegin) -- the same lookup,
@@ -8336,11 +8392,7 @@ ROUTINE C tc_vaargend
 void tc_vaargend(const char* start, const char* end) {
 	(void)start; (void)end;
 	if (tcVaApSlot < 0) { tcTypePush(tcMakeType('i', 0)); return; }
-	/* LP64: long long and double arrive by value in their 64-bit slot, not boxed behind a
-	   pointer, so they are read like a pointer-sized value (one load, no indirection). */
-	if (tcLP64 && !tcIsPointer(tcCurrentType) && (tcCurrentType.base == 'q' || tcCurrentType.base == 'd'))
-		printf("VAARG %d p\n", tcVaApSlot);
-	else printf("VAARG %d %c\n", tcVaApSlot, tcTypeTag(tcCurrentType));
+	printf("VAARG %d %c\n", tcVaApSlot, tcTypeTag(tcCurrentType));
 	tcTypePush(tcCurrentType);
 }
 END
@@ -8587,8 +8639,9 @@ void tc_funcbodybegin(const char* start, const char* end) {
 		tcEmitModHeaderIfNeeded();
 		printf("FUNC %s %d %d %d", tcFuncName, tcLocalCount,
 			tcCurrentFuncIndex >= 0 ? tcFunctionIsStatic[tcCurrentFuncIndex] : 0, attrs);
-		/* LP64: type signature (see tcSigClass), not for variadic functions. */
-		if (tcLP64 && !(attrs & TC_FUNC_ATTR_VARIADIC)) {
+		/* LP64: type signature (see tcSigClass); for a variadic function it lists the named
+		   parameters, which tell the backend where va_start begins. */
+		if (tcLP64) {
 			int pi;
 			tcEmitSigRet(tcFuncType);
 			for (pi = 0; pi < tcLocalCount; pi++) putchar(tcSigClass(tcLocalTypes[pi]));
@@ -10017,17 +10070,29 @@ void tc_number(const char* start, const char* end) {
 	   marked 'Z': unsigned in arithmetic ("x < 0U" compares unsigned) and still a null
 	   pointer constant ("p == 0U", "int *p = 0U"). */
 	int hasU = 0;
+	int nL = 0;
 	while (p > start && (p[-1] == 'u' || p[-1] == 'U' || p[-1] == 'l' || p[-1] == 'L')) {
 		if (p[-1] == 'u' || p[-1] == 'U') hasU = 1;
+		else nL++;
 		p--;
 	}
 	if (end - start == 4 && start[0] == 't') { printf("PUSH 1\n"); tcTypePush4('b', 0, 0, 0); }
 	else if (end - start == 5 && start[0] == 'f') { printf("PUSH 0\n"); tcTypePush4('b', 0, 0, 0); }
 	else {
-		int32_t value = tcNum(start, end);
-		if (hasU || value < 0) base = 'u';
-		printf("PUSH %d\n", (int)value);
-		tcTypePush4(value == 0 ? (hasU ? 'Z' : 'z') : base, 0, 0, 0);
+		/* 64-bit constant (2026-12-05): a value that does not fit into 32 bits (it used to be
+		   cut silently), an "LL" suffix, or in LP64 an "L" suffix -> PUSHQ hi lo, type long long.
+		   unsigned 64-bit values are long long too until QCC has an unsigned 64-bit type. */
+		uint32_t hi, lo;
+		tcNum64(start, p, &hi, &lo);
+		if (hi != 0 || nL >= 2 || (tcLP64 && nL == 1)) {
+			printf("PUSHQ %u %u\n", (unsigned)hi, (unsigned)lo);
+			tcTypePush4('q', 0, 0, 0);
+		} else {
+			int32_t value = tcNum(start, end);
+			if (hasU || value < 0) base = 'u';
+			printf("PUSH %d\n", (int)value);
+			tcTypePush4(value == 0 ? (hasU ? 'Z' : 'z') : base, 0, 0, 0);
+		}
 	}
 }
 END
