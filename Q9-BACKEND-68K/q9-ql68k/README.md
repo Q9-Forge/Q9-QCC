@@ -1,5 +1,7 @@
 # q9-ql68k – ROF linker for 68k modules
 
+[Deutsch](README_de.md)
+
 `ql68k` (source `src/ql68.c`, program name `ql68`) is the linker of the Q9
 tool chain. It reads ROF object files and libraries and produces a loadable
 68k module, or a raw binary image.
@@ -141,8 +143,10 @@ directly and have no bias; raw output has no bias either.
 - Remote data (`vsect remote`) is exempt; it is placed after all other data.
 - Capacities: 256 ROFs, 2048 library modules, 32768 symbols with 1 MiB of
   names, 16384 pointers per list, 1024 jump-table entries, 1024 arguments.
-  Input buffer 32 MiB on the host and 4 MiB on the target, output buffer
-  32 MiB / 2 MiB.
+  Input and output use lazy 4 KiB blocks, with a 32 MiB virtual limit on
+  both host and target. Only touched blocks consume heap memory. The block
+  pointer tables are static; input and output payloads are not part of the
+  module data area.
 
 ## ROF format facts
 
