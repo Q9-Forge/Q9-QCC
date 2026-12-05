@@ -38,6 +38,9 @@ entries stay **silent**.
 | 31 | Pointer cast to `long long` | `(long long)p` | message "cannot cast a pointer to long long"; workaround `memcpy(&v, &p, sizeof(p))` | reported |
 | 32 | `long long` and `double` parameters and results go through globals | `static int f(long long v)` in two object files of one program | `qlarm64: duplicate global symbol: __llArg_0` (also `__dblArg_N`, `__llRet`); the globals also make such functions non-reentrant. Workaround: pass a pointer | reported |
 | 33 | ARM64: variadic `long long`/`double` in two conventions | `printf("%lld", x)` | an external call (`CALLEXT`) passes the value in its 8-byte slot (a `double` in a general register, AAPCS64 wants `v0`), but `va_arg(ap, long long)` expects QCC's internal pointer and dereferences the value | **silent** |
+| 34 | Address constant in an initializer | `int v; int *p = &v;`, `int *q = &t[1];`, `int *r = t;`, `fnptr f = add;`, also in array and structure initializers | `file:line: syntax error near '= &v;'`; only string literals are accepted. Found by the mixed ABI test (`Q9-BACKEND-ARM64/tests/abi_mixed`, case `idref_data`) | reported |
+| 35 | ARM64: pointer initialized with a string literal stays null | `static const char *s = "xyz";` | the string goes to `.data`, `s` to `.bss` without a relocation, so `s` is a null pointer at run time (with the MMU off, `s[2]` reads 0 instead of `'z'`). Found by the mixed ABI test, case `private_data` | **silent** |
+| 36 | ARM64: narrow parameters are not extended by the callee | `int f(signed char c, short s)` called from clang code | AAPCS64 leaves the upper bits of a narrow argument unspecified, so the callee must sign- or zero-extend it; QCC uses the whole register: `-5` arrives as `251`, `-300` as `65236`. Found by the mixed ABI test, case `narrow_args` | **silent** |
 
 ## Notes
 
