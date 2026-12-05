@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.63
+ * Version:     0.64
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -39,6 +39,8 @@
  * 26-12-03| 0.62| push() stores a W register as its X register: no stale upper half when a | ada
  *         |     | slot is popped as 64 bits, e.g. a NULL compare (KNOWN_BUGS 25)           |
  * 26-12-05| 0.63| Q2P/P2Q (LP64 casts between long and pointers) as no-ops                 | cla
+ * 26-12-05| 0.64| LP64 type signature on FUNC and calls: doubles in d0..d7, integers and   | cla
+ *         |     | pointers in x0..x7, the rest on the stack; double results in d0          |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -278,6 +280,9 @@ typedef struct {
 	int conv;     /* 0=std, 2=interrupt, 4=trap, 6=naked */
 	int isDriver;
 	int hashNext;
+	/* LP64 type signature "R:A1A2..." (R return, Ai arguments: i int, q 64-bit int, p pointer,
+	   d double), or NULL. With a signature double arguments and results use d0..d7. */
+	const char* sig;
 } Function;
 
 #define INIT_SCALAR 1 /* GINIT: element index + int value */
@@ -745,13 +750,17 @@ static void pass1Collect(const char* path) {
 		} else if (strcmp(op, "FUNC") == 0) {
 			Function fn;
 			int existing;
-			if (open || argc < 2 || argc > 4) fatal("invalid FUNC");
+			if (open || argc < 2 || argc > 5) fatal("invalid FUNC");
 			existing = findFunction(args[0]);
 			if (existing >= 0 && !funcs[existing].declOnly) fatal("duplicate function");
 			memset(&fn, 0, sizeof(fn));
 			fn.name = existing >= 0 ? funcs[existing].name : arenaStrdup(&permArena, args[0]);
 			fn.nargs = number(args[1], line);
 			fn.isStatic = argc >= 3 && number(args[2], line) != 0;
+			if (argc >= 4 && strchr(args[argc - 1], ':') != NULL) {
+				fn.sig = arenaStrdup(&permArena, args[argc - 1]);
+				argc--;
+			}
 			if (argc == 4) {
 				const char* a = args[3];
 				if (strcmp(a, "interrupt") == 0) fn.conv = FUNC_ATTR_CONV_INTERRUPT;
@@ -842,6 +851,7 @@ static void emitFpOffsetAddr(FILE* o, const char* xdst, int off) {
 
 static int paramSaveBytes(const Function* f) {
 	if (f->isVariadic) return 0; /* x0..x7 saved contiguously above [x29,#16] */
+	if (f->sig != NULL) return f->nargs * 16; /* every parameter copied into its own slot */
 	{
 		int savedRegs = f->nargs < 8 ? f->nargs : 8;
 		return savedRegs * 16;
@@ -861,6 +871,7 @@ static int slotByteOffset(int n, const Function* f, int line) {
 		   - Non-variadic functions save x0..x(min(nargs,8)-1) below x29 and read
 		     args >= 8 from [x29, #16 + 8*(n-8)]. */
 		if (f->isVariadic) return 16 + 8 * n;
+		if (f->sig != NULL) return -16 * (n + 1);
 		if (n >= 8) return 16 + 8 * (n - 8);
 		return -16 * (n + 1);
 	}
@@ -1025,12 +1036,72 @@ static int arrayOffset(const Function* f, int wanted, int* isChar, int line) {
 #define CALL_RET_PTR    1
 #define CALL_RET_DOUBLE 2
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    findSig
+ * Description: Return the LP64 type signature of an IR instruction: the operand that contains ':'.
+ * Parameter:   const Instr* x                        instruction
+ * Return:      const char*                           signature, NULL if there is none
+ *-------------------------------------------------------------------------------------------------*/
+static const char* findSig(const Instr* x) {
+	int i;
+	for (i = 0; i < x->argc && i < MAX_ARGS; i++) if (strchr(x->args[i], ':') != NULL) return x->args[i];
+	return NULL;
+}
+
+/* Number of AAPCS64 argument registers of each class (x0..x7, d0..d7). */
+#define AAPCS_ARG_REGS 8
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitSigCall
+ * Description: AAPCS64 call with a type signature: integers and pointers go to x0..x7, doubles to
+ *              d0..d7, the rest in argument order to 8-byte stack slots. The IR arguments lie in
+ *              16-byte slots, the last argument on top.
+ * Parameter:   FILE* o                               output file
+ *              const char* fullSymOrNull             callee symbol, NULL for an indirect call
+ *              int n                                 number of arguments
+ *              const char* sig                       signature "R:A1A2..."
+ * Return:      int                                   return kind (CALL_RET_*)
+ *-------------------------------------------------------------------------------------------------*/
+static int emitSigCall(FILE* o, const char* fullSymOrNull, int n, const char* sig) {
+	const char* cls = strchr(sig, ':') + 1;
+	int ngrn = 0, nsrn = 0, nstack = 0, ai, stackPad;
+	for (ai = 0; ai < n; ai++) {
+		if (cls[ai] == 'd') { if (nsrn < AAPCS_ARG_REGS) nsrn++; else nstack++; }
+		else { if (ngrn < AAPCS_ARG_REGS) ngrn++; else nstack++; }
+	}
+	stackPad = ((nstack * 8) + 15) & ~15;
+	if (fullSymOrNull == NULL) {
+		int ptrOff = n * 16;
+		if (ptrOff <= 32760) fprintf(o, "\tldr\tx12,[sp,#%d]\n", ptrOff);
+		else { emitMovImm32(o, "w10", (unsigned int)ptrOff); fputs("\tldr\tx12,[sp,x10]\n", o); }
+	}
+	emitSubSp(o, stackPad);
+	ngrn = nsrn = nstack = 0;
+	for (ai = 0; ai < n; ai++) {
+		int off = stackPad + (n - 1 - ai) * 16;
+		if (cls[ai] == 'd' && nsrn < AAPCS_ARG_REGS) fprintf(o, "\tldr\td%d,[sp,#%d]\n", nsrn++, off);
+		else if (cls[ai] != 'd' && ngrn < AAPCS_ARG_REGS) fprintf(o, "\tldr\tx%d,[sp,#%d]\n", ngrn++, off);
+		else { fprintf(o, "\tldr\tx9,[sp,#%d]\n\tstr\tx9,[sp,#%d]\n", off, nstack * 8); nstack++; }
+	}
+	if (fullSymOrNull == NULL) fputs("\tblr\tx12\n", o);
+	else fprintf(o, "\tbl\t%s\n", fullSymOrNull);
+	emitAddSp(o, stackPad + (n + (fullSymOrNull == NULL ? 1 : 0)) * 16);
+	return sig[0] == 'd' ? CALL_RET_DOUBLE : (sig[0] == 'p' || sig[0] == 'q') ? CALL_RET_PTR : CALL_RET_INT;
+}
+
 /* Unified Standard AAPCS64 call emitter (used for CALL, CALLP, CALLIND, CALLINDP, CALLEXT*). */
-static void emitAapcsCall(FILE* o, const char* fullSymOrNull, int n, int retKind) {
+static void emitAapcsCall(FILE* o, const char* fullSymOrNull, int n, int retKind, const char* sig) {
 	int isIndirect = (fullSymOrNull == NULL);
 	int ai;
 	int stackArgs = n > 8 ? (n - 8) : 0;
 	int stackPad = ((stackArgs * 8) + 15) & ~15;
+	if (sig != NULL && (int)strlen(strchr(sig, ':') + 1) == n) {
+		retKind = emitSigCall(o, fullSymOrNull, n, sig);
+		if (retKind == CALL_RET_DOUBLE) { fputs("\tfmov\tx0,d0\n", o); push(o, "x0"); }
+		else if (retKind == CALL_RET_PTR) push(o, "x0");
+		else push(o, "w0");
+		return;
+	}
 
 	if (isIndirect) {
 		int ptrOff = n * 16;
@@ -1098,7 +1169,18 @@ static void emitFunction(FILE* o, Function* f) {
 		}
 		fputs("\tstp\tx29,x30,[sp,#-16]!\n\tmov\tx29,sp\n", o);
 		emitSubSp(o, f->frameBytes);
-		if (!f->isVariadic) {
+		if (!f->isVariadic && f->sig != NULL && (int)strlen(strchr(f->sig, ':') + 1) == f->nargs) {
+			/* Signature: x0..x7 and d0..d7 by class, stack arguments in order from [x29,#16]. */
+			const char* cls = strchr(f->sig, ':') + 1;
+			int ai, ngrn = 0, nsrn = 0, nstack = 0;
+			for (ai = 0; ai < f->nargs; ai++) {
+				char regName[8];
+				if (cls[ai] == 'd' && nsrn < AAPCS_ARG_REGS) sprintf(regName, "d%d", nsrn++);
+				else if (cls[ai] != 'd' && ngrn < AAPCS_ARG_REGS) sprintf(regName, "x%d", ngrn++);
+				else { emitLoadFpSlot(o, "", "x9", 16 + 8 * nstack++); strcpy(regName, "x9"); }
+				emitStoreFpSlot(o, "", regName, -16 * (ai + 1));
+			}
+		} else if (!f->isVariadic) {
 			int ai;
 			int savedRegs = f->nargs < 8 ? f->nargs : 8;
 			for (ai = 0; ai < savedRegs; ai++) {
@@ -1548,12 +1630,12 @@ static void emitFunction(FILE* o, Function* f) {
 		} else if ((strcmp(op, "JZ") == 0 || strcmp(op, "JNZ") == 0) && x->argc == 1) {
 			pop(o, "w0");
 			fprintf(o, "\tcb%s\tw0,%stc_%s\n", strcmp(op, "JZ") == 0 ? "z" : "nz", pfx, x->args[0]);
-		} else if ((strcmp(op, "CALL") == 0 || strcmp(op, "CALLP") == 0) && x->argc == 2) {
+		} else if ((strcmp(op, "CALL") == 0 || strcmp(op, "CALLP") == 0) && (x->argc == 2 || x->argc == 3)) {
 			char fullSym[128];
 			int n = number(x->args[1], x->line);
 			if (findFunction(x->args[0]) < 0) fatal("unknown function");
 			sprintf(fullSym, "%s%s", fpfx, x->args[0]);
-			emitAapcsCall(o, fullSym, n, strcmp(op, "CALLP") == 0 ? CALL_RET_PTR : CALL_RET_INT);
+			emitAapcsCall(o, fullSym, n, strcmp(op, "CALLP") == 0 ? CALL_RET_PTR : CALL_RET_INT, findSig(x));
 		} else if (strcmp(op, "PUSHFN") == 0 && x->argc == 1) {
 			char fullSym[128];
 			if (findFunction(x->args[0]) < 0) fatal("unknown function in PUSHFN");
@@ -1565,19 +1647,20 @@ static void emitFunction(FILE* o, Function* f) {
 			sprintf(fullSym, "%s%s", pfx, x->args[0]);
 			emitCodeSymAddr(o, "x0", fullSym);
 			push(o, "x0");
-		} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && x->argc == 1) {
+		} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && (x->argc == 1 || x->argc == 2)) {
 			int n = number(x->args[0], x->line);
-			emitAapcsCall(o, NULL, n, strcmp(op, "CALLINDP") == 0 ? CALL_RET_PTR : CALL_RET_INT);
+			emitAapcsCall(o, NULL, n, strcmp(op, "CALLINDP") == 0 ? CALL_RET_PTR : CALL_RET_INT, findSig(x));
 		} else if ((strcmp(op, "CALLEXT") == 0 || strcmp(op, "CALLEXTP") == 0 || strcmp(op, "CALLEXTD") == 0) &&
-		           (x->argc == 3 || x->argc == 4)) {
+		           (x->argc >= 3 && x->argc <= 5)) {
 			char fullSym[128];
 			int n = number(x->args[1], x->line);
 			int rk = strcmp(op, "CALLEXTD") == 0 ? CALL_RET_DOUBLE :
 			         strcmp(op, "CALLEXTP") == 0 ? CALL_RET_PTR : CALL_RET_INT;
 			sprintf(fullSym, "%s%s", pfx, x->args[0]);
-			emitAapcsCall(o, fullSym, n, rk);
+			emitAapcsCall(o, fullSym, n, rk, findSig(x));
 		} else if (strcmp(op, "RET") == 0 || strcmp(op, "RETP") == 0) {
 			if (strcmp(op, "RETP") == 0) pop(o, "x0"); else pop(o, "w0");
+			if (f->sig != NULL && f->sig[0] == 'd') fputs("\tfmov\td0,x0\n", o);
 			if (f->conv == FUNC_ATTR_CONV_NAKED) {
 				fputs("\tret\n", o);
 			} else if (f->isVariadic) {

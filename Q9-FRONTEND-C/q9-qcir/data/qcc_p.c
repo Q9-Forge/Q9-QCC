@@ -540,6 +540,8 @@ static char tcCallArgWidth[64][32]; /* only needed for CALLEXT/CALLEXTP:
                                         '4' (everything else) -- basis for the
                                         sticky spill model in the backend, see there. */
 static int  tcCallFnSig[64];        /* >=0: indirect call via this signature; -1: normal call */
+/* LP64: register class per argument for the call signature ('i', 'q', 'p', 'd'), see tcSigClass. */
+static char tcCallArgClass[64][32];
 static char tcCallSavedAdd[64];
 static char tcCallSavedMul[64];
 static char tcCallSavedRel0[64];
@@ -1300,6 +1302,36 @@ static void tcLP64DoubleLong(TCType* left, TCType* right) {
 	if (!tcLP64) return;
 	if (tcIsDouble(*left) && tcIsLongLong(*right)) { printf("Q2D\n"); *right = *left; }
 	else if (tcIsLongLong(*left) && tcIsDouble(*right)) { printf("SWAP\nQ2D\nSWAP\n"); *left = *right; }
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcSigClass
+ * Description: LP64 register class of a value for the type signature of FUNC and calls: 'd' for
+ *              double (d0..d7), 'q' for a 64-bit integer, 'p' for pointers, function pointers and
+ *              structures (passed by address), 'i' for everything else.
+ * Parameter:   TCType t                              type
+ * Return:      char                                  class letter
+ *-------------------------------------------------------------------------------------------------*/
+static char tcSigClass(TCType t) {
+	if (tcIsPointer(t) || tcIsFnPtr(t) || t.base == 's') return 'p';
+	if (t.base == 'd') return 'd';
+	if (t.base == 'q') return 'q';
+	return 'i';
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcEmitCallSig
+ * Description: LP64: append the type signature " R:A1A2..." of a call to the current IR line.
+ *              Nothing in ILP32, for variadic callees (they keep every argument in x registers)
+ *              and for more than 32 arguments.
+ * Parameter:   int frame                             call frame
+ *              TCType ret                            return type
+ *              int variadic                          1 if the callee is variadic
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcEmitCallSig(int frame, TCType ret, int variadic) {
+	int i;
+	if (!tcLP64 || variadic || tcCallArgCount[frame] > 32) return;
+	printf(" %c:", tcSigClass(ret));
+	for (i = 0; i < tcCallArgCount[frame]; i++) putchar(tcCallArgClass[frame][i]);
 }
 static TCType tcPointerTo(TCType t) { if (t.pointers < 255) t.pointers++; else actionErrors++; return t; }
 static TCType tcPointee(TCType t) { if (t.pointers) t.pointers--; else actionErrors++; return t; }
@@ -4755,8 +4787,15 @@ void tc_funcbodybegin(const char* start, const char* end) {
 			else if (strcmp(tcFunctionConvention[tcCurrentFuncIndex], "driver") == 0) attrs |= TC_FUNC_ATTR_DRIVER;
 		}
 		tcEmitModHeaderIfNeeded();
-		printf("FUNC %s %d %d %d\n", tcFuncName, tcLocalCount,
+		printf("FUNC %s %d %d %d", tcFuncName, tcLocalCount,
 			tcCurrentFuncIndex >= 0 ? tcFunctionIsStatic[tcCurrentFuncIndex] : 0, attrs);
+		/* LP64: type signature (see tcSigClass), not for variadic functions. */
+		if (tcLP64 && !(attrs & TC_FUNC_ATTR_VARIADIC)) {
+			int pi;
+			printf(" %c:", tcSigClass(tcFuncType));
+			for (pi = 0; pi < tcLocalCount; pi++) putchar(tcSigClass(tcLocalTypes[pi]));
+		}
+		printf("\n");
 	}
 	/* UNPACK DOUBLE PARAMETERS (2026-09-16). The slot holds an address
 	   (see tc_param). Here -- and only here -- it becomes a normal local
@@ -8519,6 +8558,7 @@ void tc_arg(const char* start, const char* end) {
 	     regardless of whether this call is external at all: harmless, it is
 	     read out in tc_call only for an external call. */
 	  if (n < 32) tcCallArgWidth[tcCallDepth - 1][n] = tcIsDouble(got) ? (char)56 : (char)52;
+	  if (n < 32) tcCallArgClass[tcCallDepth - 1][n] = tcSigClass(got);
 	  /* DOUBLE BY VALUE -- BUT ONLY FOR INTERNAL CALLS (2026-09-17).
 	     Eight bytes do not fit into a slot (four bytes in the frame). As with
 	     a struct argument the value therefore goes into a global buffer, and
@@ -8603,7 +8643,9 @@ void tc_call(const char* start, const char* end) {
 		if (tcFnSigNargs[sig] >= 0 && tcFnSigNargs[sig] != tcCallArgCount[frame]) {
 			actionErrors++; tcErrAt(start); fprintf(stderr, "wrong argument count (expected %d, got %d)\n", tcFnSigNargs[sig], tcCallArgCount[frame]);
 		}
-		printf("CALLIND%s %d\n", TC_RET_WIDE(tcFnSigRet[sig]) ? "P" : "", tcCallArgCount[frame]);
+		printf("CALLIND%s %d", TC_RET_WIDE(tcFnSigRet[sig]) ? "P" : "", tcCallArgCount[frame]);
+		tcEmitCallSig(frame, tcFnSigRet[sig], 0);
+		printf("\n");
 		tcTypePush(tcFnSigRet[sig]);
 		return;
 	}
@@ -8646,6 +8688,7 @@ void tc_call(const char* start, const char* end) {
 			   left free is NEVER filled by a later smaller argument). */
 			{ int wi; int wn = tcCallArgCount[frame]; if (wn > 32) wn = 32;
 			  for (wi = 0; wi < wn; wi++) putchar(tcCallArgWidth[frame][wi]); }
+			tcEmitCallSig(frame, tcFunctionReturnTypes[f], tcFunctionIsVariadic[f]);
 			printf("\n");
 		} else {
 			/* VAREVERSE (2026-09-23): own variadic function definition, not extern.
@@ -8668,7 +8711,9 @@ void tc_call(const char* start, const char* end) {
 			   it maps CALL arguments by call index (newlocals[k]) anyway,
 			   regardless of the raw stack order. */
 			if (tcFunctionIsVariadic[f]) printf("VAREVERSE %d\n", tcCallArgCount[frame]);
-			printf("%s %s %d\n", TC_RET_WIDE(tcFunctionReturnTypes[f]) ? "CALLP" : "CALL", tcCallName[frame], tcCallArgCount[frame]);
+			printf("%s %s %d", TC_RET_WIDE(tcFunctionReturnTypes[f]) ? "CALLP" : "CALL", tcCallName[frame], tcCallArgCount[frame]);
+			tcEmitCallSig(frame, tcFunctionReturnTypes[f], tcFunctionIsVariadic[f]);
+			printf("\n");
 		}
 		/* A double function returns the ADDRESS of its return buffer (see
 		   tc_return) -- here it becomes a value again. That happens IMMEDIATELY
@@ -9371,7 +9416,9 @@ void tc_indcall(const char* start, const char* end) {
 	if (tcFnSigNargs[sig] >= 0 && tcFnSigNargs[sig] != tcCallArgCount[frame]) {
 		tcErrAt(start); fprintf(stderr, "wrong argument count (expected %d, got %d)\n", tcFnSigNargs[sig], tcCallArgCount[frame]); actionErrors++;
 	}
-	printf("CALLIND%s %d\n", TC_RET_WIDE(tcFnSigRet[sig]) ? "P" : "", tcCallArgCount[frame]);
+	printf("CALLIND%s %d", TC_RET_WIDE(tcFnSigRet[sig]) ? "P" : "", tcCallArgCount[frame]);
+		tcEmitCallSig(frame, tcFnSigRet[sig], 0);
+		printf("\n");
 	tcTypePush(tcFnSigRet[sig]);
 }
 
