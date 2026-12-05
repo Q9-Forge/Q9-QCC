@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.52
+ * Version:     0.53
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -43,6 +43,8 @@
  *         |     | (not for variadic functions)                                             |
  * 26-12-05| 0.52| LP64: structures by value in the type signature (A/B up to 16 bytes,     | cla
  *         |     | E..H HFA of doubles, M<size> returned in memory)                         |
+ * 26-12-05| 0.53| Address constants as global pointer initializers (&v, &t[i], array or    | cla
+ *         |     | function name), LP64 only so far                                         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -396,7 +398,11 @@ staticKw  = "static" .
    produce unused garbage. tc_globalend recognizes/decodes the literal
    itself by scanning the raw text (see there), just as for
    globalNumber/globalBool. */
-globalInit = globalValue | initList | globalStringInit .
+globalInit = globalValue | initList | globalStringInit | globalAddrInit .
+/* Address constant (2026-12-05): "&v", "&t[3]", an array name or a function name as the
+   initializer of a global pointer. Read from the raw text by tcGlobalOne, like the other forms;
+   supported in LP64 (Q9-ARM64) so far. */
+globalAddrInit = [ "&" ] ident [ "[" constSize "]" ] .
 globalStringInit = "\042" { character } "\042" .
 /* Array size as a constant expression ("char buf[64 + 40];") -- common
    in C and used 16 times in the bootstrap target. The expression is

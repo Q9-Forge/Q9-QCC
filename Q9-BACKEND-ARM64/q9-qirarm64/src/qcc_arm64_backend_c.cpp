@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.65
+ * Version:     0.66
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -44,6 +44,8 @@
  * 26-12-05| 0.65| Structures by value after AAPCS64 (x/d registers, stack, x8 result       | cla
  *         |     | buffer); arrays of 8 bytes or more 8-byte aligned (MMU off: unaligned    |
  *         |     | 64-bit accesses fault)                                                   |
+ * 26-12-05| 0.66| Scalar pointers initialized with an address go to .data (were null in    | cla
+ *         |     | .bss); GINITADDR with byte offset and function targets                   |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -488,6 +490,19 @@ static int globalElemSize(const Global* g) {
    with 64-bit loads, and with the MMU off an unaligned 64-bit access faults. */
 #define ARRAY_MIN_ALIGN 8
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    globalHasInit
+ * Description: True if a global goes to .data: an array with initializers, a scalar with a
+ *              non-zero value, or a scalar pointer initialized with an address (GINITADDR,
+ *              e.g. static const char *s = "xyz") -- the latter used to land in .bss as null.
+ * Parameter:   const Global* g                       global
+ * Return:      int                                   1 if initialized
+ *-------------------------------------------------------------------------------------------------*/
+static int globalHasInit(const Global* g) {
+	if (g->isArray) return g->hasGinit;
+	return g->initialValue != 0 || g->hasGinit;
+}
+
 static int globalAlignP2(const Global* g) {
 	int p2;
 	if (g->isChar) p2 = 0;
@@ -709,7 +724,7 @@ static void pass1Collect(const char* path) {
 		} else if (strcmp(op, "GINITADDR") == 0) {
 			int gi, idx;
 			GInitNode* node;
-			if (argc != 3) fatal("invalid GINITADDR");
+			if (argc != 3 && argc != 4) fatal("invalid GINITADDR");
 			gi = findGlobal(args[0]);
 			if (gi < 0) fatal("GINITADDR for unknown global variable");
 			idx = number(args[1], line);
@@ -720,6 +735,7 @@ static void pass1Collect(const char* path) {
 			node->kind = INIT_ADDR;
 			node->idx = idx;
 			node->sym = arenaStrdup(&permArena, args[2]);
+			node->val = argc == 4 ? number(args[3], line) : 0; /* byte offset into the target */
 			appendGlobalInit(&globals[gi], node);
 		} else if (strcmp(op, "MODHEADER") == 0) {
 			int ai;
@@ -1861,7 +1877,7 @@ static void assignQ9DataOffsets(int* idataBytesOut, int* totalBytesOut) {
 		Global* g = &globals[gi];
 		int align, sz;
 		if (g->declOnly) continue;
-		if (!((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0))) continue;
+		if (!(globalHasInit(g))) continue;
 		align = 1 << globalAlignP2(g);
 		sz = globalElemSize(g) * g->length;
 		off = (off + align - 1) & ~(align - 1);
@@ -1875,7 +1891,7 @@ static void assignQ9DataOffsets(int* idataBytesOut, int* totalBytesOut) {
 		Global* g = &globals[gi];
 		int align, sz;
 		if (g->declOnly) continue;
-		if ((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0)) continue;
+		if (globalHasInit(g)) continue;
 		align = 1 << globalAlignP2(g);
 		sz = globalElemSize(g) * g->length;
 		off = (off + align - 1) & ~(align - 1);
@@ -1934,6 +1950,7 @@ static void emitInitializedArray(FILE* o, const Global* g) {
 				}
 			} else if (nd->kind == INIT_ADDR && nd->idx >= 0 && nd->idx < g->length) {
 				syms[nd->idx] = nd->sym;
+				vals[nd->idx] = nd->val;
 			}
 		}
 		for (e = 0; e < g->length; e++) {
@@ -1941,8 +1958,10 @@ static void emitInitializedArray(FILE* o, const Global* g) {
 				int tgi = findGlobal(syms[e]);
 				char tsym[128];
 				if (tgi >= 0) formatGlobalSym(tsym, &globals[tgi]);
+				else if (findFunction(syms[e]) >= 0) sprintf(tsym, "%s%s", funcSymPrefix(), syms[e]);
 				else sprintf(tsym, "%stc_g_%s", pfx, syms[e]);
-				fprintf(o, "\t.quad\t%s\n", tsym);
+				if (vals[e] != 0) fprintf(o, "\t.quad\t%s+%d\n", tsym, vals[e]);
+				else fprintf(o, "\t.quad\t%s\n", tsym);
 			} else {
 				fprintf(o, "\t.%s\t%d\n",
 					g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long",
@@ -1960,7 +1979,7 @@ static void emitGlobals(FILE* o) {
 	for (gi = 0; gi < globalCount; gi++) {
 		Global* g = &globals[gi];
 		if (g->declOnly) continue;
-		if ((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0)) {
+		if (globalHasInit(g)) {
 			hasData = 1;
 		} else {
 			hasBss = 1;
@@ -1971,7 +1990,7 @@ static void emitGlobals(FILE* o) {
 		for (gi = 0; gi < globalCount; gi++) {
 			Global* g = &globals[gi];
 			if (g->declOnly) continue;
-			if ((!g->isArray && g->initialValue == 0) || (g->isArray && !g->hasGinit)) {
+			if (!globalHasInit(g)) {
 				if (!g->isStatic) fprintf(o, "\t.globl\t_tc_g_%s\n", g->name);
 				fprintf(o, "\t.zerofill\t__DATA,__bss,_tc_g_%s,%d,%d\n", g->name,
 					globalElemSize(g) * g->length, globalAlignP2(g));
@@ -1982,12 +2001,12 @@ static void emitGlobals(FILE* o) {
 			for (gi = 0; gi < globalCount; gi++) {
 				Global* g = &globals[gi];
 				if (g->declOnly) continue;
-				if ((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0)) {
+				if (globalHasInit(g)) {
 					int p2 = globalAlignP2(g);
 					if (p2 > 0) fprintf(o, "\t.p2align\t%d\n", p2);
 					if (!g->isStatic) fprintf(o, "\t.globl\t_tc_g_%s\n", g->name);
 					fprintf(o, "_tc_g_%s:\n", g->name);
-					if (!g->isArray) {
+					if (!g->isArray && !g->hasGinit) {
 						fprintf(o, "\t.%s\t%d\n",
 							g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long",
 							g->initialValue);
@@ -2004,14 +2023,14 @@ static void emitGlobals(FILE* o) {
 			for (gi = 0; gi < globalCount; gi++) {
 				Global* g = &globals[gi];
 				if (g->declOnly) continue;
-				if ((g->isArray && g->hasGinit) || (!g->isArray && g->initialValue != 0)) {
+				if (globalHasInit(g)) {
 					int p2 = globalAlignP2(g);
 					char gsym[128];
 					formatGlobalSym(gsym, g);
 					if (p2 > 0) fprintf(o, "\t.p2align\t%d\n", p2);
 					if (!g->isStatic) fprintf(o, "\t.globl\t%s\n", gsym);
 					fprintf(o, "// x28+%d\n%s:\n", g->q9DataOff, gsym);
-					if (!g->isArray) {
+					if (!g->isArray && !g->hasGinit) {
 						fprintf(o, "\t.%s\t%d\n",
 							g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long",
 							g->initialValue);
@@ -2026,7 +2045,7 @@ static void emitGlobals(FILE* o) {
 			for (gi = 0; gi < globalCount; gi++) {
 				Global* g = &globals[gi];
 				if (g->declOnly) continue;
-				if ((!g->isArray && g->initialValue == 0) || (g->isArray && !g->hasGinit)) {
+				if (!globalHasInit(g)) {
 					int p2 = globalAlignP2(g);
 					char gsym[128];
 					formatGlobalSym(gsym, g);
