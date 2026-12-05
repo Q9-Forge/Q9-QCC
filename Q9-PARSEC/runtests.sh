@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.48
+# Version:     0.49
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -32,6 +32,7 @@
 #         |     | unsigned short, globals, parameters, casts and returns                   |
 # 26-12-05| 0.48| float is a 4-byte type: sizeof, layout, rounding of stores, casts and    | cla
 #         |     | returns, initialized globals                                             |
+# 26-12-05| 0.49| Structure assignment through a pointer or an index (KNOWN_BUGS 22)       | cla
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -499,6 +500,13 @@ if command -v python3 >/dev/null 2>&1; then
 		# not belong to the chain (bracket depth).
 		tc_check 'struct S{int a;}; int main(){ struct S t[2]; int i; i=1; t[1].a=7; putint(t[i].a); }' '7'
 		tc_check 'struct S{int a;}; int main(){ struct S t[2]; struct S *p; t[1].a=7; p=t; putint(p[1].a); }' '7'
+		# KNOWN_BUGS 22 (2026-12-05): structure assignment through a pointer, an index on a pointer
+		# and a pointer to an embedded structure copies the whole structure. Before, one 4-byte
+		# store wrote the source ADDRESS (results like 104854000). 68k simulator only: qccvm keeps
+		# typed cells and cannot model the byte copy.
+		tc_check68 'struct S{int a; int c; int b;}; int main(){ struct S s; struct S t; struct S *p; s.a=1; s.c=2; s.b=3; t.a=0; t.c=0; t.b=0; p=&t; *p = s; putint(t.a*100+t.c*10+t.b); }' '123'
+		tc_check68 'struct S{int a; int b;}; int main(){ struct S arr[3]; struct S s; struct S *q; int i; s.a=4; s.b=5; arr[2].a=0; arr[2].b=0; arr[1].a=9; q=arr; i=2; q[i] = s; putint(arr[2].a*10+arr[2].b+arr[1].a*100); }' '945'
+		tc_check68 'struct I{int x; int y;}; struct O{int k; struct I in;}; int main(){ struct O o; struct O *p; struct I v; v.x=6; v.y=7; o.k=1; p=&o; p->in = v; putint(p->in.x*10+p->in.y+o.k*100); }' '167'
 		tc_check 'struct S{int t[3];}; int main(){ struct S s; struct S *p; s.t[1]=7; p=&s; putint(p->t[1]); }' '7'
 		tc_check 'struct S{int i;}; int main(){ int t[3]; struct S s; s.i=1; t[1]=7; putint(t[s.i]); }' '7'
 		# CHAINED MEMBER ACCESS, now EMITTED (2026-09-16). "p->n->v" is the idiom

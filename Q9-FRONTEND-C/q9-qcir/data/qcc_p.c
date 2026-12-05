@@ -8279,7 +8279,8 @@ void tc_target(const char* start, const char* end) {
 			if (!tcIsPointer(tcTargetType) && tcTargetType.base == 'v') {
 				tcErrAt(start); fprintf(stderr, "cannot dereference void*\n"); actionErrors++; tcTargetType = tcMakeType('i', 0);
 			}
-			tcTargetIndirect = 1; printf("LOADGP %s\nPTRINDEX %c\n", tcTargetGlobal, tcTypeTag(tcTargetType));
+			/* Element stride: a structure element moves by its size (KNOWN_BUGS 22). */
+			tcTargetIndirect = 1; printf("LOADGP %s\n", tcTargetGlobal); tcEmitElemIndexStep(tcTargetType);
 		} else if (!!tcGlobalArrayLen[global] != tcTargetIsArray) { tcErrAt(start); fprintf(stderr, "array index mismatch\n"); actionErrors++; }
 	} else if (tcTargetSlot >= 0 && tcTargetIsArray && tcLocalArrayLen[tcTargetSlot]) {
 		tcCheckNDIndex(tcLocalArrayNDims[tcTargetSlot], tcLocalArrayDims[tcTargetSlot], tcCountTopIndexes(nameEnd, end));
@@ -8301,7 +8302,7 @@ void tc_target(const char* start, const char* end) {
 		if (!tcIsPointer(tcTargetType) && tcTargetType.base == 'v') {
 			tcErrAt(start); fprintf(stderr, "cannot dereference void*\n"); actionErrors++; tcTargetType = tcMakeType('i', 0);
 		}
-		tcTargetIndirect = 1; printf("LOADP %d\nPTRINDEX %c\n", tcTargetSlot, tcTypeTag(tcTargetType));
+		tcTargetIndirect = 1; printf("LOADP %d\n", tcTargetSlot); tcEmitElemIndexStep(tcTargetType);
 	} else if (tcTargetSlot >= 0 && tcTargetIsArray) {
 		tcErrAt(start); fprintf(stderr, "array index mismatch\n"); actionErrors++;
 	}
@@ -8557,6 +8558,24 @@ static void tcAssignStore(int leaveValue) {
 	/* Struct as a whole: not a register value but a copy. Must come BEFORE
 	   the scalar branches -- tcTypeTag('s') returns 'i', which used to produce
 	   a 4-byte store for a larger object. */
+	/* Struct through a pointer or an index ("*p = s", "p[i] = s", "p->inner = s", KNOWN_BUGS 22):
+	   the stack holds the target address below the source address. Both go to the scratch
+	   globals and the whole struct is copied; it used to be a single 4-byte store. */
+	if (tcTargetType.base == 's' && !tcTargetType.pointers && tcTargetIndirect) {
+		int sid = tcTargetType.structId - 1;
+		if (sid < 0 || sid >= tcStructCount) {
+			tcErrAt(parserActionAt); fprintf(stderr, "struct assignment to an unknown struct type\n");
+			actionErrors++; return;
+		}
+		if (leaveValue) {
+			tcErrAt(parserActionAt); fprintf(stderr, "struct assignment inside an expression is not supported\n");
+			actionErrors++; return;
+		}
+		tcDeclStructCopyScratch();
+		printf("STOREGP __structCopySrc\nSTOREGP __structCopyDst\n");
+		tcEmitStructCopyDyn(tcStructByteSizeK[sid], tcStructByteSizeN[sid]);
+		return;
+	}
 	if (tcTargetType.base == 's' && !tcTargetType.pointers && !tcTargetIndirect) {
 		int sid = tcTargetType.structId - 1;
 		if (sid < 0 || sid >= tcStructCount) {
