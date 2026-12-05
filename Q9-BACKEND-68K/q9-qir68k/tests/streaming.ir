@@ -1,3 +1,4 @@
+FUNCDECL external_decl 0
 ;@Q9SRC 10 input.c
 FUNC helper 0 0 0
 GARRAY text c 2 1
@@ -10,6 +11,7 @@ PUSH 2
 STOREL 1
 ;@Q9SRC 15 input.c
 LOADL 1
+CALLEXT isalpha 1 1 4
 RET
 ENDFUNC
 ;@Q9SRC 20 input.c
