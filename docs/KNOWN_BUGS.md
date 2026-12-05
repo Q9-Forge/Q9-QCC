@@ -28,7 +28,6 @@ entries stay **silent**.
 | 19 | Two-dimensional array as a parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` has type `char` instead of `char *` ("argument expects char*, got char") | reported |
 | 20 | `unsigned long long` | `unsigned long long v = 1;` | `FAIL`; `long long` works | **silent** |
 | 21 | `const` in a type name | `sizeof(const char *)`, `sizeof(const char)` | `FAIL`; `sizeof(char *)` works | **silent** |
-| 22 | Structure assignment through an index or a pointer | `a[i] = s;` or `*p = s;` with a structure type | wrong code without a message: the IR stores a single `int` (`PTRINDEX i … STOREIND i`) instead of copying the structure; assignments to a local or global structure are correct | **silent** |
 | 23 | Self-reference inside a structure typedef | `typedef struct N { struct N *next; } N;` | message "unknown struct or union 'N'" | reported |
 | 24 | ARM64: structure size without tail padding | `struct { char *p; int a, b, c; }` | `sizeof` 20 instead of 24 (clang): arrays of such structures differ from the C library and from clang code | **silent** |
 | 26 | `stdlib.h` declares the memory functions without `void *` | `free(p)` with `struct S *p` | message "argument expects char*, got struct S*": `malloc`/`calloc`/`realloc` return `char *`, `free`/`realloc` take `char *` (C89: `void *`) | reported |
@@ -87,6 +86,13 @@ the name.
 
 ## Fixed
 
+- **22 Structure assignment through a pointer or an index** (2026-12-05): `*p = s`, `q[i] = s`
+  with a pointer `q` and `p->inner = s` stored the source address with one 4-byte store instead
+  of copying the structure, and `q[i]` moved by 4 bytes instead of the structure size. tcAssignStore
+  now copies through the scratch globals for every indirect structure target, and indexed targets
+  through a pointer use the element size (tcEmitElemIndexStep). The self-translated qcir had the
+  bug in `tcSizeofIndexStep` (`*t = tcPointee(*t)`). Tests: three `tc_check68` cases in
+  `runtests.sh` (68k simulator; qccvm keeps typed cells and cannot model the byte copy).
 - **30 ARM64 `printf`: no `%l` and no floating point** (2026-12-04): two causes. The Q9-OS
   ARM64 kernel did not enable FP/SIMD for EL0 (`CPACR_EL1.FPEN`), so every `double` instruction
   ended the process (ESR class 0x7); it now enables it and keeps `fpcr`, `fpsr` and `q0`–`q31`
