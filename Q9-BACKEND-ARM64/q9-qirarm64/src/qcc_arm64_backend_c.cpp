@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.67
+ * Version:     0.68
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -48,10 +48,13 @@
  *         |     | .bss); GINITADDR with byte offset and function targets                   |
  * 26-12-05| 0.67| Variadic functions after AAPCS64: q0..q7/x0..x7 save areas, va_list      | cla
  *         |     | block, VAARG from GR/VR area or stack                                    |
+ * 26-12-05| 0.68| Fixed-width types instead of long (CODING_RULES 4; missed in Q9-QCC #59, | cla
+ *         |     | which scanned only .c/.h)                                                |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -364,7 +367,7 @@ static Instr* fnIr = NULL;
 static int fnIrCount = 0;
 static int fnIrCap = 0;
 static int maxFnIrCount = 0;
-static long totalIrLines = 0;
+static int32_t totalIrLines = 0;
 
 /* Module header / dispatch metadata (MODHEADER, ENTRY, DISPATCHTAB). */
 static int hasModHeader = 0;
@@ -372,7 +375,7 @@ static const char* modName = NULL;
 static const char* modType = NULL;
 static const char* modAttr = NULL;
 static int modEdition = 0;
-static long modStack = 0;
+static int32_t modStack = 0;
 static const char* modEntry = NULL;
 static const char* dispatchTab[DISPATCH_SLOTS];
 static int dispatchCount = 0;
@@ -542,10 +545,10 @@ static const char* elemSuffix(const char* w) {
 
 static int number(const char* text, int line) {
 	char* end;
-	long v;
+	int32_t v;
 	char msg[160];
 	if (text == NULL || text[0] == '\0') { sprintf(msg, "IR line %d: number expected", line); fatal(msg); }
-	v = strtol(text, &end, 10);
+	v = (int32_t)strtol(text, &end, 10);
 	if (*end != '\0') { sprintf(msg, "IR line %d: number expected", line); fatal(msg); }
 	return (int)v;
 }
@@ -767,7 +770,7 @@ static void pass1Collect(const char* path) {
 				else if (strncmp(a, "type=", 5) == 0) modType = arenaStrdup(&permArena, a + 5);
 				else if (strncmp(a, "attr=", 5) == 0) modAttr = arenaStrdup(&permArena, a + 5);
 				else if (strncmp(a, "edition=", 8) == 0) modEdition = (int)strtol(a + 8, NULL, 0);
-				else if (strncmp(a, "stack=", 6) == 0) modStack = strtol(a + 6, NULL, 0);
+				else if (strncmp(a, "stack=", 6) == 0) modStack = (int32_t)strtol(a + 6, NULL, 0);
 			}
 		} else if (strcmp(op, "ENTRY") == 0) {
 			if (argc >= 1) modEntry = arenaStrdup(&permArena, args[0]);
@@ -1703,12 +1706,12 @@ static void emitFunction(FILE* o, Function* f) {
 			fputs("\tldr\tx0,[sp]\n", o); push(o, "x0");
 		/* --- Floating point (double) --- */
 		} else if (strcmp(op, "PUSHD") == 0 && x->argc == 2) {
-			unsigned long hi = strtoul(x->args[0], NULL, 10);
-			unsigned long lo = strtoul(x->args[1], NULL, 10);
-			fprintf(o, "\tmovz\tx0,#%lu\n", lo & 0xffffUL);
-			fprintf(o, "\tmovk\tx0,#%lu,lsl #16\n", (lo >> 16) & 0xffffUL);
-			fprintf(o, "\tmovk\tx0,#%lu,lsl #32\n", hi & 0xffffUL);
-			fprintf(o, "\tmovk\tx0,#%lu,lsl #48\n", (hi >> 16) & 0xffffUL);
+			uint32_t hi = (uint32_t)strtoul(x->args[0], NULL, 10);
+			uint32_t lo = (uint32_t)strtoul(x->args[1], NULL, 10);
+			fprintf(o, "\tmovz\tx0,#%u\n", (unsigned)(lo & 0xffffu));
+			fprintf(o, "\tmovk\tx0,#%u,lsl #16\n", (unsigned)((lo >> 16) & 0xffffu));
+			fprintf(o, "\tmovk\tx0,#%u,lsl #32\n", (unsigned)(hi & 0xffffu));
+			fprintf(o, "\tmovk\tx0,#%u,lsl #48\n", (unsigned)((hi >> 16) & 0xffffu));
 			push(o, "x0");
 		} else if (strcmp(op, "LOADD") == 0 && x->argc == 1) {
 			int ignored;
@@ -1765,12 +1768,12 @@ static void emitFunction(FILE* o, Function* f) {
 			fputs("\tldr\tx0,[sp]\n\tldr\tx1,[sp,#16]\n\tstr\tx1,[sp]\n\tstr\tx0,[sp,#16]\n", o);
 		/* --- 64-bit integer (long long) --- */
 		} else if (strcmp(op, "PUSHQ") == 0 && x->argc == 2) {
-			unsigned long hi = strtoul(x->args[0], NULL, 10);
-			unsigned long lo = strtoul(x->args[1], NULL, 10);
-			fprintf(o, "\tmovz\tx0,#%lu\n", lo & 0xffffUL);
-			fprintf(o, "\tmovk\tx0,#%lu,lsl #16\n", (lo >> 16) & 0xffffUL);
-			fprintf(o, "\tmovk\tx0,#%lu,lsl #32\n", hi & 0xffffUL);
-			fprintf(o, "\tmovk\tx0,#%lu,lsl #48\n", (hi >> 16) & 0xffffUL);
+			uint32_t hi = (uint32_t)strtoul(x->args[0], NULL, 10);
+			uint32_t lo = (uint32_t)strtoul(x->args[1], NULL, 10);
+			fprintf(o, "\tmovz\tx0,#%u\n", (unsigned)(lo & 0xffffu));
+			fprintf(o, "\tmovk\tx0,#%u,lsl #16\n", (unsigned)((lo >> 16) & 0xffffu));
+			fprintf(o, "\tmovk\tx0,#%u,lsl #32\n", (unsigned)(hi & 0xffffu));
+			fprintf(o, "\tmovk\tx0,#%u,lsl #48\n", (unsigned)((hi >> 16) & 0xffffu));
 			push(o, "x0");
 		} else if (strcmp(op, "LOADQ") == 0 && x->argc == 1) {
 			int ignored;
@@ -2171,11 +2174,11 @@ static void pass2Emit(const char* irPath, FILE* o) {
 			q9Idata, q9TotalData);
 		fprintf(o, "\t.arch\t%s\n", cpuArchs[cpuProfileIdx]);
 		if (hasModHeader) {
-			fprintf(o, "// MODHEADER name=%s type=%s attr=%s edition=%d stack=%ld\n",
+			fprintf(o, "// MODHEADER name=%s type=%s attr=%s edition=%d stack=%d\n",
 				modName ? modName : "unnamed",
 				modType ? modType : "PROGRAM",
 				modAttr ? modAttr : "0xa0",
-				modEdition, modStack);
+				modEdition, (int)modStack);
 		}
 		if (modEntry) fprintf(o, "// ENTRY %s\n", modEntry);
 		if (dispatchCount > 0) {
@@ -2311,13 +2314,13 @@ int main(int argc, char* argv[]) {
 		                     (size_t)fnIrCap * sizeof(Instr);
 		size_t totalAlloc = permArena.allocBytes + fnArena.allocBytes + tablesBytes;
 		fprintf(stderr,
-			"qirarm64 stats: target=%s cpu=%s ir_lines=%ld funcs=%d globals=%d max_fn_ir=%d\n"
+			"qirarm64 stats: target=%s cpu=%s ir_lines=%d funcs=%d globals=%d max_fn_ir=%d\n"
 			"  permArena: live=%zu B peak=%zu B alloc=%zu B\n"
 			"  fnArena:   peak=%zu B alloc=%zu B\n"
 			"  tables:    %zu B  total_heap=%zu B (%.1f KB)\n",
 			targetMode == TARGET_Q9 ? "q9" : "darwin",
 			cpuNames[cpuProfileIdx],
-			totalIrLines, funcCount, globalCount, maxFnIrCount,
+			(int)totalIrLines, funcCount, globalCount, maxFnIrCount,
 			permArena.liveBytes, permArena.peakBytes, permArena.allocBytes,
 			fnArena.peakBytes, fnArena.allocBytes,
 			tablesBytes, totalAlloc, (double)totalAlloc / 1024.0);
