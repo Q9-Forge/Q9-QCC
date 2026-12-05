@@ -8,7 +8,7 @@
  *              ROFs. Usage: ql [options] <input.r> [input2.r ...] -O=<output>. Written in the C
  *              subset that QCC translates.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.31
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,11 +21,13 @@
  * 26-11-30| 0.30| Repaired: compiles again; several inputs are linked like concatenated     | cla
  *         |     | ROFs (old path read wrong header offsets and wrote no output); globals   |
  *         |     | from all ROFs; DWARF file name                                           |
+ * 26-12-05| 0.31| Fixed-width types (CODING_RULES 4): int64_t instead of long long         | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 /* ================================================================ Architecture Configuration */
 typedef struct {
@@ -399,14 +401,14 @@ static int rofRoot = -1;
  * Description: Read a symbol value of the selected address width (32 or 64 bit, big endian).
  * Parameter:   int at                                offset
  *              int bitwidth                          32 or 64
- * Return:      long long                             value
+ * Return:      int64_t                             value
  *-------------------------------------------------------------------------------------------------*/
-static long long readSymbolValue(int at, int bitwidth)
+static int64_t readSymbolValue(int at, int bitwidth)
 {
 	if (bitwidth == 64) {
 		/* 64-bit: read as two 32-bit big-endian values */
-		long long hi = be32(at);
-		long long lo = be32(at + 4);
+		int64_t hi = be32(at);
+		int64_t lo = be32(at + 4);
 		return (hi << 32) | (lo & 0xFFFFFFFFLL);
 	} else {
 		/* 32-bit: standard 4-byte big-endian */
@@ -532,7 +534,7 @@ static int rofParse(int at0)
 /* ================================================================ Symbol Table */
 typedef struct {
 	int name;	 /* Offset in symPool */
-	long long value; /* Address/value (supports 64-bit) */
+	int64_t value; /* Address/value (supports 64-bit) */
 	int type;	 /* 0=reserved, 1=data, 4=code */
 	int rofIdx;	 /* Which ROF defined this */
 } Symbol;
@@ -572,12 +574,12 @@ static int hashSymbolName(const char *name)
  * Description: Add a global symbol to the symbol table and the hash table (duplicates only with
  *              --allow-duplicates).
  * Parameter:   const char *name                      symbol name
- *              long long value                       value
+ *              int64_t value                       value
  *              int type                              symbol type
  *              int rofIdx                            defining ROF
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void symAdd(const char *name, long long value, int type, int rofIdx)
+static void symAdd(const char *name, int64_t value, int type, int rofIdx)
 {
 	Symbol *s;
 	int len, i, hash, probe;
@@ -655,11 +657,11 @@ static const char *symGetName(int idx)
 
 /* ================================================================ Layout */
 typedef struct {
-	long long codeBase; /* Offset in output (supports 64-bit) */
-	long long codeSize;
-	long long idatBase; /* Offset in output (supports 64-bit) */
-	long long idatSize;
-	long long statSize; /* Uninitialized */
+	int64_t codeBase; /* Offset in output (supports 64-bit) */
+	int64_t codeSize;
+	int64_t idatBase; /* Offset in output (supports 64-bit) */
+	int64_t idatSize;
+	int64_t statSize; /* Uninitialized */
 } LayoutInfo;
 
 static LayoutInfo layout[QL_ROF];
@@ -673,7 +675,7 @@ static LayoutInfo layout[QL_ROF];
 static void buildLayout(void)
 {
 	int i;
-	long long coff, doff;
+	int64_t coff, doff;
 
 	coff = 0;
 	doff = 0;
@@ -689,11 +691,12 @@ static void buildLayout(void)
 
 		layout[i].statSize = rof[i].stat;
 
-		printf("Layout ROF %d: Code [$%llX..%llX) Data [$%llX..%llX)\n", i, layout[i].codeBase, coff,
-		       layout[i].idatBase, doff);
+		printf("Layout ROF %d: Code [$%llX..%llX) Data [$%llX..%llX)\n", i,
+		       (unsigned long long)layout[i].codeBase, (unsigned long long)coff,
+		       (unsigned long long)layout[i].idatBase, (unsigned long long)doff);
 	}
 
-	printf("Total Code: %lld bytes, Total Data: %lld bytes\n", coff, doff);
+	printf("Total Code: %lld bytes, Total Data: %lld bytes\n", (long long)coff, (long long)doff);
 }
 
 /* ================================================================ Relocation */
@@ -712,8 +715,8 @@ static void applyRelocations(int rofIdx)
 	int refCount;
 	int refType, refOffs;
 	int symIdx;
-	long long symValue;
-	long long patchAt;
+	int64_t symValue;
+	int64_t patchAt;
 	const char *symName;
 
 	for (i = 0; i < r->extN; i++) {
@@ -722,8 +725,8 @@ static void applyRelocations(int rofIdx)
 
 		if (symIdx >= 0) {
 			symValue = symTable[symIdx].value + layout[symTable[symIdx].rofIdx].codeBase;
-			printf("  External: %s -> $%llX (code base + $%llX)\n", symName, symValue,
-			       symTable[symIdx].value);
+			printf("  External: %s -> $%llX (code base + $%llX)\n", symName, (unsigned long long)symValue,
+			       (unsigned long long)symTable[symIdx].value);
 		} else {
 			printf("  External: %s -> UNDEFINED (0x00000000)\n", symName);
 			symValue = 0;
@@ -745,15 +748,15 @@ static void applyRelocations(int rofIdx)
 			if (config.bitwidth == 64) {
 				/* 64-bit relocation: patch 8 bytes */
 				if (patchAt + 7 < outLen) {
-					long long oldVal = (((long long)(outBuf[patchAt] & 255)) << 56) |
-							   (((long long)(outBuf[patchAt + 1] & 255)) << 48) |
-							   (((long long)(outBuf[patchAt + 2] & 255)) << 40) |
-							   (((long long)(outBuf[patchAt + 3] & 255)) << 32) |
-							   (((long long)(outBuf[patchAt + 4] & 255)) << 24) |
-							   (((long long)(outBuf[patchAt + 5] & 255)) << 16) |
-							   (((long long)(outBuf[patchAt + 6] & 255)) << 8) |
-							   ((long long)(outBuf[patchAt + 7] & 255));
-					long long newVal = oldVal + symValue;
+					int64_t oldVal = (((int64_t)(outBuf[patchAt] & 255)) << 56) |
+							   (((int64_t)(outBuf[patchAt + 1] & 255)) << 48) |
+							   (((int64_t)(outBuf[patchAt + 2] & 255)) << 40) |
+							   (((int64_t)(outBuf[patchAt + 3] & 255)) << 32) |
+							   (((int64_t)(outBuf[patchAt + 4] & 255)) << 24) |
+							   (((int64_t)(outBuf[patchAt + 5] & 255)) << 16) |
+							   (((int64_t)(outBuf[patchAt + 6] & 255)) << 8) |
+							   ((int64_t)(outBuf[patchAt + 7] & 255));
+					int64_t newVal = oldVal + symValue;
 					outBuf[patchAt] = (newVal >> 56) & 255;
 					outBuf[patchAt + 1] = (newVal >> 48) & 255;
 					outBuf[patchAt + 2] = (newVal >> 40) & 255;
@@ -1526,10 +1529,10 @@ static void outDword(int v)
 /*-------------------------------------------------------------------------------------------------
  * Function:    outQword
  * Description: Append a big-endian 64-bit value (64-bit architectures).
- * Parameter:   long long v                           value
+ * Parameter:   int64_t v                           value
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void outQword(long long v)
+static void outQword(int64_t v)
 {
 	outByte((v >> 56) & 255);
 	outByte((v >> 48) & 255);
@@ -1760,7 +1763,7 @@ int main(int argc, char *argv[])
 					const char *name = (const char *)&inBuf[at];
 					int nameLen = strLen(name);
 					int type = be16(at + nameLen + 1);
-					long long value = readSymbolValue(at + nameLen + 3, config.bitwidth);
+					int64_t value = readSymbolValue(at + nameLen + 3, config.bitwidth);
 					symAdd(name, value, type, ri);
 					at = skipSymbol(at, config.bitwidth);
 				}
