@@ -7,7 +7,7 @@
  *              unsupported input is rejected with the line number. Usage: qrx86 <input.sx86>
  *              <output.r>
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.21
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,10 +17,13 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-11-26| 0.10| Initial version                                                          | afoe
  * 26-11-30| 0.20| Migration: English, neutral wording, headers, named constants            | cla
+ * 26-12-05| 0.21| Fixed-width types instead of long (CODING_RULES 4): numbers read with    | cla
+ *         |     | strtoll into int64_t, so range checks match on every CPU                 |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
@@ -158,7 +161,7 @@ static int regIndex(const char *s)
 static int parseOperand(char *s, Operand *o)
 {
 	char *p, *end;
-	long v;
+	int64_t v;
 	memset(o, 0, sizeof(*o));
 	o->base = -1;
 	o->index = -1;
@@ -223,7 +226,7 @@ static int parseOperand(char *s, Operand *o)
 				o->index = r;
 				o->scale = 1;
 			} else {
-				v = strtol(plus, &tail, 0);
+				v = (int64_t)strtoll(plus, &tail, 0);
 				if (tail == plus || *tail != 0) {
 					size_t k;
 					for (k = 0; plus[k] && (isalnum((unsigned char)plus[k]) ||
@@ -250,7 +253,7 @@ static int parseOperand(char *s, Operand *o)
 	}
 	if (*s == '$')
 		++s;
-	v = strtol(s, &end, 0);
+	v = (int64_t)strtoll(s, &end, 0);
 	if (end != s && *end == 0) {
 		o->kind = O_IMM;
 		o->imm = (int)v;
@@ -399,9 +402,9 @@ static void fail(const char *message, const char *detail)
 static int parseIntegerToken(char *s, const char *what)
 {
 	char *end;
-	long v;
+	int64_t v;
 	errno = 0;
-	v = strtol(s, &end, 0);
+	v = (int64_t)strtoll(s, &end, 0);
 	if (s == end || *end || errno == ERANGE || v < INT_MIN || v > INT_MAX)
 		fail(what, s);
 	return (int)v;
@@ -854,10 +857,10 @@ static void encodeInstruction(char *mn, char *args)
 				}
 				if (left[0] == '$') {
 					char *q = strchr(left, '+');
-					long n;
+					int64_t n;
 					if (!q || strcmp(mn, "jmp") == 0 || strcmp(mn, "call") == 0)
 						fail("invalid PC-relative expression", left);
-					n = strtol(q + 1, &p, 0);
+					n = (int64_t)strtoll(q + 1, &p, 0);
 					if (p == q + 1 || *p)
 						fail("invalid PC-relative expression", left);
 					if (conditionCode(mn) < 0)
@@ -1233,10 +1236,10 @@ static void parseLine(char *line)
 		int width = strcmp(line, "dc.l") == 0 ? 4 : strcmp(line, "dc.w") == 0 ? 2 : 1;
 		while (part) {
 			char *tail;
-			long value;
+			int64_t value;
 			trim(part);
 			errno = 0;
-			value = strtol(part, &tail, 0);
+			value = (int64_t)strtoll(part, &tail, 0);
 			if (*part == 0)
 				fail("empty dc value", NULL);
 			if (errno == ERANGE)
@@ -1246,12 +1249,12 @@ static void parseLine(char *line)
 					fail("symbolic dc.b/dc.w is not supported", part);
 				addDataFixup(part);
 			} else {
-				putData((unsigned long)value);
+				putData((uint32_t)value);
 				if (width > 1)
-					putData((unsigned long)value >> 8);
+					putData((uint32_t)value >> 8);
 				if (width > 2) {
-					putData((unsigned long)value >> 16);
-					putData((unsigned long)value >> 24);
+					putData((uint32_t)value >> 16);
+					putData((uint32_t)value >> 24);
 				}
 			}
 			part = strtok(NULL, ",");
