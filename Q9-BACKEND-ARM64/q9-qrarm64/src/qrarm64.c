@@ -11,7 +11,7 @@
  *
  *              Usage: qrarm64 <input.s> <output.r> [-mcpu=<cpu>] [--stats]
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.12
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -23,6 +23,8 @@
  * 26-12-03| 0.11| Compilable by QCC itself: 64-bit values as int64_t with the q9_rof64.h   | ada
  *         |     | helpers, own number parser instead of strtoll; typedef after struct, no  |
  *         |     | offsetof, casts for free/realloc (KNOWN_BUGS 18, 20, 23, 26, 28)         |
+ * 26-12-05| 0.12| Fixed-width types instead of long (CODING_RULES 4): statistics counters  | cla
+ *         |     | int32_t                                                                  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -231,8 +233,8 @@ static uint16_t rofEdition = 1;
 static uint32_t rofStack = ROF64_DEFAULT_STACK;
 static const char* entrySymName = NULL;
 static int showStats = 0;
-static long totalAsmLines = 0;
-static long totalInsns = 0;
+static int32_t totalAsmLines = 0;
+static int32_t totalInsns = 0;
 
 static unsigned int hashStr(const char* s) {
 	unsigned int h = 5381u;
@@ -1426,9 +1428,9 @@ int main(int argc, char* argv[]) {
 		size_t relBytes = (size_t)relocCap * sizeof(Reloc);
 		size_t totalHeap = strArena.allocBytes + textBuf.cap + dataBuf.cap + symBytes + relBytes;
 		fprintf(stderr,
-			"qrarm64 stats: lines=%ld insns=%ld text=%zu B data=%zu B bss=%u B syms=%u relocs=%u\n"
+			"qrarm64 stats: lines=%d insns=%d text=%zu B data=%zu B bss=%u B syms=%u relocs=%u\n"
 			"  strArena=%zu B  textBuf=%zu B  dataBuf=%zu B  tables=%zu B  total_heap=%zu B (%.1f KB)\n",
-			totalAsmLines, totalInsns, textBuf.len, dataBuf.len, bssPos, symCount, relocCount,
+			(int)totalAsmLines, (int)totalInsns, textBuf.len, dataBuf.len, bssPos, symCount, relocCount,
 			strArena.allocBytes, textBuf.cap, dataBuf.cap, symBytes + relBytes,
 			totalHeap, (double)totalHeap / 1024.0);
 	}

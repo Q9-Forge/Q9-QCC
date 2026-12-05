@@ -1017,6 +1017,18 @@ static int tcEqSpan(const char* s, const char* e, const char* lit) {
 	return s == e && *lit == 0;
 }
 /*-------------------------------------------------------------------------------------------------
+ * Function:    tcKwAt
+ * Description: Check whether the keyword kw stands at p as a whole word. A plain prefix test
+ *              read "int32_t" as "int" followed by the name "32_t".
+ * Parameter:   const char* p                         start of the text
+ *              const char* end                       end of the text
+ *              const char* kw                        keyword
+ * Return:      int                                   1 if the word at p is kw, 0 otherwise
+ *-------------------------------------------------------------------------------------------------*/
+static int tcKwAt(const char* p, const char* end, const char* kw) {
+	return tcEqSpan(p, tcWordEnd(p, end), kw);
+}
+/*-------------------------------------------------------------------------------------------------
  * Function:    tcLookupStruct
  * Description: Look up a struct/union tag by the name in s..e.
  * Parameter:   const char* s                         start of the text
@@ -5317,12 +5329,12 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   translation (visibility control for the linker in the backends) --
 	   that is why it is recognized here by a raw text scan AND remembered
 	   (not just skipped). */
-	if (end - p >= 6 && p[0] == 's' && p[1] == 't' && p[2] == 'a' && p[3] == 't' && p[4] == 'i' && p[5] == 'c') {
+	if (tcKwAt(p, end, "static")) {
 		isStatic = 1;
 		p += 6;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
-	if (end - p >= 5 && p[0] == 'c' && p[1] == 'o' && p[2] == 'n' && p[3] == 's' && p[4] == 't') {
+	if (tcKwAt(p, end, "const")) {
 		p += 5;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
@@ -5330,7 +5342,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   because the code generator routes every access through memory anyway;
 	   the reasoning is written out at volatileKw in qcc.ebnf and is checked
 	   by the suite on the assembler output. */
-	if (end - p >= 8 && p[0] == 'v' && p[1] == 'o' && p[2] == 'l' && p[3] == 'a' && p[4] == 't' && p[5] == 'i' && p[6] == 'l' && p[7] == 'e') {
+	if (tcKwAt(p, end, "volatile")) {
 		p += 8;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
@@ -5340,8 +5352,8 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   "const"/"static" but a base type of its own. */
 	/* "union" leads here like "struct": internally a union IS a struct
 	   with a different layout (see tc_unionbegin), so the same lookup. */
-	if ((end - p >= 6 && p[0] == 's' && p[1] == 't' && p[2] == 'r' && p[3] == 'u' && p[4] == 'c' && p[5] == 't') ||
-	    (end - p >= 5 && p[0] == 'u' && p[1] == 'n' && p[2] == 'i' && p[3] == 'o' && p[4] == 'n')) {
+	if ((tcKwAt(p, end, "struct")) ||
+	    (tcKwAt(p, end, "union"))) {
 		const char* ne; int sid;
 		p += (p[0] == 'u') ? 5 : 6;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
@@ -5354,8 +5366,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	/* "unsigned" is now evaluated WORD BY WORD instead of skipping a flat 12
 	   characters -- that only matched "unsigned int" and ran into the middle
 	   of the identifier for "unsigned char" (13 characters). */
-	else if (end - p >= 8 && p[0] == 'u' && p[1] == 'n' && p[2] == 's' && p[3] == 'i'
-	         && p[4] == 'g' && p[5] == 'n' && p[6] == 'e' && p[7] == 'd') {
+	else if (tcKwAt(p, end, "unsigned")) {
 		const char* q; const char* qe;
 		p += 8;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
@@ -5368,7 +5379,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	/* "signed" (2026-09-16): the same following-word check as for
 	   "unsigned" further up, only the type stays signed. Previously
 	   "signed char g;" reported a "bad global declaration". */
-	else if (end - p >= 6 && p[0] == 's' && p[1] == 'i' && p[2] == 'g' && p[3] == 'n' && p[4] == 'e' && p[5] == 'd') {
+	else if (tcKwAt(p, end, "signed")) {
 		const char* sq; const char* sqe;
 		p += 6;
 		sq = tcSkipWs(p, end); sqe = tcWordEnd(sq, end);
@@ -5377,7 +5388,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		else if (tcEqSpan(sq, sqe, "int") || tcEqSpan(sq, sqe, "long")) { type.base = 'i'; p = sqe; }
 		else type.base = 'i';
 	}
-	else if (end - p >= 3 && p[0] == 'i' && p[1] == 'n' && p[2] == 't') p += 3;
+	else if (tcKwAt(p, end, "int")) p += 3;
 	/* On the 68k target long is identical to int (32 bits); type.base stays 'i'. */
 	/* Check "long double" before the bare "long" (2026-09-16): otherwise
 	   "long" swallows the type and the double part ends up as declarator
@@ -5397,22 +5408,22 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
 		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'q';
 	}
-	else if (end - p >= 4 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g') p += 4;
+	else if (tcKwAt(p, end, "long")) p += 4;
 	/* short (2026-09-09): a REAL 16-bit type, see tc_type/tcTypeTag. */
-	else if (end - p >= 5 && p[0] == 's' && p[1] == 'h' && p[2] == 'o' && p[3] == 'r' && p[4] == 't') { p += 5; type.base = 'h'; }
-	else if (end - p >= 4 && p[0] == 'c' && p[1] == 'h' && p[2] == 'a' && p[3] == 'r') { p += 4; type.base = 'c'; }
-	else if (end - p >= 4 && p[0] == 'b' && p[1] == 'o' && p[2] == 'o' && p[3] == 'l') { p += 4; type.base = 'b'; }
-	else if (end - p >= 4 && p[0] == 'v' && p[1] == 'o' && p[2] == 'i' && p[3] == 'd') { p += 4; type.base = 'v'; }
+	else if (tcKwAt(p, end, "short")) { p += 5; type.base = 'h'; }
+	else if (tcKwAt(p, end, "char")) { p += 4; type.base = 'c'; }
+	else if (tcKwAt(p, end, "bool")) { p += 4; type.base = 'b'; }
+	else if (tcKwAt(p, end, "void")) { p += 4; type.base = 'v'; }
 	/* double (2026-09-16) -- was missing in BOTH places, while the same
 	   declaration as a LOCAL had long worked: "double g;" failed with "bad
 	   global declaration". The base type recognition lives separately in
 	   tcGlobalOne and in tc_externglobaldecl -- whoever touches only one
 	   builds in the next silent deviation. */
-	else if (end - p >= 6 && p[0] == 'd' && p[1] == 'o' && p[2] == 'u' && p[3] == 'b' && p[4] == 'l' && p[5] == 'e') { p += 6; type.base = 'd'; }
+	else if (tcKwAt(p, end, "double")) { p += 6; type.base = 'd'; }
 	/* float (2026-09-17) gets THE SAME base type as double -- C89 6.2.1.2
 	   explicitly allows that, see tc_type. Here too in BOTH places, for
 	   exactly the reason the paragraph above gives. */
-	else if (end - p >= 5 && p[0] == 'f' && p[1] == 'l' && p[2] == 'o' && p[3] == 'a' && p[4] == 't') { p += 5; type.base = 'd'; }
+	else if (tcKwAt(p, end, "float")) { p += 5; type.base = 'd'; }
 	else {
 		/* Typedef name as the base type ("TCType x;") -- the same resolution as
 		   in tc_type. Comes LAST so that the built-in keywords are not
@@ -5802,7 +5813,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	int arrayDims[TC_MAXDIMS - 1];
 	int isConst = 0;
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
-	if (end - p >= 6 && p[0] == 'e' && p[1] == 'x' && p[2] == 't' && p[3] == 'e' && p[4] == 'r' && p[5] == 'n') {
+	if (tcKwAt(p, end, "extern")) {
 		p += 6;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	}
@@ -5815,7 +5826,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		else if (!tcEqSpan(p, ne, "volatile")) break;
 		p = tcSkipWs(ne, end);
 	}
-	if (end - p >= 8 && strncmp(p, "unsigned", 8) == 0) {
+	if (tcKwAt(p, end, "unsigned")) {
 		const char* q; const char* qe;
 		p += 8; while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		q = p; qe = tcWordEnd(q, end);
@@ -5827,7 +5838,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	/* "signed" (2026-09-16): the same following-word check as for
 	   "unsigned" further up, only the type stays signed. Previously
 	   "signed char g;" reported a "bad global declaration". */
-	else if (end - p >= 6 && p[0] == 's' && p[1] == 'i' && p[2] == 'g' && p[3] == 'n' && p[4] == 'e' && p[5] == 'd') {
+	else if (tcKwAt(p, end, "signed")) {
 		const char* sq; const char* sqe;
 		p += 6;
 		sq = tcSkipWs(p, end); sqe = tcWordEnd(sq, end);
@@ -5836,7 +5847,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		else if (tcEqSpan(sq, sqe, "int") || tcEqSpan(sq, sqe, "long")) { type.base = 'i'; p = sqe; }
 		else type.base = 'i';
 	}
-	else if (end - p >= 3 && p[0] == 'i' && p[1] == 'n' && p[2] == 't') p += 3;
+	else if (tcKwAt(p, end, "int")) p += 3;
 	/* Check "long double" before the bare "long" (2026-09-16): otherwise
 	   "long" swallows the type and the double part ends up as declarator
 	   text. C89 allows long double to have the same precision as double --
@@ -5855,21 +5866,21 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
 		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'q';
 	}
-	else if (end - p >= 4 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g') p += 4;
-	else if (end - p >= 5 && p[0] == 's' && p[1] == 'h' && p[2] == 'o' && p[3] == 'r' && p[4] == 't') { p += 5; type.base = 'h'; }
-	else if (end - p >= 4 && p[0] == 'c' && p[1] == 'h' && p[2] == 'a' && p[3] == 'r') { p += 4; type.base = 'c'; }
-	else if (end - p >= 4 && p[0] == 'b' && p[1] == 'o' && p[2] == 'o' && p[3] == 'l') { p += 4; type.base = 'b'; }
-	else if (end - p >= 4 && p[0] == 'v' && p[1] == 'o' && p[2] == 'i' && p[3] == 'd') { p += 4; type.base = 'v'; }
+	else if (tcKwAt(p, end, "long")) p += 4;
+	else if (tcKwAt(p, end, "short")) { p += 5; type.base = 'h'; }
+	else if (tcKwAt(p, end, "char")) { p += 4; type.base = 'c'; }
+	else if (tcKwAt(p, end, "bool")) { p += 4; type.base = 'b'; }
+	else if (tcKwAt(p, end, "void")) { p += 4; type.base = 'v'; }
 	/* double (2026-09-16) -- was missing in BOTH places, while the same
 	   declaration as a LOCAL had long worked: "double g;" failed with "bad
 	   global declaration". The base type recognition lives separately in
 	   tcGlobalOne and in tc_externglobaldecl -- whoever touches only one
 	   builds in the next silent deviation. */
-	else if (end - p >= 6 && p[0] == 'd' && p[1] == 'o' && p[2] == 'u' && p[3] == 'b' && p[4] == 'l' && p[5] == 'e') { p += 6; type.base = 'd'; }
+	else if (tcKwAt(p, end, "double")) { p += 6; type.base = 'd'; }
 	/* float (2026-09-17) gets THE SAME base type as double -- C89 6.2.1.2
 	   explicitly allows that, see tc_type. Here too in BOTH places, for
 	   exactly the reason the paragraph above gives. */
-	else if (end - p >= 5 && p[0] == 'f' && p[1] == 'l' && p[2] == 'o' && p[3] == 'a' && p[4] == 't') { p += 5; type.base = 'd'; }
+	else if (tcKwAt(p, end, "float")) { p += 5; type.base = 'd'; }
 	else {
 		ne = tcWordEnd(p, end); td = tcLookupTypedef(p, ne);
 		if (td < 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "bad extern global declaration\n"); return; }
