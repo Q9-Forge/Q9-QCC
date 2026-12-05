@@ -6,7 +6,7 @@
 #                make test   golden-file regression test (needs ../q9-qr68k/build/qr68k)
 #                make clean  remove the build directory
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -16,10 +16,11 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-09-04| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+# 26-12-05| 0.21| Disable malloc builtin for the QCC-compatible declaration               | luc
 #---------+-----+--------------------------------------------------------------------------+------
 CC ?= cc
 # -std=c89 because ql68 must stay within the subset that QCC can read.
-CFLAGS ?= -std=c89 -Wall -Wextra -Wno-builtin-requires-header -O2
+CFLAGS ?= -std=c89 -Wall -Wextra -Wno-builtin-requires-header -O2 -fno-builtin
 
 all: build/ql68k
 

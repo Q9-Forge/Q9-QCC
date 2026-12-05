@@ -1,5 +1,7 @@
 # q9-qr68k – 68k assembler with ROF object output
 
+[Deutsch](README_de.md)
+
 `qr68k` is the assembler stage of the Q9 tool chain. It reads 68k assembly
 source in the native assembler syntax of the target system and writes a
 relocatable object file in the ROF format, which the linker turns into a
@@ -24,7 +26,7 @@ QCC accepts, so `qr68k` can assemble its own compiled source on the target.
 | `-b` | Choose branch sizes automatically (see below). `-qb` and `-bq` are the same. |
 | `-m<n>` | Target CPU. Changes the output: padding word and scaled index (see below). |
 | `-fdate=Y,M,D,H,Mi,S` | Timestamp in the ROF header; `Y` is year-1900. The default is a fixed timestamp, so the output is reproducible. |
-| `-v` | Report bytes read and written and the statistics of every pass. |
+| `-v` | Report source paths, output sizes and the statistics of every pass. |
 | `-q` | Accepted and ignored (only errors are reported anyway); appended text is ignored as well. |
 | `-l`, `-g`, `-e`, `-s`, `-n`, `-x`, `-c`, `-f`, `-r`, `-d<n>` | Listing and diagnostic switches; accepted and ignored. |
 | `-bt`, `-y`, `-j`, `-p...` | Not implemented; rejected because they would change the output. |
@@ -170,8 +172,10 @@ All counts are 32-bit.
 ## Limitations
 
 - No listing; `-z=<file>` (argument file) is not supported.
-- The whole source is read into one arena (32 MiB on the host and on the
-  target); larger sources would need a streaming reader.
+- Macro expansion has a 32 MiB virtual limit; expansion blocks are allocated
+  only as needed. Source files are read through a 4 KiB buffer on each pass.
+- Code and initialized data use 4 KiB blocks, with limits of 16 MiB and
+  8 MiB respectively.
 - No memory-indirect 68020 addressing modes and no `(d,An,Xn)` parenthesized
   form; use `d(An,Xn)`.
 - Remote initialized data (`remoteidatsiz`) is not supported.

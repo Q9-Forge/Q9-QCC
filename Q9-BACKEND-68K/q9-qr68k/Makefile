@@ -6,7 +6,7 @@
 #                make test      golden-file regression test
 #                make clean     remove the build directory
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -16,6 +16,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-09-03| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+# 26-12-05| 0.21| Disable host builtins for the QCC-compatible libc declarations            | luc
 #---------+-----+--------------------------------------------------------------------------+------
 CC ?= cc
 # -std=c89 keeps qr68 within the subset readable by QCC.
@@ -28,7 +29,7 @@ all: build/qr68k
 
 build/qr68k: src/qr68.c
 	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ $<
+	$(CC) $(CFLAGS) -fno-builtin -o $@ $<
 
 # Assemble tests/*.a and compare every ROF object byte for byte with tests/expect/.
 # "tests/golden.sh --update" regenerates the expected objects.
