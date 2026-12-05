@@ -10,7 +10,7 @@
  *              reference result.
  *              Written in plain C89 without offsetof, because QCC compiles it too.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,8 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-05| 0.10| Initial version                                                          | ada
+ * 26-12-05| 0.11| Case rev_rgba/call_rev_rgba: a 4-byte structure of chars by value        | cla
+ *         |     | (alignment of the copy buffers)                                          |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef ABI_SIDE_QCC
@@ -131,6 +133,17 @@ double F(mixed_fp)(int i, float f, long l, double d)
  * Description: Structures as arguments and results: eight bytes, sixteen bytes, more than
  *              sixteen bytes, and a floating-point aggregate.
  *------------------------------------------------------------------------------------------------*/
+struct abi_rgba F(rev_rgba)(struct abi_rgba p)
+{
+    struct abi_rgba r;
+
+    r.r = p.a;
+    r.g = p.b;
+    r.b = p.g;
+    r.a = p.r;
+    return r;
+}
+
 struct abi_pair F(swap_pair)(struct abi_pair p)
 {
     struct abi_pair r;
@@ -311,6 +324,24 @@ long F(call_swap_pair)(int a, int b)
     p.b = b;
     r = c_swap_pair(p);
     return r.a * 100000L + r.b;
+}
+
+/* One byte right before the call site: QCC places the copy buffer of the structure argument
+   behind it, so without 8-byte buffers the 8-byte register load would be misaligned. */
+static unsigned char F(rgba_pad)[1];
+
+long F(call_rev_rgba)(int seed)
+{
+    struct abi_rgba p;
+    struct abi_rgba r;
+
+    F(rgba_pad)[0] = (unsigned char)seed;
+    p.r = F(rgba_pad)[0];
+    p.g = (unsigned char)(seed + 1);
+    p.b = (unsigned char)(seed + 2);
+    p.a = (unsigned char)(seed + 3);
+    r = c_rev_rgba(p);
+    return ((long)r.r << 24) | ((long)r.g << 16) | ((long)r.b << 8) | (long)r.a;
 }
 
 long F(call_inc_big)(long seed)

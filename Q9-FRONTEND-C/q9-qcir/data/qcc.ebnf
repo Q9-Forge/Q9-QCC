@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.58
+ * Version:     0.59
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -56,6 +56,9 @@
  *         |     | FROUND; stores, casts and return round to single precision               |
  * 26-12-05| 0.58| Structure assignment through a pointer or an index copies the structure  | cla
  *         |     | (KNOWN_BUGS 22)                                                          |
+ * 26-12-05| 0.59| LP64: argument and return buffers of structures rounded up to 8 bytes    | cla
+ *         |     | (aligned x-register loads; a 4-byte structure by value crashed qcir in   |
+ *         |     | the ARM64 guest)                                                         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these

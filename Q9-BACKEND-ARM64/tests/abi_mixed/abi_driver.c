@@ -11,7 +11,7 @@
  *              Output per case: "PASS <case>" or "FAIL <case> qcc=<hex> clang=<hex>", then
  *              "ABI_MIXED_DONE pass=<n> fail=<n>". The exit status is the number of failures.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,8 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-05| 0.10| Initial version                                                          | ada
+ * 26-12-05| 0.11| Case rev_rgba/call_rev_rgba: a 4-byte structure of chars by value        | cla
+ *         |     | (alignment of the copy buffers)                                          |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -125,6 +127,19 @@ static abi_raw case_swap_pair(int side)
     return (abi_raw)(r.a * 100000L + r.b);
 }
 
+static abi_raw case_rev_rgba(int side)
+{
+    struct abi_rgba p;
+    struct abi_rgba r;
+
+    p.r = 1;
+    p.g = 2;
+    p.b = 3;
+    p.a = 250;
+    r = BOTH(side, rev_rgba, (p));
+    return (abi_raw)(((long)r.r << 24) | ((long)r.g << 16) | ((long)r.b << 8) | (long)r.a);
+}
+
 static abi_raw case_add_two(int side)
 {
     struct abi_two x;
@@ -228,6 +243,7 @@ static abi_raw case_call_add_long(int side) { return (abi_raw)BOTH(side, call_ad
 static abi_raw case_call_add_ll(int side) { return (abi_raw)BOTH(side, call_add_ll, (BIG_A, -BIG_B)); }
 static abi_raw case_call_div_double(int side) { return raw_double(BOTH(side, call_div_double, (7.0, 2.0))); }
 static abi_raw case_call_swap_pair(int side) { return (abi_raw)BOTH(side, call_swap_pair, (11, -22)); }
+static abi_raw case_call_rev_rgba(int side) { return (abi_raw)BOTH(side, call_rev_rgba, (40)); }
 static abi_raw case_call_inc_big(int side) { return (abi_raw)BOTH(side, call_inc_big, (BIG_A)); }
 static abi_raw case_call_var_long(int side) { return (abi_raw)BOTH(side, call_var_long, (BIG_A, -2L, BIG_B)); }
 static abi_raw case_call_var_double(int side) { return raw_double(BOTH(side, call_var_double, (1.5, -0.25))); }
@@ -258,6 +274,7 @@ static const struct abi_case cases[] = {
     { "div_double", case_div_double },
     { "mixed_fp", case_mixed_fp },
     { "swap_pair", case_swap_pair },
+    { "rev_rgba", case_rev_rgba },
     { "add_two", case_add_two },
     { "inc_big", case_inc_big },
     { "scale_point", case_scale_point },
@@ -274,6 +291,7 @@ static const struct abi_case cases[] = {
     { "call_add_ll", case_call_add_ll },
     { "call_div_double", case_call_div_double },
     { "call_swap_pair", case_call_swap_pair },
+    { "call_rev_rgba", case_call_rev_rgba },
     { "call_inc_big", case_call_inc_big },
     { "call_var_long", case_call_var_long },
     { "call_var_double", case_call_var_double },

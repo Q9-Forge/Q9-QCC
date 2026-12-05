@@ -36,6 +36,10 @@ Das Skript übersetzt jedes Werkzeug mit `qcc --target Q9-ARM64 --stack 64K` und
 Der Treiber startet außerdem `del` und `makdir` aus den Systemwerkzeugen (Q9-Tools). Seine
 temporären Dateien liegen in `build/qcc-tmp` unter dem aktuellen Datenverzeichnis.
 
+`tools/test_native_arm64.py` prüft den ganzen Weg unter QEMU: Es baut den Kernel aus
+`$Q9_FORGE_ROOT/Q9-OS`, installiert den Compiler mit diesem Skript in ein temporäres `/dd`,
+übersetzt in Q9 ein Hallo-Programm (`qcc -o /dd/CMDS/nativehello /dd/nativehello.c`) und startet es.
+
 ## Voraussetzungen im Kernel
 
 Der ARM64-Kernel von Q9-OS braucht diese Änderungen:

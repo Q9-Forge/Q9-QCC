@@ -44,7 +44,9 @@ entsprachen den bekannten Unterschieden (`docs/KNOWN_BUGS.md` 22, 24, 27, 32, 33
 neuen (34, 35, 36).
 
 05.12.2026, Zweig `feature/arm64-lp64` (Datenmodell LP64, `char`/`short` mit und ohne
-Vorzeichen, 4-Byte-`float` in s-Registern): alle 38 Fälle bestehen.
+Vorzeichen, 4-Byte-`float` in s-Registern): alle 38 Fälle bestehen. Seitdem sind es mit
+`rev_rgba`/`call_rev_rgba` (eine 4-Byte-Struktur aus chars als Wert) 40; `call_rev_rgba` stürzte
+mit einem Alignment-Fehler ab, bis die Kopierpuffer für Strukturen auf 8 Byte aufgerundet wurden.
 
 `Q9_QEMU_EXTRA` gibt zusätzliche QEMU-Optionen weiter, etwa `-d int,guest_errors -D qemu.log`,
 um die Ausnahme eines abstürzenden Falls zu protokollieren (Fehleradresse, Ausnahmeklasse).

@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.70
+ * Version:     0.71
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -55,6 +55,8 @@
  *         |     | LOADCS/LOADLHU/LOADGCS/LOADGHU, NARROWCS/NARROWHU                        |
  * 26-12-05| 0.70| float as a 4-byte type: tag f (ldr/str s, fcvt), LOADF/STOREF,           | cla
  *         |     | LOADGF/STOREGF, GINITF, FROUND; signature class f in s registers         |
+ * 26-12-05| 0.71| Translatable by QCC again: tags C/H in isNumWord, no chained             | cla
+ *         |     | assignments; global unsigned short no longer rejected                    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -487,7 +489,7 @@ static Instr* pushFnInstr(void) {
 static int isNumWord(const char* w) {
 	return strcmp(w, "i") == 0 || strcmp(w, "u") == 0 || strcmp(w, "c") == 0 || strcmp(w, "b") == 0 ||
 	       strcmp(w, "h") == 0 || strcmp(w, "p") == 0 || strcmp(w, "d") == 0 || strcmp(w, "q") == 0 ||
-	       strcmp(w, "f") == 0;
+	       strcmp(w, "f") == 0 || strcmp(w, "C") == 0 || strcmp(w, "H") == 0;
 }
 
 /* float (tag f): stored with 4 bytes in IEEE single format; on the IR stack every floating
@@ -957,7 +959,9 @@ static void emitFpOffsetAddr(FILE* o, const char* xdst, int off) {
 static void variadicNamedRegs(const Function* f, int n, int* gr, int* vr, int* stack) {
 	const char* cls = f->sig != NULL ? strchr(f->sig, ':') + 1 : NULL;
 	int i;
-	*gr = *vr = *stack = 0;
+	*gr = 0; /* one store per line: QCC does not chain assignments through pointers */
+	*vr = 0;
+	*stack = 0;
 	for (i = 0; i < n; i++) {
 		char c = (cls != NULL && cls[i] != '\0') ? cls[i] : 'i';
 		if (c == 'd' || c == 'f') { if (*vr < 8) (*vr)++; else *stack += 8; }
@@ -1277,7 +1281,9 @@ static int emitSigCall(FILE* o, const char* fullSymOrNull, int n, const char* si
 		else { emitMovImm32(o, "w10", (unsigned int)ptrOff); fputs("\tldr\tx12,[sp,x10]\n", o); }
 	}
 	emitSubSp(o, stackPad);
-	ngrn = nsrn = nstack = 0;
+	ngrn = 0;
+	nsrn = 0;
+	nstack = 0;
 	for (ai = 0; ai < n; ai++) {
 		char c = cls[ai];
 		int off = stackPad + (n - 1 - ai) * 16;

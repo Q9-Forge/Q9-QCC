@@ -8508,6 +8508,20 @@ static void tcEmitStructCopyDyn(int size, int sizeN) {
 	tcEmitStructCopyLoop(size, sizeN);
 }
 /*-------------------------------------------------------------------------------------------------
+ * Function:    tcEmitStructBufSize
+ * Description: Print the size of an argument or return buffer of a structure (__structArg_*,
+ *              __structRet_*). LP64: rounded up to a multiple of 8, so the ARM64 backend aligns the
+ *              buffer to 8 and loads a small structure into x registers (8 bytes each) without
+ *              reading past the buffer or at a misaligned address -- with the MMU off a misaligned
+ *              8-byte load faults (a 4-byte structure by value crashed qcir in the guest).
+ * Parameter:   int sid                               structure index
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcEmitStructBufSize(int sid) {
+	if (tcLP64 && tcStructByteSizeN[sid] == 0) tcEmitNum((tcStructByteSizeK[sid] + 7) & ~7, 0);
+	else tcEmitNum(tcStructByteSizeK[sid], tcStructByteSizeN[sid]);
+}
+/*-------------------------------------------------------------------------------------------------
  * Function:    tcEmitStructCopy
  * Description: Emit the byte copy of a whole struct into a local slot or global (unrolled when
  *              the size has no pointer part, as a loop otherwise).
@@ -8811,7 +8825,7 @@ void tc_arg(const char* start, const char* end) {
 	  		   see tcCompatible/tcIsPointer. */
 	  		char argName[40];
 	  		sprintf(argName, "__structArg_%d_%d", sid, tcStructArgSeq++);
-	  		{ printf("GARRAY %s c ", argName); tcEmitNum(tcStructByteSizeK[sid], tcStructByteSizeN[sid]); printf(" 1\n"); }
+	  		{ printf("GARRAY %s c ", argName); tcEmitStructBufSize(sid); printf(" 1\n"); }
 	  		tcEmitStructCopy(-1, argName, tcStructByteSizeK[sid], tcStructByteSizeN[sid]);
 	  		printf("ADDRG %s\n", argName);
 	  	}
@@ -9027,7 +9041,7 @@ void tc_return(const char* start, const char* end) {
 			char retName[32];
 			sprintf(retName, "__structRet_%d", sid);
 			if (!tcStructRetDeclared[sid]) {
-				{ printf("GARRAY %s c ", retName); tcEmitNum(tcStructByteSizeK[sid], tcStructByteSizeN[sid]); printf(" 1\n"); }
+				{ printf("GARRAY %s c ", retName); tcEmitStructBufSize(sid); printf(" 1\n"); }
 				tcStructRetDeclared[sid] = 1;
 			}
 			tcEmitStructCopy(-1, retName, tcStructByteSizeK[sid], tcStructByteSizeN[sid]);

@@ -36,6 +36,10 @@ The script compiles every tool with `qcc --target Q9-ARM64 --stack 64K` and inst
 The driver also starts `del` and `makdir` from the system tools (Q9-Tools). Its temporary files
 go to `build/qcc-tmp` below the current data directory.
 
+`tools/test_native_arm64.py` checks the whole path under QEMU: it builds the kernel of
+`$Q9_FORGE_ROOT/Q9-OS`, installs the compiler with this script into a temporary `/dd`, compiles a
+hello program inside Q9 (`qcc -o /dd/CMDS/nativehello /dd/nativehello.c`) and runs it.
+
 ## Kernel requirements
 
 The Q9-OS ARM64 kernel needs these changes:

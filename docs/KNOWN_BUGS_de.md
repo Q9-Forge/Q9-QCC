@@ -83,6 +83,15 @@ des Namens.
 
 ## Behoben
 
+- **Nativ übersetzen im ARM64-Gast: qcir stürzte ab** (05.12.2026, Zweig `feature/arm64-lp64`):
+  `qcc -o /dd/CMDS/nativehello /dd/nativehello.c` endete nach qcpp mit „qcc: qcir failed“
+  (Exit 4). Beide Ursachen sind Alignment-Fehler (Benutzercode läuft mit strenger Ausrichtung):
+  Auf main legt das ILP32-Strukturlayout 8-Byte-Zeiger auf 4-Byte-Offsets (24/27, durch LP64
+  behoben); auf dem LP64-Zweig wurde eine Struktur unter 8 Byte als Wert mit einem 8-Byte-`ldr`
+  aus ihrem 4-Byte-Kopierpuffer geladen (`__structArg_*`/`__structRet_*`, jetzt auf 8 Byte
+  aufgerundet). Außerdem ließen sich qirarm64 und qrarm64 nicht mehr mit QCC bauen (Kennungen
+  `C`/`H` fehlten in `isNumWord`, Mehrfachzuweisungen). Tests: `tools/test_native_arm64.py`,
+  ABI-Fall `call_rev_rgba`.
 - **`float` war ein `double`** (05.12.2026, Zweig `feature/arm64-lp64`): `sizeof(float)` war 8,
   sodass Strukturen mit `float`-Feldern anders lagen als bei clang, und auf ARM64 ging ein
   `float`-Parameter in ein d- statt in ein s-Register (ABI-Fall `mixed_fp`). Jetzt ist `float`

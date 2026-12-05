@@ -81,6 +81,14 @@ the name.
 
 ## Fixed
 
+- **Native compile in the ARM64 guest: qcir faulted** (2026-12-05, branch `feature/arm64-lp64`):
+  `qcc -o /dd/CMDS/nativehello /dd/nativehello.c` ended with "qcc: qcir failed" (exit 4) after
+  qcpp. Both causes are alignment faults (user code runs with strict alignment): on main the
+  ILP32 structure layout puts 8-byte pointers at 4-byte offsets (24/27, fixed by LP64); on the
+  LP64 branch a structure of under 8 bytes by value was loaded with one 8-byte `ldr` from its
+  4-byte copy buffer (`__structArg_*`/`__structRet_*`, now rounded up to 8 bytes). Also qirarm64
+  and qrarm64 could not be built by QCC any more (tags `C`/`H` missing in `isNumWord`, chained
+  assignments). Tests: `tools/test_native_arm64.py`, ABI case `call_rev_rgba`.
 - **`float` was a `double`** (2026-12-05, branch `feature/arm64-lp64`): `sizeof(float)` was 8,
   so structures with `float` fields had another layout than in clang, and on ARM64 a `float`
   parameter went in a d register instead of an s register (ABI case `mixed_fp`). Now `float` is
