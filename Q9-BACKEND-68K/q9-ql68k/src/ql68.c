@@ -5,7 +5,7 @@
  *              a loadable 68k module (or a raw binary image).
  *              Usage: ql68 [options] <input.r> -O=<module>
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.22
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,6 +17,8 @@
  * 26-09-11| 0.10| English source header format                                             | cla
  * 26-09-27| 0.11| Target buffer and symbol limits raised (64 MB target system)             | afoe
  * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+ * 26-12-05| 0.21| Allocate ROF input and module output in reusable blocks                   | luc
+ * 26-12-05| 0.22| Bound debug-name scans and align block helpers                           | luc
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -38,30 +40,23 @@ extern char *fopen(const char *path, const char *mode);
 extern int fclose(char *fp);
 extern int fread(char *buf, int size, int n, char *fp);
 extern int fwrite(const char *buf, int size, int n, char *fp);
+extern char *malloc(int size);
 
-/* Inputs and libraries share inBuf; qcpp.r alone is already 4.4 MiB because
-   QCC places zero-initialized fields in the initialized data area and qcpp
-   uses fixed global tables. Host memory is inexpensive; target-sized limits
-   are selected below for _Q9OS. */
-/* Keep sizes as literals rather than expressions: QCC's constSize accepts
-   only numbers in this context. Host builds can be generous, while target
-   builds must keep zero-initialized global buffers small because they become
-   part of the module's initialized data area. */
-#ifdef _Q9OS
-/* Raised on 2026-09-27 for a Q9 system with 64 MB RAM: qcir links 1.5 MB of
-   ROF plus qclib into a 910 KB module. Previously 512 KB each. */
-#define QL_IN      4194304            /* Inputs and libraries. */
-#define QL_OUT     2097152            /* Output buffer. */
-#else
-#define QL_IN     33554432            /* Inputs and libraries. */
-#define QL_OUT    33554432            /* Output buffer. */
-#endif
+/* ROF offsets use a 32 MiB virtual range backed by lazy 4 KiB blocks. */
+#define QL_BLOCK_SIZE 4096
+#define QL_BLOCK_SHIFT 12
+#define QL_BLOCK_MASK 4095
+#define QL_IN 33554432
+#define QL_OUT 33554432
+#define QL_BLOCK_COUNT 8192
+static char *inBlocks[QL_BLOCK_COUNT];
+static char *outBlocks[QL_BLOCK_COUNT];
+static int inLen;
+static int outLen;
+static char inputName[256];
+
 #define QL_IREF   16384               /* Pointers per list. */
 
-static char inBuf[QL_IN];
-static int inLen;
-static char outBuf[QL_OUT];
-static int outLen;
 
 /* ------------------------------------------------------------------ ROF */
 /* One entry per psect. Exactly one is the root psect; only it has a non-zero
@@ -234,6 +229,153 @@ static int strLen(const char *s)
 
 /* ---------------------------------------------------------------- Input */
 /*---------------------------------------------------------------------------------------------------
+ * Function:    inputByte
+ * Description: Read one byte from the lazy ROF block table.
+ * Parameter:   int at                                virtual input offset
+ * Return:      int                                   byte value
+ *---------------------------------------------------------------------------------------------------*/
+static int inputByte(int at)
+{
+	int block;
+	char *data;
+	block = at >> QL_BLOCK_SHIFT;
+	data = inBlocks[block];
+	if (!data) return 0;
+	return data[at & QL_BLOCK_MASK] & 255;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    inputSet
+ * Description: Store one byte in the lazy ROF block table.
+ * Parameter:   int at                                virtual input offset
+ *              int value                             byte value
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void inputSet(int at, int value)
+{
+	int block;
+	char *data;
+	block = at >> QL_BLOCK_SHIFT;
+	data = inBlocks[block];
+	if (!data) {
+		data = malloc(QL_BLOCK_SIZE);
+		if (!data) fatal("out of memory for input blocks", "");
+		inBlocks[block] = data;
+	}
+	data[at & QL_BLOCK_MASK] = value;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    inStrEq
+ * Description: Compare a virtual input string with a contiguous string.
+ * Parameter:   int at                                virtual input offset
+ *              const char *s                         comparison string
+ * Return:      int                                   1 if equal, otherwise 0
+ *---------------------------------------------------------------------------------------------------*/
+static int inStrEq(int at, const char *s)
+{
+	int i;
+	i = 0;
+	while (s[i] != 0) {
+		if (inputByte(at + i) != (s[i] & 255)) return 0;
+		i++;
+	}
+	return inputByte(at + i) == 0;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    inCopyStr
+ * Description: Copy a virtual input string to a contiguous buffer.
+ * Parameter:   int at                                virtual input offset
+ *              char *dst                             destination
+ *              int cap                               destination capacity
+ * Return:      int                                   copied bytes excluding NUL
+ *---------------------------------------------------------------------------------------------------*/
+static int inCopyStr(int at, char *dst, int cap)
+{
+	int i;
+	if (cap <= 0) return 0;
+	for (i = 0; i < cap - 1; i++) {
+		dst[i] = inputByte(at + i);
+		if (!dst[i]) return i;
+	}
+	dst[i] = 0;
+	return i;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    inputString
+ * Description: Copy a NUL-terminated ROF name to a contiguous scratch buffer.
+ * Parameter:   int at                                virtual input offset
+ * Return:      const char*                           copied name
+ *---------------------------------------------------------------------------------------------------*/
+static const char *inputString(int at)
+{
+	inCopyStr(at, inputName, sizeof(inputName));
+	return inputName;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    inputAppend
+ * Description: Read the next input block into the virtual ROF input buffer.
+ * Parameter:   char *fp                              input stream
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void inputAppend(char *fp)
+{
+	char chunk[QL_BLOCK_SIZE];
+	int got, i;
+	while (inLen < QL_IN) {
+		int want;
+		want = QL_IN - inLen;
+		if (want > QL_BLOCK_SIZE) want = QL_BLOCK_SIZE;
+		got = fread(chunk, 1, want, fp);
+		if (got <= 0) return;
+		for (i = 0; i < got; i++) inputSet(inLen + i, chunk[i]);
+		inLen += got;
+		if (got < want) return;
+	}
+	if (fread(chunk, 1, 1, fp) > 0) fatal("input buffer full (QL_IN)", "");
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    outputByte
+ * Description: Read one byte from the lazy module output blocks.
+ * Parameter:   int at                                output offset
+ * Return:      int                                   byte value
+ *---------------------------------------------------------------------------------------------------*/
+static int outputByte(int at)
+{
+	int block;
+	char *data;
+	block = at >> QL_BLOCK_SHIFT;
+	data = outBlocks[block];
+	if (!data) return 0;
+	return data[at & QL_BLOCK_MASK] & 255;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    outputSet
+ * Description: Store one byte in the lazy module output blocks.
+ * Parameter:   int at                                output offset
+ *              int value                             byte value
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void outputSet(int at, int value)
+{
+	int block;
+	char *data;
+	block = at >> QL_BLOCK_SHIFT;
+	data = outBlocks[block];
+	if (!data) {
+		data = malloc(QL_BLOCK_SIZE);
+		if (!data) fatal("out of memory for output blocks", "");
+		outBlocks[block] = data;
+	}
+	data[at & QL_BLOCK_MASK] = value;
+}
+
+/*---------------------------------------------------------------------------------------------------
  * Function:    be16
  * Description: Read a big-endian 16-bit value from the input buffer.
  * Parameter:   int at                                offset in inBuf
@@ -241,7 +383,7 @@ static int strLen(const char *s)
  *---------------------------------------------------------------------------------------------------*/
 static int be16(int at)
 {
-	return ((inBuf[at] & 255) << 8) | (inBuf[at + 1] & 255);
+	return ((inputByte(at) & 255) << 8) | (inputByte(at + 1) & 255);
 }
 
 /*---------------------------------------------------------------------------------------------------
@@ -252,8 +394,8 @@ static int be16(int at)
  *---------------------------------------------------------------------------------------------------*/
 static int be32(int at)
 {
-	return ((inBuf[at] & 255) << 24) | ((inBuf[at + 1] & 255) << 16) |
-	       ((inBuf[at + 2] & 255) << 8) | (inBuf[at + 3] & 255);
+	return ((inputByte(at) & 255) << 24) | ((inputByte(at + 1) & 255) << 16) |
+	       ((inputByte(at + 2) & 255) << 8) | (inputByte(at + 3) & 255);
 }
 
 /* Skip a NUL-terminated name and return the following offset. */
@@ -265,7 +407,7 @@ static int be32(int at)
  *---------------------------------------------------------------------------------------------------*/
 static int skipName(int at)
 {
-	while (at < inLen && inBuf[at] != 0)
+	while (at < inLen && inputByte(at) != 0)
 		at++;
 	return at + 1;
 }
@@ -356,8 +498,8 @@ static int rofParse(int at0)
 
 	if (at0 + 56 > inLen)
 		fatal("input is too short for a ROF header", "");
-	if ((inBuf[at0] & 255) != 0xDE || (inBuf[at0 + 1] & 255) != 0xAD ||
-	    (inBuf[at0 + 2] & 255) != 0xFA || (inBuf[at0 + 3] & 255) != 0xCE)
+	if ((inputByte(at0) & 255) != 0xDE || (inputByte(at0 + 1) & 255) != 0xAD ||
+	    (inputByte(at0 + 2) & 255) != 0xFA || (inputByte(at0 + 3) & 255) != 0xCE)
 		fatal("not a ROF file (sync is not $DEADFACE)", "");
 
 	rTyLan[k] = be16(at0 + 4);
@@ -417,8 +559,8 @@ static int rofParse(int at0)
 	rDebugAt[k] = at;
 	if (debugSize > 0) {
 		if (at + debugSize > inLen) fatal("ROF debug section truncated", "");
-		if ((inBuf[at] & 255) != 0 || (inBuf[at + 1] & 255) != 0 ||
-		    (inBuf[at + 2] & 255) != 1 || (inBuf[at + 3] & 255) != 6)
+		if ((inputByte(at) & 255) != 0 || (inputByte(at + 1) & 255) != 0 ||
+		    (inputByte(at + 2) & 255) != 1 || (inputByte(at + 3) & 255) != 6)
 			fatal("unknown ROF debug format", "");
 	}
 	return at + debugSize;
@@ -487,7 +629,7 @@ static int nameIsOpen(const char *name)
 	for (k = 0; k < rofN && !gebraucht; k++) {
 		at = rExtAt[k];
 		for (i = 0; i < rExtN[k]; i++) {
-			if (strEq(&inBuf[at], name)) {
+			if (inStrEq(at, name)) {
 				gebraucht = 1;
 				break;
 			}
@@ -500,7 +642,7 @@ static int nameIsOpen(const char *name)
 	for (k = 0; k < rofN; k++) {
 		at = rGlobAt[k];
 		for (i = 0; i < rGlobN[k]; i++) {
-			if (strEq(&inBuf[at], name))
+			if (inStrEq(at, name))
 				return 0;
 			at = skipName(at);
 			at = at + 6;
@@ -535,7 +677,7 @@ static int rofDefines(int at, const char *name)
 		at = skipName(at);
 		t = be16(at);
 		at = at + 6;
-		if (t != 6 && strEq(&inBuf[nameAt], name))
+		if (t != 6 && inStrEq(nameAt, name))
 			return 1;
 	}
 	return 0;
@@ -564,8 +706,9 @@ static void libScan(const char *path)
 	if (fp == 0)
 		fatal("cannot read library: ", path);
 	at = inLen;
-	got = fread(&inBuf[inLen], 1, QL_IN - inLen, fp);
+	inputAppend(fp);
 	fclose(fp);
+	got = inLen - at;
 	if (got <= 0) {
 		/* Distinguish an actually empty file from a full input buffer where
 		   fread cannot read any additional bytes. */
@@ -573,11 +716,10 @@ static void libScan(const char *path)
 			fatal("input buffer full (QL_IN): ", path);
 		fatal("library is empty: ", path);
 	}
-	inLen = inLen + got;
 
 	while (at + 56 <= inLen) {
-		if ((inBuf[at] & 255) != 0xDE || (inBuf[at + 1] & 255) != 0xAD ||
-		    (inBuf[at + 2] & 255) != 0xFA || (inBuf[at + 3] & 255) != 0xCE)
+		if ((inputByte(at) & 255) != 0xDE || (inputByte(at + 1) & 255) != 0xAD ||
+		    (inputByte(at + 2) & 255) != 0xFA || (inputByte(at + 3) & 255) != 0xCE)
 			fatal("no ROF sync found in library: ", path);
 		if (libRofN >= QL_LIBROF)
 			fatal("too many modules in the libraries (QL_LIBROF)", "");
@@ -597,7 +739,7 @@ static void libScan(const char *path)
 			v = be32(i + 2);
 			i = i + 6;
 			if (t == 6)
-				symAdd(&inBuf[nameAt], v, t);
+				symAdd(inputString(nameAt), v, t);
 			n--;
 		}
 		at = rofSkip(at);
@@ -642,10 +784,10 @@ static void libLink(void)
 				nameAt = at;
 				at = skipName(at);
 				at = at + 4 + be32(at) * 6;
-				if (!nameIsOpen(&inBuf[nameAt]))
+				if (!nameIsOpen(inputString(nameAt)))
 					continue;
 				for (j = 0; j < libRofN; j++) {
-					if (rofDefines(libRofAt[j], &inBuf[nameAt])) {
+					if (rofDefines(libRofAt[j], inputString(nameAt))) {
 						rofParse(libRofAt[j]);
 						fortschritt = 1;
 						break;
@@ -669,7 +811,7 @@ static void put8(int v)
 {
 	if (outLen >= QL_OUT)
 		fatal("output buffer full (QL_OUT)", "");
-	outBuf[outLen] = v & 255;
+	outputSet((outLen), (v & 255));
 	outLen++;
 }
 
@@ -736,10 +878,10 @@ static void put32(int v)
  *---------------------------------------------------------------------------------------------------*/
 static void patch32(int at, int v)
 {
-	outBuf[at] = (v >> 24) & 255;
-	outBuf[at + 1] = (v >> 16) & 255;
-	outBuf[at + 2] = (v >> 8) & 255;
-	outBuf[at + 3] = v & 255;
+	outputSet((at), ((v >> 24) & 255));
+	outputSet((at + 1), ((v >> 16) & 255));
+	outputSet((at + 2), ((v >> 8) & 255));
+	outputSet((at + 3), (v & 255));
 }
 
 /* Header parity: one's complement of the XOR of all header words from $00
@@ -757,7 +899,7 @@ static int headerParity(void)
 
 	p = 0;
 	for (o = 0; o < 0x2E; o = o + 2)
-		p = p ^ (((outBuf[o] & 255) << 8) | (outBuf[o + 1] & 255));
+		p = p ^ (((outputByte(o) & 255) << 8) | (outputByte(o + 1) & 255));
 	return (~p) & 0xFFFF;
 }
 
@@ -779,7 +921,7 @@ static int moduleCrc(int len)
 
 	crc = 0xFFFFFF;
 	for (i = 0; i < len; i++) {
-		crc = crc ^ ((outBuf[i] & 255) << 16);
+		crc = crc ^ ((outputByte(i) & 255) << 16);
 		for (k = 0; k < 8; k++) {
 			if (crc & 0x800000)
 				crc = ((crc << 1) ^ 0x800063) & 0xFFFFFF;
@@ -932,18 +1074,18 @@ static void applyLocalRefs(int k)
 		else
 			here = bIDataMod[k] + offs;
 		if (size == 1) {
-			v = outBuf[here] & 255;
-			outBuf[here] = (v + base) & 255;
+			v = outputByte(here) & 255;
+			outputSet((here), ((v + base) & 255));
 		} else if (size == 2) {
-			v = ((outBuf[here] & 255) << 8) | (outBuf[here + 1] & 255);
+			v = ((outputByte(here) & 255) << 8) | (outputByte(here + 1) & 255);
 			v = v + base;
-			outBuf[here] = (v >> 8) & 255;
-			outBuf[here + 1] = v & 255;
+			outputSet((here), ((v >> 8) & 255));
+			outputSet((here + 1), (v & 255));
 		} else {
-			v = ((outBuf[here] & 255) << 24) |
-			    ((outBuf[here + 1] & 255) << 16) |
-			    ((outBuf[here + 2] & 255) << 8) |
-			    (outBuf[here + 3] & 255);
+			v = ((outputByte(here) & 255) << 24) |
+			    ((outputByte(here + 1) & 255) << 16) |
+			    ((outputByte(here + 2) & 255) << 8) |
+			    (outputByte(here + 3) & 255);
 			patch32(here, v + base);
 		}
 		/* Only a data longword is a pointer that the loader must adjust again.
@@ -985,8 +1127,8 @@ static void putJumpTable(void)
 	int i;
 
 	for (i = 0; i < jtN; i++) {
-		outBuf[jtAt + i * 6] = 0x4e;
-		outBuf[jtAt + i * 6 + 1] = 0xf9;
+		outputSet((jtAt + i * 6), (0x4e));
+		outputSet((jtAt + i * 6 + 1), (0xf9));
 		patch32(jtAt + i * 6 + 2, symResolve(jtSym[i]));
 		/* The target address is in DATA and must be adjusted by the loader as
 		   a code or data pointer, depending on its target type. */
@@ -1044,16 +1186,16 @@ static void farCall(int si, int here, const char *name)
 	   Example from linking qr68 against qclib: six references to
 	   tc_extcall_tmp all became "movea.l $8282(a6),a0", while the entry
 	   itself was at $8280. */
-	op = ((outBuf[here - 2] & 255) << 8) | (outBuf[here - 1] & 255);
+	op = ((outputByte(here - 2) & 255) << 8) | (outputByte(here - 1) & 255);
 	if (op == 0x6100) {
-		outBuf[here - 2] = 0x4E;
-		outBuf[here - 1] = 0xAE;
+		outputSet((here - 2), (0x4E));
+		outputSet((here - 1), (0xAE));
 		disp = jtBase + e * 6;
 	} else if ((op & 0xF1FF) == 0x41FA) {
 		reg = (op >> 9) & 7;
 		op = 0x206E | (reg << 9);
-		outBuf[here - 2] = (op >> 8) & 255;
-		outBuf[here - 1] = op & 255;
+		outputSet((here - 2), ((op >> 8) & 255));
+		outputSet((here - 1), (op & 255));
 		disp = jtBase + e * 6 + 2;
 	} else {
 		/* -a is defined only for distant BSRs and LEAs. Other forms are
@@ -1062,8 +1204,8 @@ static void farCall(int si, int here, const char *name)
 		return;
 	}
 	disp = disp + 0x8000;             /* data distance including the a6 bias */
-	outBuf[here] = (disp >> 8) & 255;
-	outBuf[here + 1] = disp & 255;
+	outputSet((here), ((disp >> 8) & 255));
+	outputSet((here + 1), (disp & 255));
 }
 
 /* Resolve external references of one psect. Add the symbol value to the
@@ -1099,9 +1241,9 @@ static void applyExtRefs(int k)
 		at = skipName(at);
 		nrefs = be32(at);
 		at = at + 4;
-		si = symFind(&inBuf[nameAt]);
+		si = symFind(inputString(nameAt));
 		if (si < 0)
-			fatal("unresolved name: ", &inBuf[nameAt]);
+			fatal("unresolved name: ", inputString(nameAt));
 		for (j = 0; j < nrefs; j++) {
 			type = be16(at);
 			offs = be32(at + 2);
@@ -1126,25 +1268,25 @@ static void applyExtRefs(int k)
 			if (rel)
 				val = val - here;
 			if (size == 1) {
-				v = outBuf[here] & 255;
-				outBuf[here] = (v + val) & 255;
+				v = outputByte(here) & 255;
+				outputSet((here), ((v + val) & 255));
 			} else if (size == 2) {
-				v = ((outBuf[here] & 255) << 8) | (outBuf[here + 1] & 255);
+				v = ((outputByte(here) & 255) << 8) | (outputByte(here + 1) & 255);
 				v = v + val;
 				/* A PC-relative code reference that no longer fits in the
 				   word is the case handled by -a. Check only after all
 				   contributions have been added; an intermediate check is wrong. */
 				if (rel && inCode && (v < -32768 || v > 32767)) {
-					farCall(si, here, &inBuf[nameAt]);
+					farCall(si, here, inputString(nameAt));
 					continue;
 				}
-				outBuf[here] = (v >> 8) & 255;
-				outBuf[here + 1] = v & 255;
+				outputSet((here), ((v >> 8) & 255));
+				outputSet((here + 1), (v & 255));
 			} else if (size == 3) {
-				v = ((outBuf[here] & 255) << 24) |
-				    ((outBuf[here + 1] & 255) << 16) |
-				    ((outBuf[here + 2] & 255) << 8) |
-				    (outBuf[here + 3] & 255);
+				v = ((outputByte(here) & 255) << 24) |
+				    ((outputByte(here + 1) & 255) << 16) |
+				    ((outputByte(here + 2) & 255) << 8) |
+				    (outputByte(here + 3) & 255);
 				patch32(here, v + val);
 				/* A data longword pointing to code or data needs another loader
 				   adjustment; an absolute equ symbol does not. */
@@ -1155,7 +1297,7 @@ static void applyExtRefs(int k)
 						irefAdd(irefData, &irefDataN, bInit[k] + offs);
 				}
 			} else {
-				fatal("external reference without a supported size: ", &inBuf[nameAt]);
+				fatal("external reference without a supported size: ", inputString(nameAt));
 			}
 		}
 	}
@@ -1186,17 +1328,17 @@ static void addGlobals(int k)
 		v = be32(at + 2);
 		at = at + 6;
 		if (t == 4)
-			symAdd(&inBuf[nameAt], bCode[k] + v, t);
+			symAdd(inputString(nameAt), bCode[k] + v, t);
 		else if (t == 1)
-			symAdd(&inBuf[nameAt], bInit[k] + v, t);
+			symAdd(inputString(nameAt), bInit[k] + v, t);
 		else if (t == 0)
-			symAdd(&inBuf[nameAt], bUninit[k] + v, t);
+			symAdd(inputString(nameAt), bUninit[k] + v, t);
 		else if (t == 2)
-			symAdd(&inBuf[nameAt], bRemote[k] + v, t);
+			symAdd(inputString(nameAt), bRemote[k] + v, t);
 		else if (t == 6)
-			symAdd(&inBuf[nameAt], v, t);
+			symAdd(inputString(nameAt), v, t);
 		else
-			fatal("global with unsupported type word: ", &inBuf[nameAt]);
+			fatal("global with unsupported type word: ", inputString(nameAt));
 	}
 }
 
@@ -1329,7 +1471,7 @@ static void emit(void)
 			alignTo(optAlign);
 			bCode[k] = outLen;
 			for (i = 0; i < rCod[k]; i++)
-				put8(inBuf[rCodeAt[k] + i]);
+				put8(inputByte(rCodeAt[k] + i));
 		}
 		alignTo(optAlign);
 		idataAt = outLen;
@@ -1338,7 +1480,7 @@ static void emit(void)
 		for (k = 0; k < rofN; k++) {
 			bIDataMod[k] = outLen;
 			for (i = 0; i < rIDat[k]; i++)
-				put8(inBuf[rIDataAt[k] + i]);
+				put8(inputByte(rIDataAt[k] + i));
 			for (i = rIDat[k]; i < alignUp(rIDat[k], optAlign); i++)
 				put8(0);
 		}
@@ -1428,7 +1570,7 @@ static void emit(void)
 			bCode[k] = outLen;
 			bIDataMod[k] = 0;
 			for (i = 0; i < rCod[k]; i++)
-				put8(inBuf[rCodeAt[k] + i]);
+				put8(inputByte(rCodeAt[k] + i));
 		}
 		nameAt = outLen;
 		n = strLen(modName);
@@ -1460,8 +1602,8 @@ static void emit(void)
 				patch32(0x34, bCode[rofRoot] + rTrap[rofRoot]);
 		}
 		patch32(0x04, outLen + 3);
-		outBuf[0x2E] = (headerParity() >> 8) & 255;
-		outBuf[0x2F] = headerParity() & 255;
+		outputSet((0x2E), ((headerParity() >> 8) & 255));
+		outputSet((0x2F), (headerParity() & 255));
 		crc = moduleCrc(outLen);
 		put8(crc >> 16);
 		put8(crc >> 8);
@@ -1484,7 +1626,7 @@ static void emit(void)
 		alignTo(optAlign);
 		bCode[k] = outLen;
 		for (i = 0; i < rCod[k]; i++)
-			put8(inBuf[rCodeAt[k] + i]);
+			put8(inputByte(rCodeAt[k] + i));
 	}
 
 	/* --- Initialized data: <offset><count><bytes> --------------------- */
@@ -1495,7 +1637,7 @@ static void emit(void)
 	for (k = 0; k < rofN; k++) {
 		bIDataMod[k] = outLen;
 		for (i = 0; i < rIDat[k]; i++)
-			put8(inBuf[rIDataAt[k] + i]);
+			put8(inputByte(rIDataAt[k] + i));
 		for (i = rIDat[k]; i < alignUp(rIDat[k], optAlign); i++)
 			put8(0);
 	}
@@ -1546,8 +1688,8 @@ static void emit(void)
 	patch32(0x44, irefAt);
 	patch32(0x04, outLen + 3);
 
-	outBuf[0x2E] = (headerParity() >> 8) & 255;
-	outBuf[0x2F] = headerParity() & 255;
+	outputSet((0x2E), ((headerParity() >> 8) & 255));
+	outputSet((0x2F), (headerParity() & 255));
 
 	crc = moduleCrc(outLen);
 	put8(crc >> 16);
@@ -1566,9 +1708,9 @@ static void emit(void)
  *---------------------------------------------------------------------------------------------------*/
 static void writeLineMap(const char *outPath, int requested)
 {
-	int k, pos, end, kind, offset, lineCol, line, col, i, srcEnd, sourceTag, dirLen, pathLen;
+	int k, pos, end, kind, offset, lineCol, line, col, i, srcEnd, srcLen, sourceTag, dirLen, pathLen;
 	int haveSource, lineCount;
-	char path[512], text[256], source[128];
+	char path[512], text[256], source[128], srcText[256];
 	char *fp;
 	const char *src;
 	source[0] = 0;
@@ -1580,18 +1722,19 @@ static void writeLineMap(const char *outPath, int requested)
 		pos = rDebugAt[k] + 4;
 		end = rDebugAt[k] + rDebugN[k];
 		while (pos + 2 <= end) {
-			if (pos + 2 < end && inBuf[pos] == 0 && inBuf[pos + 1] == 0 &&
-			    (inBuf[pos + 2] == 1 || inBuf[pos + 2] == 2 || inBuf[pos + 2] == 3 || inBuf[pos + 2] == 4)) pos++;
+			if (pos + 2 < end && inputByte(pos) == 0 && inputByte(pos + 1) == 0 &&
+			    (inputByte(pos + 2) == 1 || inputByte(pos + 2) == 2 || inputByte(pos + 2) == 3 || inputByte(pos + 2) == 4)) pos++;
 			kind = be16(pos); pos += 2;
 			if (kind == 2) {
 				if (pos + 4 > end) break;
 				pos += 4;
-				src = &inBuf[pos];
 				srcEnd = pos;
-				while (srcEnd < end && inBuf[srcEnd] != 0) srcEnd++;
+				while (srcEnd < end && inputByte(srcEnd) != 0) srcEnd++;
 				if (srcEnd >= end) break;
+				srcLen = inCopyStr(pos, srcText, sizeof(srcText));
+				src = srcText;
 				sourceTag = -1;
-				for (i = 0; i + 3 < srcEnd - pos; i++) {
+				for (i = 0; i + 3 < srcLen; i++) {
 					if (src[i] == ':' && src[i + 1] == 'S' && src[i + 2] == 'C' && src[i + 3] == ':') { sourceTag = i; break; }
 				}
 				if (sourceTag >= 0) {
@@ -1632,16 +1775,18 @@ static void writeLineMap(const char *outPath, int requested)
 		end = rDebugAt[k] + rDebugN[k];
 		haveSource = 0;
 		while (pos + 2 <= end) {
-			if (pos + 2 < end && inBuf[pos] == 0 && inBuf[pos + 1] == 0 &&
-			    (inBuf[pos + 2] == 1 || inBuf[pos + 2] == 2 || inBuf[pos + 2] == 3 || inBuf[pos + 2] == 4)) pos++;
+			if (pos + 2 < end && inputByte(pos) == 0 && inputByte(pos + 1) == 0 &&
+			    (inputByte(pos + 2) == 1 || inputByte(pos + 2) == 2 || inputByte(pos + 2) == 3 || inputByte(pos + 2) == 4)) pos++;
 			kind = be16(pos); pos += 2;
 			if (kind == 2) {
 				if (pos + 4 > end) break;
-				pos += 4; src = &inBuf[pos]; srcEnd = pos;
-				while (srcEnd < end && inBuf[srcEnd] != 0) srcEnd++;
+				pos += 4; srcEnd = pos;
+				while (srcEnd < end && inputByte(srcEnd) != 0) srcEnd++;
 				if (srcEnd >= end) break;
+				srcLen = inCopyStr(pos, srcText, sizeof(srcText));
+				src = srcText;
 				sourceTag = -1;
-				for (i = 0; i + 3 < srcEnd - pos; i++) {
+				for (i = 0; i + 3 < srcLen; i++) {
 					if (src[i] == ':' && src[i + 1] == 'S' && src[i + 2] == 'C' && src[i + 3] == ':') { sourceTag = i; break; }
 				}
 				if (sourceTag >= 0) {
@@ -2109,15 +2254,13 @@ int main(int argc, char **argv)
 	inLen = 0;
 	for (i = 0; i < inPathN; i++) {
 		int start;
-		int got;
 
 		fp = fopen(inPath[i], "rb");
 		if (fp == 0)
 			fatal("cannot read input: ", inPath[i]);
 		start = inLen;
-		got = fread(&inBuf[inLen], 1, QL_IN - inLen, fp);
+		inputAppend(fp);
 		fclose(fp);
-		inLen = inLen + got;
 		at = start;
 		while (at < inLen)
 			at = rofParse(at);
@@ -2172,7 +2315,16 @@ int main(int argc, char **argv)
 	fp = fopen(outPath, "wb");
 	if (fp == 0)
 		fatal("cannot write output: ", outPath);
-	fwrite(outBuf, 1, outLen, fp);
+	{
+		char chunk[QL_BLOCK_SIZE];
+		int offset, count, j;
+		for (offset = 0; offset < outLen; offset += count) {
+			count = outLen - offset;
+			if (count > QL_BLOCK_SIZE) count = QL_BLOCK_SIZE;
+			for (j = 0; j < count; j++) chunk[j] = outputByte(offset + j);
+			fwrite(chunk, 1, count, fp);
+		}
+	}
 	fclose(fp);
 	writeLineMap(outPath, optSourceLines);
 	return 0;
