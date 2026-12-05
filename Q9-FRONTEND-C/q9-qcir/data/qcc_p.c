@@ -1312,7 +1312,22 @@ static void tcLP64DoubleLong(TCType* left, TCType* right) {
  * Return:      char                                  class letter
  *-------------------------------------------------------------------------------------------------*/
 static char tcSigClass(TCType t) {
-	if (tcIsPointer(t) || tcIsFnPtr(t) || t.base == 's') return 'p';
+	if (!tcIsPointer(t) && !tcIsFnPtr(t) && t.base == 's') {
+		/* Structure by value (AAPCS64): HFA of 1..4 doubles 'E'..'H' (d registers), up to 8
+		   bytes 'A' (one x register), up to 16 bytes 'B' (two), larger 'p' (address of a copy).
+		   The IR stack holds the address of the structure in every case. */
+		int sid = t.structId - 1, i, n = 0, size;
+		if (sid < 0 || sid >= tcStructCount) return 'p';
+		size = tcStructByteSizeK[sid];
+		for (i = 0; i < tcStructFieldCount[sid]; i++) {
+			TCType ft = tcStructFieldTypes[sid][i];
+			if (tcIsPointer(ft) || ft.base != 'd') { n = 0; break; }
+			n += tcStructFieldArrayLen[sid][i] > 0 ? tcStructFieldArrayLen[sid][i] : 1;
+		}
+		if (n >= 1 && n <= 4) return (char)('E' + n - 1);
+		return size <= 8 ? 'A' : size <= 16 ? 'B' : 'p';
+	}
+	if (tcIsPointer(t) || tcIsFnPtr(t)) return 'p';
 	if (t.base == 'd') return 'd';
 	if (t.base == 'q') return 'q';
 	return 'i';
@@ -1327,10 +1342,15 @@ static char tcSigClass(TCType t) {
  *              int variadic                          1 if the callee is variadic
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
+static void tcEmitSigRet(TCType ret) {
+	/* A structure returned in memory (larger than 16 bytes) carries its size: "M<bytes>". */
+	if (!tcIsPointer(ret) && ret.base == 's' && tcSigClass(ret) == 'p') printf(" M%d:", tcStructByteSizeK[ret.structId - 1]);
+	else printf(" %c:", tcSigClass(ret));
+}
 static void tcEmitCallSig(int frame, TCType ret, int variadic) {
 	int i;
 	if (!tcLP64 || variadic || tcCallArgCount[frame] > 32) return;
-	printf(" %c:", tcSigClass(ret));
+	tcEmitSigRet(ret);
 	for (i = 0; i < tcCallArgCount[frame]; i++) putchar(tcCallArgClass[frame][i]);
 }
 static TCType tcPointerTo(TCType t) { if (t.pointers < 255) t.pointers++; else actionErrors++; return t; }
@@ -4792,7 +4812,7 @@ void tc_funcbodybegin(const char* start, const char* end) {
 		/* LP64: type signature (see tcSigClass), not for variadic functions. */
 		if (tcLP64 && !(attrs & TC_FUNC_ATTR_VARIADIC)) {
 			int pi;
-			printf(" %c:", tcSigClass(tcFuncType));
+			tcEmitSigRet(tcFuncType);
 			for (pi = 0; pi < tcLocalCount; pi++) putchar(tcSigClass(tcLocalTypes[pi]));
 		}
 		printf("\n");

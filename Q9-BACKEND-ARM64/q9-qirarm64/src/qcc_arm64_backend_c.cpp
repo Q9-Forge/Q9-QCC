@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.64
+ * Version:     0.65
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -41,6 +41,9 @@
  * 26-12-05| 0.63| Q2P/P2Q (LP64 casts between long and pointers) as no-ops                 | cla
  * 26-12-05| 0.64| LP64 type signature on FUNC and calls: doubles in d0..d7, integers and   | cla
  *         |     | pointers in x0..x7, the rest on the stack; double results in d0          |
+ * 26-12-05| 0.65| Structures by value after AAPCS64 (x/d registers, stack, x8 result       | cla
+ *         |     | buffer); arrays of 8 bytes or more 8-byte aligned (MMU off: unaligned    |
+ *         |     | 64-bit accesses fault)                                                   |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -283,6 +286,7 @@ typedef struct {
 	/* LP64 type signature "R:A1A2..." (R return, Ai arguments: i int, q 64-bit int, p pointer,
 	   d double), or NULL. With a signature double arguments and results use d0..d7. */
 	const char* sig;
+	int structArea; /* frame offset where the structure copies and result buffers start */
 } Function;
 
 #define INIT_SCALAR 1 /* GINIT: element index + int value */
@@ -480,13 +484,18 @@ static int globalElemSize(const Global* g) {
 	return 4;
 }
 
+/* Arrays of at least this many bytes are aligned to it: they may hold a structure that is copied
+   with 64-bit loads, and with the MMU off an unaligned 64-bit access faults. */
+#define ARRAY_MIN_ALIGN 8
+
 static int globalAlignP2(const Global* g) {
-	if (g->isChar) return 0;
-	if (g->isShort) return 1;
-	if (g->isPointer) return 3;
-	if (g->isDouble) return 3;
-	if (g->isLongLong) return 3;
-	return 2;
+	int p2;
+	if (g->isChar) p2 = 0;
+	else if (g->isShort) p2 = 1;
+	else if (g->isPointer || g->isDouble || g->isLongLong) p2 = 3;
+	else p2 = 2;
+	if (g->isArray && p2 < 3 && globalElemSize(g) * g->length >= ARRAY_MIN_ALIGN) p2 = 3;
+	return p2;
 }
 
 static const char* elemSuffix(const char* w) {
@@ -976,6 +985,27 @@ static const char* scaleSuffix(const char* typeWord) {
 
 /* ================================================================ Frame & Array Layout (Per Function) */
 
+static const char* findSig(const Instr* x);
+static int sigParamAreaBytes(const Function* f);
+static int sigRetNeedsBuf(const char* sig);
+static int sigBufBytes(const char* sig);
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    larrayEnd
+ * Description: Place a local array below the frame offset 'offset' (bytes below x29) and return
+ *              the new offset, which is also the array's start (x29 - result). Arrays of at least
+ *              ARRAY_MIN_ALIGN bytes start 8-byte aligned, smaller ones at their element size.
+ * Parameter:   int offset                            current offset below x29
+ *              int size                              array size in bytes
+ *              int align                             element size
+ * Return:      int                                   offset of the array start
+ *-------------------------------------------------------------------------------------------------*/
+static int larrayEnd(int offset, int size, int align) {
+	if (size >= ARRAY_MIN_ALIGN) return (offset + size + ARRAY_MIN_ALIGN - 1) & ~(ARRAY_MIN_ALIGN - 1);
+	offset = (offset + align - 1) & ~(align - 1);
+	return offset + size;
+}
+
 static void computeFunctionFrame(Function* f) {
 	int top = f->nargs - 1;
 	int k, bytes;
@@ -1001,9 +1031,15 @@ static void computeFunctionFrame(Function* f) {
 			len = number(x->args[2], x->line);
 			if (len <= 0) fatal("LARRAY length must be positive");
 			align = elemBytes(x->args[1]);
-			bytes = (bytes + align - 1) & ~(align - 1);
-			bytes += len * align;
+			bytes = larrayEnd(bytes, len * align, align);
 		}
+	}
+	bytes = (bytes + 15) & ~15;
+	f->structArea = bytes;
+	bytes += sigParamAreaBytes(f);
+	for (k = 0; k < fnIrCount; k++) {
+		const char* sg = findSig(&fnIr[k]);
+		if (sg != NULL && strncmp(fnIr[k].op, "CALL", 4) == 0 && sigRetNeedsBuf(sg)) bytes += sigBufBytes(sg);
 	}
 	f->frameBytes = (bytes + 15) & ~15;
 }
@@ -1020,8 +1056,7 @@ static int arrayOffset(const Function* f, int wanted, int* isChar, int line) {
 			slotN = number(x->args[0], x->line);
 			len = number(x->args[2], x->line);
 			align = elemBytes(x->args[1]);
-			offset = (offset + align - 1) & ~(align - 1);
-			offset += len * align;
+			offset = larrayEnd(offset, len * align, align);
 			if (slotN == wanted) { *isChar = isByteWord(x->args[1]); return offset; }
 		}
 	}
@@ -1035,6 +1070,40 @@ static int arrayOffset(const Function* f, int wanted, int* isChar, int line) {
 #define CALL_RET_INT    0
 #define CALL_RET_PTR    1
 #define CALL_RET_DOUBLE 2
+
+/* Signature classes of structures (see tcSigClass in qcc.lextab): 'A' up to 8 bytes (one x
+   register), 'B' up to 16 bytes (two), 'E'..'H' HFA of 1..4 doubles (d registers); a return class
+   'M<size>' is a structure returned in memory through x8. The IR holds the structure address. */
+static int sigXRegs(char c) { return c == 'B' ? 2 : (c == 'A' || c == 'i' || c == 'q' || c == 'p') ? 1 : 0; }
+static int sigDRegs(char c) { return c == 'd' ? 1 : (c >= 'E' && c <= 'H') ? c - 'E' + 1 : 0; }
+static int sigIsStruct(char c) { return c == 'A' || c == 'B' || (c >= 'E' && c <= 'H'); }
+/* Bytes of a structure class in registers or on the stack (multiple of 8). */
+static int sigStructBytes(char c) { return c == 'A' ? 8 : c == 'B' ? 16 : (c >= 'E' && c <= 'H') ? 8 * (c - 'E' + 1) : 8; }
+/* Bytes of a frame buffer for the class (16-byte aligned). */
+static int sigBufBytes(const char* sig) {
+	if (sig[0] == 'M') return (atoi(sig + 1) + 15) & ~15;
+	return (sigStructBytes(sig[0]) + 15) & ~15;
+}
+static int sigRetNeedsBuf(const char* sig) { return sig[0] == 'M' || sigIsStruct(sig[0]); }
+/* Frame bytes at f->structArea for the x8 save slot (memory return) and the copies of
+   structure parameters; the result buffers of calls follow behind them. */
+static int sigParamAreaBytes(const Function* f) {
+	const char* cls;
+	int bytes = 0;
+	if (f->sig == NULL || f->isVariadic) return 0;
+	if (f->sig[0] == 'M') bytes += 16;
+	for (cls = strchr(f->sig, ':') + 1; *cls; cls++)
+		if (sigIsStruct(*cls)) bytes += (sigStructBytes(*cls) + 15) & ~15;
+	return bytes;
+}
+/* Frame offset (below x29) of the result buffer of the next call that returns a structure, in
+   the same order as computeFunctionFrame reserved them; 0 for every other call. */
+static int nextCallBuf(const Instr* x, int* cursor) {
+	const char* sg = findSig(x);
+	if (sg == NULL || !sigRetNeedsBuf(sg)) return 0;
+	*cursor += sigBufBytes(sg);
+	return *cursor;
+}
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    findSig
@@ -1062,14 +1131,18 @@ static const char* findSig(const Instr* x) {
  *              const char* sig                       signature "R:A1A2..."
  * Return:      int                                   return kind (CALL_RET_*)
  *-------------------------------------------------------------------------------------------------*/
-static int emitSigCall(FILE* o, const char* fullSymOrNull, int n, const char* sig) {
+static int emitSigCall(FILE* o, const char* fullSymOrNull, int n, const char* sig, int bufOff) {
 	const char* cls = strchr(sig, ':') + 1;
-	int ngrn = 0, nsrn = 0, nstack = 0, ai, stackPad;
+	int ngrn = 0, nsrn = 0, nstack = 0, ai, j, stackPad;
+	/* Pass 1: stack bytes. A structure that does not fit into the remaining registers goes to
+	   the stack as a whole, and its register class counts as used up (AAPCS64 C.11, C.3). */
 	for (ai = 0; ai < n; ai++) {
-		if (cls[ai] == 'd') { if (nsrn < AAPCS_ARG_REGS) nsrn++; else nstack++; }
-		else { if (ngrn < AAPCS_ARG_REGS) ngrn++; else nstack++; }
+		int xr = sigXRegs(cls[ai]), dr = sigDRegs(cls[ai]);
+		if (dr > 0 && nsrn + dr <= AAPCS_ARG_REGS) nsrn += dr;
+		else if (xr > 0 && ngrn + xr <= AAPCS_ARG_REGS) ngrn += xr;
+		else { if (dr > 0) nsrn = AAPCS_ARG_REGS; else ngrn = AAPCS_ARG_REGS; nstack += sigStructBytes(cls[ai]); }
 	}
-	stackPad = ((nstack * 8) + 15) & ~15;
+	stackPad = (nstack + 15) & ~15;
 	if (fullSymOrNull == NULL) {
 		int ptrOff = n * 16;
 		if (ptrOff <= 32760) fprintf(o, "\tldr\tx12,[sp,#%d]\n", ptrOff);
@@ -1078,25 +1151,61 @@ static int emitSigCall(FILE* o, const char* fullSymOrNull, int n, const char* si
 	emitSubSp(o, stackPad);
 	ngrn = nsrn = nstack = 0;
 	for (ai = 0; ai < n; ai++) {
+		char c = cls[ai];
 		int off = stackPad + (n - 1 - ai) * 16;
-		if (cls[ai] == 'd' && nsrn < AAPCS_ARG_REGS) fprintf(o, "\tldr\td%d,[sp,#%d]\n", nsrn++, off);
-		else if (cls[ai] != 'd' && ngrn < AAPCS_ARG_REGS) fprintf(o, "\tldr\tx%d,[sp,#%d]\n", ngrn++, off);
-		else { fprintf(o, "\tldr\tx9,[sp,#%d]\n\tstr\tx9,[sp,#%d]\n", off, nstack * 8); nstack++; }
+		int xr = sigXRegs(c), dr = sigDRegs(c);
+		if (dr > 0 && nsrn + dr <= AAPCS_ARG_REGS) {
+			if (c == 'd') fprintf(o, "\tldr\td%d,[sp,#%d]\n", nsrn++, off);
+			else {
+				fprintf(o, "\tldr\tx9,[sp,#%d]\n", off);
+				for (j = 0; j < dr; j++) fprintf(o, "\tldr\td%d,[x9,#%d]\n", nsrn++, 8 * j);
+			}
+		} else if (xr > 0 && ngrn + xr <= AAPCS_ARG_REGS) {
+			if (!sigIsStruct(c)) fprintf(o, "\tldr\tx%d,[sp,#%d]\n", ngrn++, off);
+			else {
+				fprintf(o, "\tldr\tx9,[sp,#%d]\n", off);
+				for (j = 0; j < xr; j++) fprintf(o, "\tldr\tx%d,[x9,#%d]\n", ngrn++, 8 * j);
+			}
+		} else {
+			if (dr > 0) nsrn = AAPCS_ARG_REGS; else ngrn = AAPCS_ARG_REGS;
+			fprintf(o, "\tldr\tx9,[sp,#%d]\n", off);
+			if (!sigIsStruct(c)) { fprintf(o, "\tstr\tx9,[sp,#%d]\n", nstack); nstack += 8; }
+			else for (j = 0; j < sigStructBytes(c); j += 8) {
+				fprintf(o, "\tldr\tx11,[x9,#%d]\n\tstr\tx11,[sp,#%d]\n", j, nstack);
+				nstack += 8;
+			}
+		}
 	}
+	if (sig[0] == 'M') emitFpOffsetAddr(o, "x8", -bufOff);
 	if (fullSymOrNull == NULL) fputs("\tblr\tx12\n", o);
 	else fprintf(o, "\tbl\t%s\n", fullSymOrNull);
 	emitAddSp(o, stackPad + (n + (fullSymOrNull == NULL ? 1 : 0)) * 16);
+	if (sigRetNeedsBuf(sig)) {
+		/* Store the returned structure into this call's frame buffer and push its address. */
+		char c = sig[0];
+		if (c >= 'E' && c <= 'H') {
+			for (j = 0; j < sigDRegs(c); j++) {
+				char reg[8]; sprintf(reg, "d%d", j);
+				emitStoreFpSlot(o, "", reg, -bufOff + 8 * j);
+			}
+		} else if (c != 'M') {
+			emitStoreFpSlot(o, "", "x0", -bufOff);
+			if (c == 'B') emitStoreFpSlot(o, "", "x1", -bufOff + 8);
+		}
+		emitFpOffsetAddr(o, "x0", -bufOff);
+		return CALL_RET_PTR;
+	}
 	return sig[0] == 'd' ? CALL_RET_DOUBLE : (sig[0] == 'p' || sig[0] == 'q') ? CALL_RET_PTR : CALL_RET_INT;
 }
 
 /* Unified Standard AAPCS64 call emitter (used for CALL, CALLP, CALLIND, CALLINDP, CALLEXT*). */
-static void emitAapcsCall(FILE* o, const char* fullSymOrNull, int n, int retKind, const char* sig) {
+static void emitAapcsCall(FILE* o, const char* fullSymOrNull, int n, int retKind, const char* sig, int bufOff) {
 	int isIndirect = (fullSymOrNull == NULL);
 	int ai;
 	int stackArgs = n > 8 ? (n - 8) : 0;
 	int stackPad = ((stackArgs * 8) + 15) & ~15;
 	if (sig != NULL && (int)strlen(strchr(sig, ':') + 1) == n) {
-		retKind = emitSigCall(o, fullSymOrNull, n, sig);
+		retKind = emitSigCall(o, fullSymOrNull, n, sig, bufOff);
 		if (retKind == CALL_RET_DOUBLE) { fputs("\tfmov\tx0,d0\n", o); push(o, "x0"); }
 		else if (retKind == CALL_RET_PTR) push(o, "x0");
 		else push(o, "w0");
@@ -1151,11 +1260,13 @@ static void emitAapcsCall(FILE* o, const char* fullSymOrNull, int n, int retKind
  *-------------------------------------------------------------------------------------------------*/
 static void emitFunction(FILE* o, Function* f) {
 	int k;
+	int bufCursor;
 	char msg[300];
 	const char* pfx = symPrefix();
 	const char* fpfx = funcSymPrefix();
 
 	computeFunctionFrame(f);
+	bufCursor = f->structArea + sigParamAreaBytes(f);
 
 	if (!f->isStatic) fprintf(o, "\t.globl\t%s%s\n", fpfx, f->name);
 	fprintf(o, "%s%s:\n", fpfx, f->name);
@@ -1172,12 +1283,36 @@ static void emitFunction(FILE* o, Function* f) {
 		if (!f->isVariadic && f->sig != NULL && (int)strlen(strchr(f->sig, ':') + 1) == f->nargs) {
 			/* Signature: x0..x7 and d0..d7 by class, stack arguments in order from [x29,#16]. */
 			const char* cls = strchr(f->sig, ':') + 1;
-			int ai, ngrn = 0, nsrn = 0, nstack = 0;
+			int ai, j, ngrn = 0, nsrn = 0, nstack = 0;
+			int copyOff = f->structArea + (f->sig[0] == 'M' ? 16 : 0);
+			/* A structure returned in memory: keep the caller's buffer address from x8. */
+			if (f->sig[0] == 'M') emitStoreFpSlot(o, "", "x8", -(f->structArea + 16));
 			for (ai = 0; ai < f->nargs; ai++) {
 				char regName[8];
-				if (cls[ai] == 'd' && nsrn < AAPCS_ARG_REGS) sprintf(regName, "d%d", nsrn++);
-				else if (cls[ai] != 'd' && ngrn < AAPCS_ARG_REGS) sprintf(regName, "x%d", ngrn++);
-				else { emitLoadFpSlot(o, "", "x9", 16 + 8 * nstack++); strcpy(regName, "x9"); }
+				char c = cls[ai];
+				int xr = sigXRegs(c), dr = sigDRegs(c);
+				if (sigIsStruct(c)) {
+					/* Structure parameter: the slot holds its address. From registers it is first
+					   copied into the frame; on the stack the caller's copy is used. */
+					int size = sigStructBytes(c);
+					copyOff += (size + 15) & ~15;
+					if (dr > 0 && nsrn + dr <= AAPCS_ARG_REGS) {
+						for (j = 0; j < dr; j++) { sprintf(regName, "d%d", nsrn++); emitStoreFpSlot(o, "", regName, -copyOff + 8 * j); }
+						emitFpOffsetAddr(o, "x9", -copyOff);
+					} else if (xr > 0 && ngrn + xr <= AAPCS_ARG_REGS) {
+						for (j = 0; j < xr; j++) { sprintf(regName, "x%d", ngrn++); emitStoreFpSlot(o, "", regName, -copyOff + 8 * j); }
+						emitFpOffsetAddr(o, "x9", -copyOff);
+					} else {
+						if (dr > 0) nsrn = AAPCS_ARG_REGS; else ngrn = AAPCS_ARG_REGS;
+						emitFpOffsetAddr(o, "x9", 16 + nstack);
+						nstack += size;
+					}
+					emitStoreFpSlot(o, "", "x9", -16 * (ai + 1));
+					continue;
+				}
+				if (c == 'd' && nsrn < AAPCS_ARG_REGS) sprintf(regName, "d%d", nsrn++);
+				else if (c != 'd' && ngrn < AAPCS_ARG_REGS) sprintf(regName, "x%d", ngrn++);
+				else { emitLoadFpSlot(o, "", "x9", 16 + nstack); nstack += 8; strcpy(regName, "x9"); }
 				emitStoreFpSlot(o, "", regName, -16 * (ai + 1));
 			}
 		} else if (!f->isVariadic) {
@@ -1635,7 +1770,7 @@ static void emitFunction(FILE* o, Function* f) {
 			int n = number(x->args[1], x->line);
 			if (findFunction(x->args[0]) < 0) fatal("unknown function");
 			sprintf(fullSym, "%s%s", fpfx, x->args[0]);
-			emitAapcsCall(o, fullSym, n, strcmp(op, "CALLP") == 0 ? CALL_RET_PTR : CALL_RET_INT, findSig(x));
+			emitAapcsCall(o, fullSym, n, strcmp(op, "CALLP") == 0 ? CALL_RET_PTR : CALL_RET_INT, findSig(x), nextCallBuf(x, &bufCursor));
 		} else if (strcmp(op, "PUSHFN") == 0 && x->argc == 1) {
 			char fullSym[128];
 			if (findFunction(x->args[0]) < 0) fatal("unknown function in PUSHFN");
@@ -1649,7 +1784,7 @@ static void emitFunction(FILE* o, Function* f) {
 			push(o, "x0");
 		} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && (x->argc == 1 || x->argc == 2)) {
 			int n = number(x->args[0], x->line);
-			emitAapcsCall(o, NULL, n, strcmp(op, "CALLINDP") == 0 ? CALL_RET_PTR : CALL_RET_INT, findSig(x));
+			emitAapcsCall(o, NULL, n, strcmp(op, "CALLINDP") == 0 ? CALL_RET_PTR : CALL_RET_INT, findSig(x), nextCallBuf(x, &bufCursor));
 		} else if ((strcmp(op, "CALLEXT") == 0 || strcmp(op, "CALLEXTP") == 0 || strcmp(op, "CALLEXTD") == 0) &&
 		           (x->argc >= 3 && x->argc <= 5)) {
 			char fullSym[128];
@@ -1657,10 +1792,30 @@ static void emitFunction(FILE* o, Function* f) {
 			int rk = strcmp(op, "CALLEXTD") == 0 ? CALL_RET_DOUBLE :
 			         strcmp(op, "CALLEXTP") == 0 ? CALL_RET_PTR : CALL_RET_INT;
 			sprintf(fullSym, "%s%s", pfx, x->args[0]);
-			emitAapcsCall(o, fullSym, n, rk, findSig(x));
+			emitAapcsCall(o, fullSym, n, rk, findSig(x), nextCallBuf(x, &bufCursor));
 		} else if (strcmp(op, "RET") == 0 || strcmp(op, "RETP") == 0) {
 			if (strcmp(op, "RETP") == 0) pop(o, "x0"); else pop(o, "w0");
 			if (f->sig != NULL && f->sig[0] == 'd') fputs("\tfmov\td0,x0\n", o);
+			if (f->sig != NULL && !f->isVariadic && sigRetNeedsBuf(f->sig)) {
+				/* Structure result: x0 holds its address. Small ones go to x0/x1 or d0..d3, a
+				   large one is copied into the caller's buffer (x8, saved in the prologue). */
+				char c = f->sig[0];
+				int j;
+				if (c >= 'E' && c <= 'H') {
+					for (j = sigDRegs(c) - 1; j >= 0; j--) fprintf(o, "\tldr\td%d,[x0,#%d]\n", j, 8 * j);
+				} else if (c == 'A' || c == 'B') {
+					if (c == 'B') fputs("\tldr\tx1,[x0,#8]\n", o);
+					fputs("\tldr\tx0,[x0]\n", o);
+				} else {
+					int size = atoi(f->sig + 1);
+					emitLoadFpSlot(o, "", "x8", -(f->structArea + 16));
+					for (j = 0; j + 8 <= size; j += 8) fprintf(o, "\tldr\tx9,[x0,#%d]\n\tstr\tx9,[x8,#%d]\n", j, j);
+					if (j + 4 <= size) { fprintf(o, "\tldr\tw9,[x0,#%d]\n\tstr\tw9,[x8,#%d]\n", j, j); j += 4; }
+					if (j + 2 <= size) { fprintf(o, "\tldrh\tw9,[x0,#%d]\n\tstrh\tw9,[x8,#%d]\n", j, j); j += 2; }
+					if (j < size) fprintf(o, "\tldrb\tw9,[x0,#%d]\n\tstrb\tw9,[x8,#%d]\n", j, j);
+					fputs("\tmov\tx0,x8\n", o);
+				}
+			}
 			if (f->conv == FUNC_ATTR_CONV_NAKED) {
 				fputs("\tret\n", o);
 			} else if (f->isVariadic) {

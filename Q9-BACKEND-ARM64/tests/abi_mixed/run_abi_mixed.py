@@ -17,7 +17,8 @@ Description: Mixed QCC/clang ABI test on Q9 ARM64 (QEMU, Cortex-A72). Compiles a
 
              Usage: run_abi_mixed.py [--keep] [case ...]
              Environment: Q9_FORGE_ROOT (workspace, default: parent of the Q9-QCC checkout),
-                          Q9_TOOLS_ROOT (Q9-Tools checkout).
+                          Q9_TOOLS_ROOT (Q9-Tools checkout),
+                          Q9_QEMU_EXTRA (extra QEMU options, e.g. "-d int -D qemu.log").
 Owner:       afoe / cla
 Version:     0.10
 
@@ -163,7 +164,8 @@ class Q9Machine:
              "-global", "virtio-mmio.force-legacy=false",
              "-device", "virtio-serial-device",
              "-chardev", f"socket,id=dw,host=127.0.0.1,port={port}",
-             "-device", "virtconsole,chardev=dw"],
+             "-device", "virtconsole,chardev=dw",
+             *os.environ.get("Q9_QEMU_EXTRA", "").split()],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.log = bytearray()
         self.sel = selectors.DefaultSelector()

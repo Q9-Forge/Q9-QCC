@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.51
+ * Version:     0.52
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -41,6 +41,8 @@
  *         |     | concrete offsets without symbolic pointer part                           |
  * 26-12-05| 0.51| LP64: type signature R:A1A2... on FUNC, CALL, CALLP, CALLIND, CALLEXT    | cla
  *         |     | (not for variadic functions)                                             |
+ * 26-12-05| 0.52| LP64: structures by value in the type signature (A/B up to 16 bytes,     | cla
+ *         |     | E..H HFA of doubles, M<size> returned in memory)                         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
