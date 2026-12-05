@@ -6,7 +6,7 @@
  *              Q9-OS ARM64 I/O system calls (Q9A_I_OPEN, Q9A_I_CREATE, Q9A_I_READ, Q9A_I_WRITE,
  *              Q9A_I_SEEK, Q9A_I_CLOSE).
  * Owner:       afoe / cla
- * Version:     0.14
+ * Version:     0.15
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,7 @@
  * 26-12-04| 0.13| tmpfile: placeholder returning NULL, as in the 68k library              | ada
  * 26-12-05| 0.14| LP64: %l, %z, %t, %j read 64-bit values; long long and double read with  | cla
  *         |     | va_arg (AAPCS64 va_list), no raw-slot workaround (KNOWN_BUGS 33)         |
+ * 26-12-05| 0.15| vfprintf, vprintf, vsprintf                                              | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
@@ -898,5 +899,41 @@ int printf(const char *fmt, ...) {
 int sprintf(char *buf, const char *fmt, ...) {
 	va_list ap;
 	va_start(ap, fmt);
+	return q9a_vformat(NULL, buf, fmt, ap);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vfprintf
+ * Description: Formatted output to a stream with an argument list from va_start (AAPCS64 va_list,
+ *              so clang code may pass its own va_list).
+ * Parameter:   FILE *fp                              stream
+ *              const char *fmt                       format
+ *              va_list ap                            arguments
+ * Return:      int                                   number of characters written
+ *-------------------------------------------------------------------------------------------------*/
+int vfprintf(FILE *fp, const char *fmt, va_list ap) {
+	return q9a_vformat(fp, NULL, fmt, ap);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vprintf
+ * Description: Formatted output to stdout with an argument list from va_start.
+ * Parameter:   const char *fmt                       format
+ *              va_list ap                            arguments
+ * Return:      int                                   number of characters written
+ *-------------------------------------------------------------------------------------------------*/
+int vprintf(const char *fmt, va_list ap) {
+	return q9a_vformat(stdout, NULL, fmt, ap);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vsprintf
+ * Description: Formatted output into a buffer with an argument list from va_start.
+ * Parameter:   char *buf                             buffer, NUL-terminated afterwards
+ *              const char *fmt                       format
+ *              va_list ap                            arguments
+ * Return:      int                                   number of characters written
+ *-------------------------------------------------------------------------------------------------*/
+int vsprintf(char *buf, const char *fmt, va_list ap) {
 	return q9a_vformat(NULL, buf, fmt, ap);
 }
