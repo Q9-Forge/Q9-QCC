@@ -29,7 +29,7 @@ Das Skript übersetzt jedes Werkzeug mit `qcc --target Q9-ARM64 --stack 64K` und
 | `/dd/CMDS` | `qcc qcpp qcir qirarm64 qoarm64 qrarm64 qlarm64 qmake`. `qcir` ist der erzeugte Parser `qcc_p.c` |
 | `/dd/DEFS/Q9` | `Q9-DEFS/include` |
 | `/dd/LIBS/Q9` | `q9_start.r`, `qclib.l` aus `Q9-QCLIB/arm64/build` |
-| `/dd/SYS/qcc.conf` | Ziel `Q9-ARM64` und die Werkzeugnamen |
+| `/dd/SYS/qcc.conf` | Ziel `Q9-ARM64`, die Werkzeugnamen und `datamodel=LP64` |
 | `/dd/SYS/qmake.conf` | `Q9-Make/toolchains/qmake.conf` |
 | `/dd/CMDS_QCC` | leer; Ausgabeverzeichnis von `qmake -P MQM` |
 
@@ -73,8 +73,12 @@ laufen sichtbar.
 ## Bekannte Grenzen
 
 - Die Stufen brauchen `--stack 64K` (Parser und Backend arbeiten tief rekursiv).
-- `long` hat 4 Byte, und `long long`/`double`-Argumente folgen nicht AAPCS64. QCC-Code und
-  clang-Code passen bei diesen Typen deshalb nicht zusammen (KNOWN_BUGS 24, 27, 33).
+- Datenmodell LP64 (seit 05.12.2026): `long`, `size_t` und Zeiger haben 64 Bit, Strukturen und
+  Aufrufe folgen AAPCS64, sodass sich QCC-Code und clang-Code gegenseitig aufrufen (Test:
+  `Q9-BACKEND-ARM64/tests/abi_mixed`). Noch anders als bei clang: `float` ist ein `double`
+  (8 Byte), `signed char`/`short`-Argumente werden von der aufgerufenen Funktion nicht
+  vorzeichenrichtig erweitert (KNOWN_BUGS 36), und `unsigned long` rechnet mit Vorzeichen
+  (KNOWN_BUGS 20).
 - Ein Programm kann höchstens 64 Speicherblöcke gleichzeitig halten, weil jedes `malloc` ein
   eigener Kernel-Block ist.
 - Dateirechte: Programme nutzen wie auf 68k das Attributbyte aus `modes.h`; `stat` liest es aus dem

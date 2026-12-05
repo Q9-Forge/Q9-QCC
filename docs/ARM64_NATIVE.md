@@ -29,7 +29,7 @@ The script compiles every tool with `qcc --target Q9-ARM64 --stack 64K` and inst
 | `/dd/CMDS` | `qcc qcpp qcir qirarm64 qoarm64 qrarm64 qlarm64 qmake`. `qcir` is the generated parser `qcc_p.c` |
 | `/dd/DEFS/Q9` | `Q9-DEFS/include` |
 | `/dd/LIBS/Q9` | `q9_start.r`, `qclib.l` from `Q9-QCLIB/arm64/build` |
-| `/dd/SYS/qcc.conf` | target `Q9-ARM64` and its tool names |
+| `/dd/SYS/qcc.conf` | target `Q9-ARM64`, its tool names and `datamodel=LP64` |
 | `/dd/SYS/qmake.conf` | `Q9-Make/toolchains/qmake.conf` |
 | `/dd/CMDS_QCC` | empty; output directory of `qmake -P MQM` |
 
@@ -69,8 +69,11 @@ the DHF host filesystem. There is no output capture yet (no `tmpfile`), so comma
 ## Known limits
 
 - Stages need `--stack 64K` (the parser and the backend recurse deeply).
-- `long` is 4 bytes, and `long long`/`double` arguments do not follow AAPCS64. QCC code and clang
-  code therefore do not interoperate for these types (KNOWN_BUGS 24, 27, 33).
+- Data model LP64 (since 2026-12-05): `long`, `size_t` and pointers have 64 bits, structures and
+  calls follow AAPCS64, so QCC code and clang code call each other (test:
+  `Q9-BACKEND-ARM64/tests/abi_mixed`). Still different from clang: `float` is a `double`
+  (8 bytes), `signed char`/`short` arguments are not sign-extended by the callee (KNOWN_BUGS 36),
+  and `unsigned long` is computed as signed (KNOWN_BUGS 20).
 - A program can hold at most 64 allocations at a time, because each `malloc` is a kernel
   memory block.
 - File permissions: programs use the attribute byte of `modes.h`, as on 68k; `stat` reads it from

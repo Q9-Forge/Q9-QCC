@@ -2,7 +2,7 @@
 
 *German version: [IR_OPCODES_de.md](IR_OPCODES_de.md)*
 
-Status: **2026-07-25**
+Status: **2026-12-05**
 
 Detailed reference document for the text IR that sits between the
 generated QCC frontend parser and the backends (QCCVM, 68000, ARM64, C).
@@ -136,6 +136,34 @@ All comparisons: `a, b → 0|1`.
 | `PRINT` | `a →` | debug output as signed int (builtin `putint`) |
 | `PRINTU` | `a →` | debug output as unsigned int (builtin `putuint`) |
 | `PRINTC` | `a →` | debug output as a character (builtin `putchar`) |
+
+## LP64 (Q9-ARM64)
+
+Since 2026-12-05 qcir translates in the data model LP64 when the preprocessed source starts with
+`#defmodel LP64`; qcc writes this line when `qcc.conf` sets `datamodel=LP64` (Q9-ARM64). Without
+it the model is ILP32 and the IR is exactly as described above (68k, x86). In LP64:
+
+- `long`, `size_t`, `ptrdiff_t`, `intptr_t` are 64-bit integers (tag `q`); structures get natural
+  alignment and tail padding, their offsets and sizes are concrete numbers (no `k+nP`).
+- `long long`, `double` and structures are passed and returned by value. Calls and returns of
+  these types use `CALLP`/`CALLINDP`/`CALLEXTP`/`RETP` (the full 64-bit slot). The buffers
+  `__llArg_N`, `__dblArg_N`, `__llRet`, `__dblRet` are not used.
+- **Type signature.** `FUNC`, `CALL`, `CALLP`, `CALLIND`, `CALLINDP` and the `CALLEXT` family get
+  one more operand `R:A1A2...` (it always contains `:`): `R` is the class of the result, `Ai` the
+  class of each argument, in argument order. Classes: `i` integer up to 32 bits, `q` 64-bit
+  integer, `p` pointer (also a structure larger than 16 bytes, passed by the address of a copy),
+  `d` double, `A` structure up to 8 bytes, `B` up to 16 bytes, `E`..`H` HFA of 1..4 doubles. A
+  result class `M<size>` is a structure returned in memory through x8. The IR stack holds the
+  address of a structure in every case. For a variadic function `FUNC` lists the named
+  parameters. The backend uses the signature to follow AAPCS64 (x0..x7, d0..d7, stack, x8).
+- `GINITADDR <name> <idx> <target> [<offset>]`: the target may be a global or a function; the
+  optional byte offset gives `&t[i]`. A scalar pointer with `GINITADDR` is initialized data.
+- `PUSHQ <hi> <lo>` (64-bit constant, two unsigned 32-bit halves) is also produced for integer
+  literals above 32 bits or with `LL`/`ULL`, and in LP64 for literals with `L`.
+- `Q2P` / `P2Q`: casts between `long` and pointers; no-ops on ARM64.
+- `va_list` is the address of an AAPCS64 `va_list` block (32 bytes: `__stack`, `__gr_top`,
+  `__vr_top`, `__gr_offs`, `__vr_offs`). `VASTART` fills it, `VAARG` reads integers and pointers
+  from the saved x registers, doubles (tag `d`) from the saved q registers, then from the stack.
 
 ## See also
 

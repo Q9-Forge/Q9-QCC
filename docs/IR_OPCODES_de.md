@@ -2,7 +2,7 @@
 
 *English version: [IR_OPCODES.md](IR_OPCODES.md)*
 
-Stand: **2026-11-30**
+Stand: **2026-12-05**
 
 Ausführliches Referenzdokument zur Text-IR, die zwischen dem generierten
 QCC-Frontend-Parser und den Backends (QCCVM, 68000, ARM64, C) steht.
@@ -197,6 +197,38 @@ Argument auf den Stack geht, folgen ihm alle weiteren Argumente.
 | `PRINT` | `a →` | Debug-Ausgabe als signed int (Builtin `putint`) |
 | `PRINTU` | `a →` | Debug-Ausgabe als unsigned int (Builtin `putuint`) |
 | `PRINTC` | `a →` | Debug-Ausgabe als Zeichen (Builtin `putchar`) |
+
+## LP64 (Q9-ARM64)
+
+Seit 05.12.2026 übersetzt qcir im Datenmodell LP64, wenn die vorverarbeitete Quelle mit
+`#defmodel LP64` beginnt; qcc schreibt diese Zeile, wenn `qcc.conf` `datamodel=LP64` setzt
+(Q9-ARM64). Ohne sie gilt ILP32, und das IR ist genau wie oben beschrieben (68k, x86). In LP64:
+
+- `long`, `size_t`, `ptrdiff_t`, `intptr_t` sind 64-Bit-Ganzzahlen (Kennung `q`); Strukturen
+  haben natürliche Ausrichtung und Tail-Padding, ihre Offsets und Größen sind feste Zahlen (kein
+  `k+nP`).
+- `long long`, `double` und Strukturen gehen als Wert hin und zurück. Aufrufe und Rückgaben
+  dieser Typen nutzen `CALLP`/`CALLINDP`/`CALLEXTP`/`RETP` (den ganzen 64-Bit-Platz). Die Puffer
+  `__llArg_N`, `__dblArg_N`, `__llRet`, `__dblRet` entfallen.
+- **Typfeld.** `FUNC`, `CALL`, `CALLP`, `CALLIND`, `CALLINDP` und die `CALLEXT`-Familie bekommen
+  einen weiteren Operanden `R:A1A2...` (er enthält immer `:`): `R` ist die Klasse des
+  Ergebnisses, `Ai` die Klasse jedes Arguments in Argumentreihenfolge. Klassen: `i` Ganzzahl bis
+  32 Bit, `q` 64-Bit-Ganzzahl, `p` Zeiger (auch eine Struktur über 16 Byte, übergeben als Adresse
+  einer Kopie), `d` double, `A` Struktur bis 8 Byte, `B` bis 16 Byte, `E`..`H` HFA aus 1..4
+  doubles. Die Ergebnisklasse `M<Größe>` ist eine Struktur, die über x8 im Speicher
+  zurückkommt. Auf dem IR-Stack liegt in jedem Fall die Adresse einer Struktur. Bei einer
+  variadischen Funktion nennt `FUNC` die benannten Parameter. Das Backend folgt damit AAPCS64
+  (x0..x7, d0..d7, Stack, x8).
+- `GINITADDR <name> <idx> <ziel> [<offset>]`: Das Ziel kann eine globale Variable oder eine
+  Funktion sein; der optionale Byte-Offset ergibt `&t[i]`. Ein einzelner Zeiger mit `GINITADDR`
+  gehört zu den initialisierten Daten.
+- `PUSHQ <hi> <lo>` (64-Bit-Konstante, zwei vorzeichenlose 32-Bit-Hälften) entsteht auch für
+  Ganzzahl-Konstanten über 32 Bit oder mit `LL`/`ULL`, in LP64 auch für Konstanten mit `L`.
+- `Q2P` / `P2Q`: Casts zwischen `long` und Zeigern; auf ARM64 ohne Wirkung.
+- `va_list` ist die Adresse eines AAPCS64-`va_list`-Blocks (32 Byte: `__stack`, `__gr_top`,
+  `__vr_top`, `__gr_offs`, `__vr_offs`). `VASTART` füllt ihn, `VAARG` liest Ganzzahlen und Zeiger
+  aus den gesicherten x-Registern, doubles (Kennung `d`) aus den gesicherten q-Registern, danach
+  vom Stack.
 
 ## Siehe auch
 

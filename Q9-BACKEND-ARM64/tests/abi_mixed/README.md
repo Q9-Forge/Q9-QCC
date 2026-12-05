@@ -37,7 +37,13 @@ work directory.
 
 ## Status
 
-2026-12-05, before the LP64/AAPCS64 work: 5 of 38 cases pass. The failures match the known
-differences (`docs/KNOWN_BUGS.md` 22, 24, 27, 32, 33) and three new ones (34, 35, 36). Cases
-with `long long`, `double` arguments and structures passed by value end with a process fault.
-The test is finished when every case passes.
+2026-12-05, before the LP64/AAPCS64 work: 5 of 38 cases passed. The failures matched the known
+differences (`docs/KNOWN_BUGS.md` 22, 24, 27, 32, 33) and three new ones (34, 35, 36).
+
+2026-12-05, branch `feature/arm64-lp64` (data model LP64): 36 of 38 cases pass. Open:
+`narrow_args` (KNOWN_BUGS 36, needs signed/unsigned `char`/`short` in the IR, 15) and
+`mixed_fp` (a `float` parameter: QCC's `float` is a `double`). The test is finished when every
+case passes.
+
+`Q9_QEMU_EXTRA` passes extra QEMU options, for example `-d int,guest_errors -D qemu.log` to log
+the exception of a crashing case (fault address, exception class).
