@@ -6,7 +6,7 @@
  *              extension and the Q9 directives #defos, #defmodul, #org and #section. Usage: qcpp
  *              [options] <input.c> <output.i>
  * Owner:       afoe / cla
- * Version:     0.21
+ * Version:     0.22
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -22,6 +22,7 @@
  * 26-11-29| 0.20| Header layout as in all files, function headers, comments and messages   | cla
  *         |     | in English                                                               |
  * 26-12-05| 0.21| Allocate source text and interned strings in reusable 4 KiB blocks       | luc
+ * 26-12-05| 0.22| Use 8 KiB blocks for tokens up to 8192 bytes                         | luc
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* --------------------------------------------------------------- libc ---- */
@@ -32,18 +33,18 @@
 /* Array sizes must be literals because QCC's constSize accepts only numbers
    and + - *. The mirror values below carry the same limits for range checks;
    selfCheck() compares both through sizeof so they cannot drift unnoticed. */
-#define BLOCK_SIZE 4096
-#define BLOCK_SHIFT 12
-#define BLOCK_MASK 4095
+#define BLOCK_SIZE 8192
+#define BLOCK_SHIFT 13
+#define BLOCK_MASK 8191
 
 #define POOL_MAX 4194304
-#define POOL_BLOCKS 1024
-static char *poolBlocks[1024];
+#define POOL_BLOCKS 512
+static char *poolBlocks[512];
 static int poolTop;
 
 #define SRC_MAX 16777216
-#define SRC_BLOCKS 4096
-static char *srcBlocks[4096];
+#define SRC_BLOCKS 2048
+static char *srcBlocks[2048];
 static int srcTop;
 
 #define FILE_MAX 512
@@ -530,7 +531,7 @@ static void srcStore(int idx, int value)
 static int fileLoad(const char *path)
 {
 	FILE *fp;
-	char chunk[4096];
+	char chunk[8192];
 	int got;
 	int want;
 	int i;
@@ -547,12 +548,12 @@ static int fileLoad(const char *path)
 	while (1) {
 		if (srcTop >= SRC_MAX)
 			fatal("source arena full (SRC_MAX)", "");
-		/* Read in 4 KiB chunks instead of requesting the entire remaining
+		/* Read in 8 KiB chunks instead of requesting the entire remaining
 		   arena. A single fread larger than 2 MiB returned zero on Q9/68k;
 		   the target C library or RBF driver does not accept that size. */
 		want = SRC_MAX - srcTop;
-		if (want > 4096)
-			want = 4096;
+		if (want > BLOCK_SIZE)
+			want = BLOCK_SIZE;
 		got = fread(chunk, 1, want, fp);
 		if (got <= 0)
 			got = 0;

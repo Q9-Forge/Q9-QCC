@@ -61,11 +61,11 @@ Kompatibilitätsmakros für bestehende Zielquellen. `__STDC__` wird nur mit
 ## Entwurfsentscheidungen
 
 - **Im QCC-Sprachumfang geschrieben.** Keine Unions, kein `->`, kein `float`,
-  nur Blockkommentare, Arraygrößen als Literale, feste Tabellen statt
-  `malloc`, Zeichenketten in einem Internierungspool. QCC kann daher `qcpp`
-  selbst übersetzen.
+  nur Blockkommentare, Arraygrößen als Literale und Metadatentabellen mit fester
+  Kapazität. Quelltext und internierte Zeichenketten liegen in dynamisch
+  allokierten Blöcken. QCC kann daher `qcpp` selbst übersetzen.
 - **Quelltext und Zeichenketten wachsen nach Bedarf.** Beide Speicherbereiche
-  verwenden separat allokierte 4-KiB-Blöcke. Die virtuellen Obergrenzen liegen
+  verwenden separat allokierte 8-KiB-Blöcke. Die virtuellen Obergrenzen liegen
   bei 16 MiB für Quelltext und 4 MiB für Zeichenketten; nur benutzte Blöcke
   belegen Heap-Speicher. Internierte Zeichenketten bleiben jeweils in einem
   Block, damit die Pool-Zeiger zusammenhängend und stabil sind.
