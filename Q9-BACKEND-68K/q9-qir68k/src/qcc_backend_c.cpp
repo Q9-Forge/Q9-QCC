@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.65
+ * Version:     0.66
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -28,6 +28,7 @@
  *         |     | 163840 lines: no fixed limit, no large contiguous allocation             |
  * 26-12-05| 0.64| Stream function bodies from the IR file                                  | luc
  * 26-12-05| 0.65| Avoid position queries inside functions and preserve diagnostics         | luc
+ * 26-12-05| 0.66| Use fixed-width integer types in the backend                           | luc
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -415,7 +416,7 @@ static int  modIsManager = 0;                      /* MODHEADER type=MANAGER */
 static char modName[NAME_LEN] = "";
 static char modAttr[24] = "0x8000";
 static int  modEdition = 1;
-static long modStack = 0;                          /* for drivers: static storage size */
+static int32_t modStack = 0;                       /* for drivers: static storage size */
 static int  dispatchCount = 0;
 static char dispatchSym[DISPATCH_SLOTS][NAME_LEN]; /* "0" = empty slot */
 static char psectName[NAME_LEN] = "tc_prog";
@@ -862,10 +863,10 @@ static char tagSuffix(int size) { return size == 1 ? 'b' : size == 2 ? 'w' : 'l'
  *-------------------------------------------------------------------------------------------------*/
 static int numberU(const char* text, int line) {
 	char* end;
-	unsigned long v;
+	uint32_t v;
 	char msg[160];
 	if (text[0] == '\0') { sprintf(msg, "IR line %d: number expected: %s", line, text); fatal(msg); }
-	v = strtoul(text, &end, 10);
+	v = (uint32_t)strtoul(text, &end, 10);
 	if (*end != '\0') { sprintf(msg, "IR line %d: number expected: %s", line, text); fatal(msg); }
 	return (int)(unsigned int)v;
 }
@@ -880,10 +881,10 @@ static int numberU(const char* text, int line) {
  *-------------------------------------------------------------------------------------------------*/
 static int number(const char* text, int line) {
 	char* end;
-	long v;
+	int32_t v;
 	char msg[160];
 	if (text[0] == '\0') { sprintf(msg, "IR line %d: number expected: %s", line, text); fatal(msg); }
-	v = strtol(text, &end, 10);
+	v = (int32_t)strtol(text, &end, 10);
 	if (*end != '\0') { sprintf(msg, "IR line %d: number expected: %s", line, text); fatal(msg); }
 	return (int)v;
 }
@@ -2270,7 +2271,7 @@ static void emitIR(FILE* out) {
 			fprintf(out, "\tnam\t%s\n", nm);
 			fprintf(out, "\tpsect\t%s,(%d<<8)!1,%s,%d,0,tc_dispatch\n\n", nm, typeCode, modAttr, modEdition);
 			if (modStack > 0)
-				fprintf(out, "\tvsect\ntc_static_storage:\tds.b\t%ld\n\tends\n\n", modStack);
+				fprintf(out, "\tvsect\ntc_static_storage:\tds.b\t%d\n\tends\n\n", (int)modStack);
 			fputs("tc_dispatch:\n", out);
 			{
 				int di;
@@ -2800,9 +2801,9 @@ static void emitIR(FILE* out) {
 				/* Two 32-bit halves, hi first in memory: so push lo first. As hex,
 				   because a half can be larger than 2^31 and the assembler reads
 				   decimal only up to there. */
-				unsigned long hi = strtoul(insP->args[0], 0, 10);
-				unsigned long lo = strtoul(insP->args[1], 0, 10);
-				fprintf(out, "\tmove.l\t#$%08lX,-(a7)\n\tmove.l\t#$%08lX,-(a7)\n", lo, hi);
+				uint32_t hi = (uint32_t)strtoul(insP->args[0], 0, 10);
+				uint32_t lo = (uint32_t)strtoul(insP->args[1], 0, 10);
+				fprintf(out, "\tmove.l\t#$%08X,-(a7)\n\tmove.l\t#$%08X,-(a7)\n", (unsigned int)lo, (unsigned int)hi);
 			} else if (strcmp(op, "LOADD") == 0 && insP->argc == 1) {
 				int ignored;
 				int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
@@ -2860,9 +2861,9 @@ static void emitIR(FILE* out) {
 			   not a valid double bit pattern that the FPU may alter when merely
 			   passing it through (without arithmetic). */
 			} else if (strcmp(op, "PUSHQ") == 0 && insP->argc == 2) {
-				unsigned long hi = strtoul(insP->args[0], 0, 10);
-				unsigned long lo = strtoul(insP->args[1], 0, 10);
-				fprintf(out, "\tmove.l\t#$%08lX,-(a7)\n\tmove.l\t#$%08lX,-(a7)\n", lo, hi);
+				uint32_t hi = (uint32_t)strtoul(insP->args[0], 0, 10);
+				uint32_t lo = (uint32_t)strtoul(insP->args[1], 0, 10);
+				fprintf(out, "\tmove.l\t#$%08X,-(a7)\n\tmove.l\t#$%08X,-(a7)\n", (unsigned int)lo, (unsigned int)hi);
 			} else if (strcmp(op, "LOADQ") == 0 && insP->argc == 1) {
 				int ignored;
 				int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
@@ -3383,9 +3384,9 @@ static void emitIR(FILE* out) {
 						fprintf(out, "%s:\n", gAsmName);
 						for (e = 0; e < g->length; e++) {
 							int* gd = g->init;
-							unsigned long dhi = 2 * e < g->initLen ? (unsigned long)(unsigned int)gd[2 * e] : 0UL;
-							unsigned long dlo = 2 * e + 1 < g->initLen ? (unsigned long)(unsigned int)gd[2 * e + 1] : 0UL;
-							fprintf(out, "\tdc.l\t$%08lX\n\tdc.l\t$%08lX\n", dhi, dlo);
+							uint32_t dhi = 2 * e < g->initLen ? (uint32_t)(unsigned int)gd[2 * e] : 0U;
+							uint32_t dlo = 2 * e + 1 < g->initLen ? (uint32_t)(unsigned int)gd[2 * e + 1] : 0U;
+							fprintf(out, "\tdc.l\t$%08X\n\tdc.l\t$%08X\n", (unsigned int)dhi, (unsigned int)dlo);
 						}
 					} else {
 						fprintf(out, "%s:\n", gAsmName);
@@ -3571,15 +3572,15 @@ int main(int argc, char* argv[]) {
 		   before the assembler reports the cryptic "value out of range". 16000 bytes
 		   is deliberately conservative, well below the theoretical 32 KB, because
 		   code and other symbols share the same address space. */
-		long totalGlobalBytes = 0; int gi;
+		int32_t totalGlobalBytes = 0; int gi;
 		for (gi = 0; gi < globalCount; gi++) {
 			Global* g = &globals[gi];
 			if (g->declOnly) continue;
 			if (globalInDataArea(gi)) continue; /* in the data area, not the psect; no PC-relative distance */
-			totalGlobalBytes += (long)g->elemSize * (g->isArray ? g->length : 1);
+			totalGlobalBytes += (int32_t)g->elemSize * (g->isArray ? g->length : 1);
 		}
 		if (totalGlobalBytes > 16000) {
-			fprintf(stderr, "qcc_backend: warning: global data of %ld bytes is rather large for the\n", totalGlobalBytes);
+			fprintf(stderr, "qcc_backend: warning: global data of %d bytes is rather large for the\n", (int)totalGlobalBytes);
 			fprintf(stderr, "  default memory model (PC-relative addressing, the real 68000 limit is\n");
 			fprintf(stderr, "  +-32 KB from EVERY referencing instruction). If the assembler later fails\n");
 			fprintf(stderr, "  with \"value out of range\": recompile with -largedata.\n");
