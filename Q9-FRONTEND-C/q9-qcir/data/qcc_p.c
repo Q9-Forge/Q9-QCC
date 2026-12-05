@@ -11,13 +11,14 @@
 extern char* realloc(char*, int);
 #ifdef QCC_BUFFERED_OUTPUT
 #include <stdarg.h>
+#include <stdint.h>
 static char qccOutputBuffer[8192]; static int qccOutputUsed = 0;
 static void qccOutputFlush(void) { if (qccOutputUsed) { fwrite(qccOutputBuffer, 1, qccOutputUsed, stdout); qccOutputUsed = 0; } }
 static void qccOutputChar(int c) { if (qccOutputUsed == 8192) qccOutputFlush(); qccOutputBuffer[qccOutputUsed++] = (char)c; }
 static void qccOutputString(const char* s) { while (*s) qccOutputChar(*s++); }
-static void qccOutputLong(long v) { unsigned long u; char digits[16]; int n = 0; if (v < 0) { qccOutputChar('-'); u = (unsigned long)(-(v + 1)); u++; } else u = (unsigned long)v; do { digits[n++] = (char)('0' + (u % 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }
-static void qccOutputULong(unsigned long u) { char digits[16]; int n = 0; do { digits[n++] = (char)('0' + (u % 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }
-static int qccPrintf(const char* fmt, ...) { va_list ap; int longArg; va_start(ap, fmt); while (*fmt) { if (*fmt != '%') { qccOutputChar(*fmt++); continue; } fmt++; longArg = 0; if (*fmt == 'l') { longArg = 1; fmt++; } if (*fmt == 's') qccOutputString(va_arg(ap, const char*)); else if (*fmt == 'c') qccOutputChar(va_arg(ap, int)); else if (*fmt == 'd') qccOutputLong(longArg ? va_arg(ap, long) : (long)va_arg(ap, int)); else if (*fmt == 'u') qccOutputULong(longArg ? va_arg(ap, unsigned long) : (unsigned long)va_arg(ap, unsigned int)); else if (*fmt == '%') qccOutputChar('%'); if (*fmt) fmt++; } va_end(ap); return 0; }
+static void qccOutputLong(int32_t v) { uint32_t u; char digits[16]; int n = 0; if (v < 0) { qccOutputChar('-'); u = (uint32_t)(-(v + 1)); u++; } else u = (uint32_t)v; do { digits[n++] = (char)('0' + (u % 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }
+static void qccOutputULong(uint32_t u) { char digits[16]; int n = 0; do { digits[n++] = (char)('0' + (u % 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }
+static int qccPrintf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); while (*fmt) { if (*fmt != '%') { qccOutputChar(*fmt++); continue; } fmt++; if (*fmt == 'l') fmt++; if (*fmt == 's') qccOutputString(va_arg(ap, const char*)); else if (*fmt == 'c') qccOutputChar(va_arg(ap, int)); else if (*fmt == 'd') qccOutputLong((int32_t)va_arg(ap, int)); else if (*fmt == 'u') qccOutputULong((uint32_t)va_arg(ap, unsigned int)); else if (*fmt == '%') qccOutputChar('%'); if (*fmt) fmt++; } va_end(ap); return 0; }
 #define printf qccPrintf
 #undef putchar
 #define putchar(c) qccOutputChar(c)

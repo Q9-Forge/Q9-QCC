@@ -8,7 +8,7 @@
 //              options and repetitions save and restore the input position on failure, so the
 //              generated code has no committed boundary of the flat table.
 // Owner:       afoe / cla
-// Version:     1.80
+// Version:     1.81
 //
 // This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 //
@@ -29,6 +29,8 @@
 // 26-12-01| 1.70| CHECK AFTER <rule> CALL <name>: semantic check at parse time            | ada
 // 26-12-04| 1.80| C parsers with actions report a syntax error on stderr: file and line of | ada
 //         |     | the furthest point reached (#line markers honoured) and the text there  |
+// 26-12-05| 1.81| Buffered output of generated parsers with int32_t/uint32_t instead of    | cla
+//         |     | long (CODING_RULES 4); %l is skipped                                     |
 //---------+-----+--------------------------------------------------------------------------+------
 #include <stdio.h>
 #include <string.h>
@@ -1332,14 +1334,14 @@ int genParserC(const char* path) {
 	   Do not include stdlib.h: the generated parser is also compiled by the
 	   headerless 68k QCC path, so the explicit extern declaration is intentional. */
 	fprintf(fp, "extern char* realloc(char*, int);\n");
-	fprintf(fp, "#ifdef QCC_BUFFERED_OUTPUT\n#include <stdarg.h>\n");
+	fprintf(fp, "#ifdef QCC_BUFFERED_OUTPUT\n#include <stdarg.h>\n#include <stdint.h>\n");
 	fprintf(fp, "static char qccOutputBuffer[8192]; static int qccOutputUsed = 0;\n");
 	fprintf(fp, "static void qccOutputFlush(void) { if (qccOutputUsed) { fwrite(qccOutputBuffer, 1, qccOutputUsed, stdout); qccOutputUsed = 0; } }\n");
 	fprintf(fp, "static void qccOutputChar(int c) { if (qccOutputUsed == 8192) qccOutputFlush(); qccOutputBuffer[qccOutputUsed++] = (char)c; }\n");
 	fprintf(fp, "static void qccOutputString(const char* s) { while (*s) qccOutputChar(*s++); }\n");
-	fprintf(fp, "static void qccOutputLong(long v) { unsigned long u; char digits[16]; int n = 0; if (v < 0) { qccOutputChar('-'); u = (unsigned long)(-(v + 1)); u++; } else u = (unsigned long)v; do { digits[n++] = (char)('0' + (u %% 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }\n");
-	fprintf(fp, "static void qccOutputULong(unsigned long u) { char digits[16]; int n = 0; do { digits[n++] = (char)('0' + (u %% 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }\n");
-	fprintf(fp, "static int qccPrintf(const char* fmt, ...) { va_list ap; int longArg; va_start(ap, fmt); while (*fmt) { if (*fmt != '%%') { qccOutputChar(*fmt++); continue; } fmt++; longArg = 0; if (*fmt == 'l') { longArg = 1; fmt++; } if (*fmt == 's') qccOutputString(va_arg(ap, const char*)); else if (*fmt == 'c') qccOutputChar(va_arg(ap, int)); else if (*fmt == 'd') qccOutputLong(longArg ? va_arg(ap, long) : (long)va_arg(ap, int)); else if (*fmt == 'u') qccOutputULong(longArg ? va_arg(ap, unsigned long) : (unsigned long)va_arg(ap, unsigned int)); else if (*fmt == '%%') qccOutputChar('%%'); if (*fmt) fmt++; } va_end(ap); return 0; }\n");
+	fprintf(fp, "static void qccOutputLong(int32_t v) { uint32_t u; char digits[16]; int n = 0; if (v < 0) { qccOutputChar('-'); u = (uint32_t)(-(v + 1)); u++; } else u = (uint32_t)v; do { digits[n++] = (char)('0' + (u %% 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }\n");
+	fprintf(fp, "static void qccOutputULong(uint32_t u) { char digits[16]; int n = 0; do { digits[n++] = (char)('0' + (u %% 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }\n");
+	fprintf(fp, "static int qccPrintf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); while (*fmt) { if (*fmt != '%%') { qccOutputChar(*fmt++); continue; } fmt++; if (*fmt == 'l') fmt++; if (*fmt == 's') qccOutputString(va_arg(ap, const char*)); else if (*fmt == 'c') qccOutputChar(va_arg(ap, int)); else if (*fmt == 'd') qccOutputLong((int32_t)va_arg(ap, int)); else if (*fmt == 'u') qccOutputULong((uint32_t)va_arg(ap, unsigned int)); else if (*fmt == '%%') qccOutputChar('%%'); if (*fmt) fmt++; } va_end(ap); return 0; }\n");
 	/* The no-op branch is "(void)0" without outer parentheses. QCC's statement
 	   grammar accepts only voidCastStmt = "(" "void" ")" expr ";"; valid C
 	   such as "((void)0);" is rejected. All QCC_OUTPUT_FLUSH() call sites are
