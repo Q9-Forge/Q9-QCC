@@ -78,7 +78,9 @@ name), provides an empty `envp`, calls the hooks `_iobinit`, `_utinit` and
 | process | `exit abort atexit signal raise` |
 | files | `remove rename chown chmod stat` |
 | errors | `errno strerror perror` (OS error codes and `EDOM`/`ERANGE`) |
-| system | `_os_open _os_create _os_close _os_read _os_readln _os_write _os_seek _os_delete _os_dup _os_exit _os_fork _os_wait _os_load _os_link _os_unlink _os_srqmem _os_srtmem _os_chgdir _os_makdir _os_ticks _os_gs_* _os_ss_fd _os_ss_attr _q9_sleep _q9_julnow _q9_stime _os9_gs_free attach detach _getsys` and a few more |
+| diagnostics | `assert` (`assert.h`, with and without `NDEBUG`) |
+| network | `gethostname sethostname` and the host, service and protocol database (`../common/net_netdb.c`), socket calls (`../common/net_socket.c`) |
+| system | `_os_open _os_create _os_close _os_read _os_readln _os_write _os_seek _os_delete _os_dup _os_exit _os_fork _os_wait _os_load _os_link _os_unlink _os_srqmem _os_srtmem _os_chgdir _os_makdir _os_ticks _os_getime _os_setcrc _os_gs_* _os_ss_fd _os_ss_attr _q9_sleep _q9_julnow _q9_stime _os9_gs_free attach detach _getsys` and a few more |
 
 ## Behaviour and limitations
 
@@ -101,7 +103,17 @@ name), provides an empty `envp`, calls the hooks `_iobinit`, `_utinit` and
 * **getchar/getc/fgetc** read path 1 unbuffered with one byte of push-back;
   the stream argument is ignored.
 * `strerror` returns its own short texts for the common system codes and `Error <n>` for unknown ones.
-* Time has no time zone: `localtime` equals `gmtime`.
+* Time has no time zone: `localtime` equals `gmtime`. `_os_getime` returns the seconds
+  since 1970 and the tick values of `Q$Time` (tick rate in the upper word, current tick in the
+  lower word); `_os_ticks` returns the same tick values, not a running counter.
+* `_os_gs_fdaddr` exists so that portable programs link, but the 68k file managers have no
+  status code for the file descriptor address: it returns `QErr$UnkSvc`.
+* `sethostname` writes the new name into the host name entry that `gethostname` reads (in
+  place, the rest of the entry filled with zero bytes) and renews the check sum of the data
+  module with `Q$SetCRC`. A name that does not fit into the entry is refused with
+  `QErr$Param`.
+* `assert` prints `Assertion failed: <condition>, file <file>, line <line>` on `stderr` and
+  calls `abort`.
 * `printf_c.r` needs QCC's runtime core (`tc_udiv_u32`, `tc_umod_u32`,
   `tc_extcall_tmp`), which every QCC program brings along.
 
