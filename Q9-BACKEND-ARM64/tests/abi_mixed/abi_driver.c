@@ -11,7 +11,7 @@
  *              Output per case: "PASS <case>" or "FAIL <case> qcc=<hex> clang=<hex>", then
  *              "ABI_MIXED_DONE pass=<n> fail=<n>". The exit status is the number of failures.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.12
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,11 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-05| 0.10| Initial version                                                          | ada
+ * 26-12-05| 0.11| Case rev_rgba/call_rev_rgba: a 4-byte structure of chars by value        | cla
+ *         |     | (alignment of the copy buffers)                                          |
+ * 26-12-06| 0.12| Cases from the review of Q9-QCC #67: structures before "...", two        | cla
+ *         |     | va_lists, float ++/--, float to double arguments, float subnormal and    |
+ *         |     | 64-bit long initializers                                                 |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -125,6 +130,19 @@ static abi_raw case_swap_pair(int side)
     return (abi_raw)(r.a * 100000L + r.b);
 }
 
+static abi_raw case_rev_rgba(int side)
+{
+    struct abi_rgba p;
+    struct abi_rgba r;
+
+    p.r = 1;
+    p.g = 2;
+    p.b = 3;
+    p.a = 250;
+    r = BOTH(side, rev_rgba, (p));
+    return (abi_raw)(((long)r.r << 24) | ((long)r.g << 16) | ((long)r.b << 8) | (long)r.a);
+}
+
 static abi_raw case_add_two(int side)
 {
     struct abi_two x;
@@ -228,9 +246,40 @@ static abi_raw case_call_add_long(int side) { return (abi_raw)BOTH(side, call_ad
 static abi_raw case_call_add_ll(int side) { return (abi_raw)BOTH(side, call_add_ll, (BIG_A, -BIG_B)); }
 static abi_raw case_call_div_double(int side) { return raw_double(BOTH(side, call_div_double, (7.0, 2.0))); }
 static abi_raw case_call_swap_pair(int side) { return (abi_raw)BOTH(side, call_swap_pair, (11, -22)); }
+static abi_raw case_call_rev_rgba(int side) { return (abi_raw)BOTH(side, call_rev_rgba, (40)); }
 static abi_raw case_call_inc_big(int side) { return (abi_raw)BOTH(side, call_inc_big, (BIG_A)); }
 static abi_raw case_call_var_long(int side) { return (abi_raw)BOTH(side, call_var_long, (BIG_A, -2L, BIG_B)); }
 static abi_raw case_call_var_double(int side) { return raw_double(BOTH(side, call_var_double, (1.5, -0.25))); }
+static abi_raw case_call_div_float(int side) { return raw_double(BOTH(side, call_div_float, (7.0f, 3.0f))); }
+static abi_raw case_call_var_float(int side) { return raw_double(BOTH(side, call_var_float, (1.25f, -0.375f))); }
+static abi_raw case_call_var_struct(int side) { return (abi_raw)BOTH(side, call_var_struct, (12, -34)); }
+static abi_raw case_call_var_point(int side) { return raw_double(BOTH(side, call_var_point, (1.5, -2.25))); }
+
+/*-------------------------------------------------------------------------------------------------
+ * Review cases of Q9-QCC #67: structures before "...", two va_lists, float and long details.
+ *------------------------------------------------------------------------------------------------*/
+static abi_raw case_var_struct(int side)
+{
+    struct abi_pair p;
+
+    p.a = 12;
+    p.b = -34;
+    return (abi_raw)BOTH(side, var_struct, (p, 3, 7L, -2L, 5L));
+}
+
+static abi_raw case_var_point(int side)
+{
+    struct abi_point p;
+
+    p.x = 1.5;
+    p.y = -2.25;
+    return raw_double(BOTH(side, var_point, (p, 2, 0.5, -0.25)));
+}
+
+static abi_raw case_var_two_lists(int side) { return (abi_raw)BOTH(side, var_two_lists, (3, 4L, -5L, 6L)); }
+static abi_raw case_float_incdec(int side) { return raw_double(BOTH(side, float_incdec, (1.75f))); }
+static abi_raw case_float_globals(int side) { return raw_double(BOTH(side, float_globals, ())); }
+static abi_raw case_long_globals(int side) { return (abi_raw)BOTH(side, long_globals, ()); }
 
 /* One test case: name and the function that runs one side. */
 struct abi_case {
@@ -258,6 +307,7 @@ static const struct abi_case cases[] = {
     { "div_double", case_div_double },
     { "mixed_fp", case_mixed_fp },
     { "swap_pair", case_swap_pair },
+    { "rev_rgba", case_rev_rgba },
     { "add_two", case_add_two },
     { "inc_big", case_inc_big },
     { "scale_point", case_scale_point },
@@ -274,9 +324,20 @@ static const struct abi_case cases[] = {
     { "call_add_ll", case_call_add_ll },
     { "call_div_double", case_call_div_double },
     { "call_swap_pair", case_call_swap_pair },
+    { "call_rev_rgba", case_call_rev_rgba },
     { "call_inc_big", case_call_inc_big },
     { "call_var_long", case_call_var_long },
     { "call_var_double", case_call_var_double },
+    { "var_struct", case_var_struct },
+    { "var_point", case_var_point },
+    { "var_two_lists", case_var_two_lists },
+    { "float_incdec", case_float_incdec },
+    { "float_globals", case_float_globals },
+    { "long_globals", case_long_globals },
+    { "call_div_float", case_call_div_float },
+    { "call_var_float", case_call_var_float },
+    { "call_var_struct", case_call_var_struct },
+    { "call_var_point", case_call_var_point },
 };
 
 #define CASE_COUNT (sizeof(cases) / sizeof(cases[0]))

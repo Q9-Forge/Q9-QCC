@@ -11,7 +11,7 @@
  *
  *              Usage: qrarm64 <input.s> <output.r> [-mcpu=<cpu>] [--stats]
  * Owner:       afoe / cla
- * Version:     0.12
+ * Version:     0.15
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -25,6 +25,10 @@
  *         |     | offsetof, casts for free/realloc (KNOWN_BUGS 18, 20, 23, 26, 28)         |
  * 26-12-05| 0.12| Fixed-width types instead of long (CODING_RULES 4): statistics counters  | cla
  *         |     | int32_t                                                                  |
+ * 26-12-05| 0.13| ldrsw; ldr/str/ldur/stur of d registers; stp/ldp of q registers          | cla
+ * 26-12-05| 0.14| ldrsb, ldrsh, ldursb, ldursh, sxtb, sxth (signed char and short,         | cla
+ *         |     | KNOWN_BUGS 15)                                                           |
+ * 26-12-05| 0.15| fcvt between d and s registers; ldr/str/ldur/stur of s registers (float) | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -349,6 +353,38 @@ static int parseGpReg(const char* s, int* is64, int* isSp) {
 			*is64 = (s[0] == 'x') ? 1 : 0;
 			return num;
 		}
+	}
+	return -1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    parseQReg
+ * Description: Parse a 128-bit SIMD register name q0..q31.
+ * Parameter:   const char* s                         register text
+ * Return:      int                                   register number, -1 if not a q register
+ *-------------------------------------------------------------------------------------------------*/
+static int parseQReg(const char* s) {
+	int num;
+	char* end;
+	if (s[0] == 'q' && isdigit((unsigned char)s[1])) {
+		num = (int)strtol(s + 1, &end, 10);
+		if (*end == '\0' && num >= 0 && num <= 31) return num;
+	}
+	return -1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    parseSReg
+ * Description: Parse a 32-bit floating-point register name s0..s31 (float).
+ * Parameter:   const char* s                         register text
+ * Return:      int                                   register number, -1 if not an s register
+ *-------------------------------------------------------------------------------------------------*/
+static int parseSReg(const char* s) {
+	int num;
+	char* end;
+	if (s[0] == 's' && isdigit((unsigned char)s[1])) {
+		num = (int)strtol(s + 1, &end, 10);
+		if (*end == '\0' && num >= 0 && num <= 31) return num;
 	}
 	return -1;
 }
@@ -900,6 +936,15 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		emitInsn32(pass, ((uint32_t)s0 << 31) | ((uint32_t)s0 << 22) | base | (immr << 16) | (imms << 10) | ((uint32_t)r1 << 5) | (uint32_t)r0);
 		return;
 	}
+	if ((strcmp(mnem, "sxtb") == 0 || strcmp(mnem, "sxth") == 0) && nops == 2) {
+		/* SBFM Wd, Wn, #0, #7/#15 (32-bit form) */
+		uint32_t imms = strcmp(mnem, "sxtb") == 0 ? 7u : 15u;
+		r0 = parseGpReg(ops[0], &s0, &sp0);
+		r1 = parseGpReg(ops[1], &s1, &sp1);
+		if (r0 < 0 || r1 < 0 || s0 || s1) fatalLine(line, "invalid sxtb/sxth (W registers only)");
+		emitInsn32(pass, 0x13000000u | (imms << 10) | ((uint32_t)r1 << 5) | (uint32_t)r0);
+		return;
+	}
 	if ((strcmp(mnem, "uxtb") == 0 || strcmp(mnem, "uxth") == 0) && nops == 2) {
 		uint32_t imms = strcmp(mnem, "uxtb") == 0 ? 7u : 15u;
 		r0 = parseGpReg(ops[0], &s0, &sp0);
@@ -957,38 +1002,48 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 	    strcmp(mnem, "ldrh") == 0 || strcmp(mnem, "strh") == 0 ||
 	    strcmp(mnem, "ldur") == 0 || strcmp(mnem, "stur") == 0 ||
 	    strcmp(mnem, "ldurb") == 0 || strcmp(mnem, "sturb") == 0 ||
-	    strcmp(mnem, "ldurh") == 0 || strcmp(mnem, "sturh") == 0) {
+	    strcmp(mnem, "ldurh") == 0 || strcmp(mnem, "sturh") == 0 ||
+	    strcmp(mnem, "ldrsb") == 0 || strcmp(mnem, "ldrsh") == 0 ||
+	    strcmp(mnem, "ldursb") == 0 || strcmp(mnem, "ldursh") == 0) {
 		MemOp m;
 		int isLoad = (mnem[0] == 'l');
 		int isUnscaled = (mnem[2] == 'u');
 		int len = (int)strlen(mnem);
 		uint32_t size;
 		uint32_t opc = isLoad ? 1u : 0u;
+		uint32_t vbit = 0;   /* bit 26: SIMD&FP register (d0..d31, 64 bits) */
+		/* ldrsb/ldrsh/ldursb/ldursh: sign-extending byte/halfword load, opc 11 into a W
+		   register, opc 10 into an X register. */
+		int isSignedLoad = len >= 2 && mnem[len - 2] == 's' && (mnem[len - 1] == 'b' || mnem[len - 1] == 'h');
 		r0 = parseGpReg(ops[0], &s0, &sp0);
+		if (r0 < 0 && parseFpReg(ops[0]) >= 0 && mnem[len - 1] == 'r') { r0 = parseFpReg(ops[0]); sp0 = 0; s0 = 1; vbit = 1u << 26; }
+		/* s0..s31: 32-bit floating-point load/store (float) */
+		if (r0 < 0 && parseSReg(ops[0]) >= 0 && mnem[len - 1] == 'r') { r0 = parseSReg(ops[0]); sp0 = 0; s0 = 0; vbit = 1u << 26; }
 		if (r0 < 0 || sp0) fatalLine(line, "invalid load/store target register");
 		if (mnem[len - 1] == 'b') size = 0;
 		else if (mnem[len - 1] == 'h') size = 1;
 		else size = s0 ? 3u : 2u;
+		if (isSignedLoad) opc = s0 ? 2u : 3u;
 
 		if (nops == 3 && parseMemOp(ops[1], &m) && !m.hasImm && !m.hasIdxReg && !m.preIndex && parseImm(ops[2], &imm)) {
 			/* Post-index: [xn], #simm9 */
 			if (imm < -256 || imm > 255) fatalLine(line, "post-index offset out of 9-bit range");
-			emitInsn32(pass, (size << 30) | 0x38000400u | (opc << 22) | (((uint32_t)imm & 0x1FFu) << 12) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
+			emitInsn32(pass, vbit | (size << 30) | 0x38000400u | (opc << 22) | (((uint32_t)imm & 0x1FFu) << 12) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
 			return;
 		}
 		if (nops != 2 || !parseMemOp(ops[1], &m)) fatalLine(line, "invalid load/store memory operand");
 		if (m.hasIdxReg) {
-			emitInsn32(pass, (size << 30) | 0x38206800u | (opc << 22) | ((uint32_t)m.idxReg << 16) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
+			emitInsn32(pass, vbit | (size << 30) | 0x38206800u | (opc << 22) | ((uint32_t)m.idxReg << 16) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
 			return;
 		}
 		if (m.preIndex) {
 			if (m.imm < -256 || m.imm > 255) fatalLine(line, "pre-index offset out of 9-bit range");
-			emitInsn32(pass, (size << 30) | 0x38000C00u | (opc << 22) | (((uint32_t)m.imm & 0x1FFu) << 12) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
+			emitInsn32(pass, vbit | (size << 30) | 0x38000C00u | (opc << 22) | (((uint32_t)m.imm & 0x1FFu) << 12) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
 			return;
 		}
 		if (isUnscaled || (m.hasImm && m.imm < 0)) {
 			if (m.imm < -256 || m.imm > 255) fatalLine(line, "unscaled offset out of [-256..255]");
-			emitInsn32(pass, (size << 30) | 0x38000000u | (opc << 22) | (((uint32_t)m.imm & 0x1FFu) << 12) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
+			emitInsn32(pass, vbit | (size << 30) | 0x38000000u | (opc << 22) | (((uint32_t)m.imm & 0x1FFu) << 12) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
 			return;
 		}
 		{
@@ -997,9 +1052,35 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 			if ((m.imm % (int64_t)scale) != 0) fatalLine(line, "unaligned unsigned load/store offset");
 			scaled = (uint32_t)(m.imm / (int64_t)scale);
 			if (scaled > 4095u) fatalLine(line, "unsigned load/store offset out of range");
-			emitInsn32(pass, (size << 30) | 0x39000000u | (opc << 22) | (scaled << 10) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
+			emitInsn32(pass, vbit | (size << 30) | 0x39000000u | (opc << 22) | (scaled << 10) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
 			return;
 		}
+	}
+
+	/* --- LDRSW (32-bit load, sign-extended to 64 bits) --- */
+	if (strcmp(mnem, "ldrsw") == 0 && nops == 2) {
+		MemOp m;
+		r0 = parseGpReg(ops[0], &s0, &sp0);
+		if (r0 < 0 || !s0 || sp0 || !parseMemOp(ops[1], &m) || m.hasIdxReg || m.preIndex) fatalLine(line, "invalid ldrsw");
+		if (m.imm < 0) {
+			if (m.imm < -256) fatalLine(line, "ldrsw offset out of range");
+			emitInsn32(pass, 0xB8800000u | (((uint32_t)m.imm & 0x1FFu) << 12) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
+		} else {
+			if ((m.imm % 4) != 0 || m.imm / 4 > 4095) fatalLine(line, "ldrsw offset out of range");
+			emitInsn32(pass, 0xB9800000u | ((uint32_t)(m.imm / 4) << 10) | ((uint32_t)m.baseReg << 5) | (uint32_t)r0);
+		}
+		return;
+	}
+
+	/* --- STP / LDP of q registers (128 bits, signed offset) --- */
+	if ((strcmp(mnem, "stp") == 0 || strcmp(mnem, "ldp") == 0) && nops == 3 && parseQReg(ops[0]) >= 0) {
+		MemOp m;
+		uint32_t L = strcmp(mnem, "ldp") == 0 ? 1u : 0u;
+		int q0 = parseQReg(ops[0]), q1 = parseQReg(ops[1]);
+		if (q1 < 0 || !parseMemOp(ops[2], &m) || m.preIndex || m.hasIdxReg) fatalLine(line, "invalid q-register stp/ldp");
+		if ((m.imm % 16) != 0 || m.imm < -1024 || m.imm > 1008) fatalLine(line, "q-register stp/ldp offset out of range");
+		emitInsn32(pass, 0xAD000000u | (L << 22) | (((uint32_t)(m.imm / 16) & 0x7Fu) << 15) | ((uint32_t)q1 << 10) | ((uint32_t)m.baseReg << 5) | (uint32_t)q0);
+		return;
 	}
 
 	/* --- STP / LDP (64-bit) --- */
@@ -1060,6 +1141,14 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		if (d0 < 0 || d1 < 0) fatalLine(line, "invalid fcmp");
 		emitInsn32(pass, 0x1E602000u | ((uint32_t)d1 << 16) | ((uint32_t)d0 << 5));
 		return;
+	}
+	if (strcmp(mnem, "fcvt") == 0 && nops == 2) {
+		/* fcvt Dd,Sn (float -> double) and fcvt Sd,Dn (double -> float) */
+		int dd = parseFpReg(ops[0]), sn = parseSReg(ops[1]);
+		int sd = parseSReg(ops[0]), dn = parseFpReg(ops[1]);
+		if (dd >= 0 && sn >= 0) { emitInsn32(pass, 0x1E22C000u | ((uint32_t)sn << 5) | (uint32_t)dd); return; }
+		if (sd >= 0 && dn >= 0) { emitInsn32(pass, 0x1E624000u | ((uint32_t)dn << 5) | (uint32_t)sd); return; }
+		fatalLine(line, "invalid fcvt");
 	}
 	if (strcmp(mnem, "scvtf") == 0 && nops == 2) {
 		int d0 = parseFpReg(ops[0]);

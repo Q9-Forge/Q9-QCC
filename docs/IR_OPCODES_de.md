@@ -2,7 +2,7 @@
 
 *English version: [IR_OPCODES.md](IR_OPCODES.md)*
 
-Stand: **2026-11-30**
+Stand: **2026-12-05**
 
 Ausführliches Referenzdokument zur Text-IR, die zwischen dem generierten
 QCC-Frontend-Parser und den Backends (QCCVM, 68000, ARM64, C) steht.
@@ -157,8 +157,7 @@ taugen deshalb nur Werte, die in beiden exakt sind.
 Gemischte Ausdrücke (`a + 1`, `10 - a`) lösen die üblichen arithmetischen
 Konversionen aus; welcher Opcode das tut, hängt an der Stapellage.
 
-**Noch nicht in der IR:** Initialisierer an globalen `double` und `float`
-als eigener Typ.
+`float` ist seit 05.12.2026 ein eigener 4-Byte-Typ (Abschnitt „float“ unten).
 
 ## Vergleiche
 
@@ -197,6 +196,57 @@ Argument auf den Stack geht, folgen ihm alle weiteren Argumente.
 | `PRINT` | `a →` | Debug-Ausgabe als signed int (Builtin `putint`) |
 | `PRINTU` | `a →` | Debug-Ausgabe als unsigned int (Builtin `putuint`) |
 | `PRINTC` | `a →` | Debug-Ausgabe als Zeichen (Builtin `putchar`) |
+
+## char und short mit Vorzeichen
+
+- **`char`/`short` mit und ohne Vorzeichen** (05.12.2026, KNOWN_BUGS 15, alle Ziele): Die
+  Kennungen `c` (char, unsigned char) und `H` (unsigned short) laden mit Nullen, `C` (signed
+  char) und `h` (short) mit Vorzeichen. Opcodes: `LOADC`/`LOADCS`, `LOADLH`/`LOADLHU`,
+  `LOADGC`/`LOADGCS`, `LOADGH`/`LOADGHU` (und die `STORE`-Gegenstücke, die dieselben Bytes
+  schreiben); `NARROWC`/`NARROWHU` erweitern mit Nullen, `NARROWCS`/`NARROWH` mit Vorzeichen.
+
+## float
+
+- **`float` als 4-Byte-Typ** (05.12.2026, alle Ziele mit Gleitkomma): Kennung `f`. Ein float
+  liegt im Speicher als IEEE-Single (4 Byte) und auf dem Operandenstapel als double, float-Rechnung
+  nutzt deshalb die `D*`-Opcodes (FLT_EVAL_METHOD 1). `LOADF n`/`STOREF n` (Rahmenblock,
+  `LARRAY n f 1`), `LOADGF name`/`STOREGF name` (global, `GARRAY name f n`), `LOADIND f`/
+  `STOREIND f`, `LOADIDX .. f`/`STOREIDX .. f` wandeln zwischen beiden Formaten; `GINITF name idx
+  bits` gibt einem globalen float seinen Anfangswert als Single-Bitmuster; `FROUND` rundet den
+  obersten double auf Single-Genauigkeit (Casts nach `float`, `return` in einer float-Funktion auf
+  68k/x86). Auf ARM64 gehen float-Parameter und -Ergebnisse in s-Registern (Signaturklasse `f`).
+
+## LP64 (Q9-ARM64)
+
+Seit 05.12.2026 übersetzt qcir im Datenmodell LP64, wenn die vorverarbeitete Quelle mit
+`#defmodel LP64` beginnt; qcc schreibt diese Zeile, wenn `qcc.conf` `datamodel=LP64` setzt
+(Q9-ARM64). Ohne sie gilt ILP32, und das IR ist genau wie oben beschrieben (68k, x86). In LP64:
+
+- `long`, `size_t`, `ptrdiff_t`, `intptr_t` sind 64-Bit-Ganzzahlen (Kennung `q`); Strukturen
+  haben natürliche Ausrichtung und Tail-Padding, ihre Offsets und Größen sind feste Zahlen (kein
+  `k+nP`).
+- `long long`, `double` und Strukturen gehen als Wert hin und zurück. Aufrufe und Rückgaben
+  dieser Typen nutzen `CALLP`/`CALLINDP`/`CALLEXTP`/`RETP` (den ganzen 64-Bit-Platz). Die Puffer
+  `__llArg_N`, `__dblArg_N`, `__llRet`, `__dblRet` entfallen.
+- **Typfeld.** `FUNC`, `CALL`, `CALLP`, `CALLIND`, `CALLINDP` und die `CALLEXT`-Familie bekommen
+  einen weiteren Operanden `R:A1A2...` (er enthält immer `:`): `R` ist die Klasse des
+  Ergebnisses, `Ai` die Klasse jedes Arguments in Argumentreihenfolge. Klassen: `i` Ganzzahl bis
+  32 Bit, `q` 64-Bit-Ganzzahl, `p` Zeiger (auch eine Struktur über 16 Byte, übergeben als Adresse
+  einer Kopie), `d` double, `A` Struktur bis 8 Byte, `B` bis 16 Byte, `E`..`H` HFA aus 1..4
+  doubles. Die Ergebnisklasse `M<Größe>` ist eine Struktur, die über x8 im Speicher
+  zurückkommt. Auf dem IR-Stack liegt in jedem Fall die Adresse einer Struktur. Bei einer
+  variadischen Funktion nennt `FUNC` die benannten Parameter. Das Backend folgt damit AAPCS64
+  (x0..x7, d0..d7, Stack, x8).
+- `GINITADDR <name> <idx> <ziel> [<offset>]`: Das Ziel kann eine globale Variable oder eine
+  Funktion sein; der optionale Byte-Offset ergibt `&t[i]`. Ein einzelner Zeiger mit `GINITADDR`
+  gehört zu den initialisierten Daten.
+- `PUSHQ <hi> <lo>` (64-Bit-Konstante, zwei vorzeichenlose 32-Bit-Hälften) entsteht auch für
+  Ganzzahl-Konstanten über 32 Bit oder mit `LL`/`ULL`, in LP64 auch für Konstanten mit `L`.
+- `Q2P` / `P2Q`: Casts zwischen `long` und Zeigern; auf ARM64 ohne Wirkung.
+- `va_list` ist die Adresse eines AAPCS64-`va_list`-Blocks (32 Byte: `__stack`, `__gr_top`,
+  `__vr_top`, `__gr_offs`, `__vr_offs`). `VASTART` füllt ihn, `VAARG` liest Ganzzahlen und Zeiger
+  aus den gesicherten x-Registern, doubles (Kennung `d`) aus den gesicherten q-Registern, danach
+  vom Stack.
 
 ## Siehe auch
 

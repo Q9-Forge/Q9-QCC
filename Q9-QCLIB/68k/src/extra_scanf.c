@@ -2,12 +2,14 @@
  * File:        extra_scanf.c
  * Description: C89 formatted input: sscanf, fscanf, scanf.
  * Owner:       afoe, cla
- * Version:     1.0
- * Date:        2026-11-18
+ * Version:     1.1
+ * Date:        2026-12-05
  *
  * Edition History:
  *   Ed  Date        By    Comment
  *   1   2026-11-18  cla   Created; before, all three returned -1.
+ *   2   2026-12-05  cla   %f/%e/%g store a 4-byte float, %lf/%Lf a double
+ *                         (float is a 4-byte type now).
  *
  * Notes:
  *   - extra_scanf.a turns the native call (d0, d1, stack) into one
@@ -15,9 +17,8 @@
  *     a pointer, so each takes exactly one frame cell.
  *   - Conversions: d i u o x X c s [set] n % and e f g E G, with "*"
  *     (no assignment), a field width and the size letters h, l, L.
- *     %f/%e/%g and %lf/%le/%lg all store a double: in QCC a float is eight
- *     bytes (sizeof(float) == 8, measured 18.11.2026), so a four-byte
- *     store would leave half of a QCC float undefined.
+ *     %f/%e/%g store a float (4 bytes), %lf/%le/%lg and %Lf a double, as
+ *     C89 requires (a float was eight bytes in QCC until 2026-12-05).
  *   - Input: a string, or a stream through qf_getc/qf_ungetc (one
  *     character of pushback, as C89 guarantees).
  *   - Returns the number of assigned conversions, or EOF (-1) if the
@@ -405,7 +406,10 @@ int qs_run(int *args, int fi)
 				break;
 			}
 			if (skip == 0) {
-				*(double *) p = d;      /* QCC: float == double */
+				if (size == 'l' || size == 'L')
+					*(double *) p = d;
+				else
+					*(float *) p = d;
 				ai = ai + 1;
 				assigned = assigned + 1;
 			}

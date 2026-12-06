@@ -7,7 +7,7 @@
  *              LEA), relocation is done by the assembler and linker. Reference semantics:
  *              tools/qccvm.py; opcodes: docs/IR_OPCODES.md.
  * Owner:       afoe / cla
- * Version:     0.21
+ * Version:     0.22
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,9 @@
  * 26-11-29| 0.20| File and function headers, Q9 module wording                             | cla
  * 26-12-05| 0.21| Fixed-width types instead of long (CODING_RULES 4): IR operands read as  | cla
  *         |     | int32_t                                                                  |
+ * 26-12-05| 0.22| Signed and unsigned char/short (KNOWN_BUGS 15): tags C (signed char) and | cla
+ *         |     | H (unsigned short), h and C load sign-extended;                          |
+ *         |     | LOADCS/LOADLHU/LOADGCS/LOADGHU, NARROWCS/NARROWHU                        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -158,9 +161,15 @@ static int number(const char* s, int lineNum) {
  *-------------------------------------------------------------------------------------------------*/
 static int tagSize(const char* tag) {
 	if (!tag || !*tag) return 4;
-	if (tag[0] == 'c' || tag[0] == 'b') return 1;
-	if (tag[0] == 'h') return 2;
+	if (tag[0] == 'c' || tag[0] == 'C' || tag[0] == 'b') return 1;
+	if (tag[0] == 'h' || tag[0] == 'H') return 2;
 	return 4;
+}
+
+/* Load extension of a 1- or 2-byte tag (KNOWN_BUGS 15): C signed char and h short sign-extend,
+   c char/unsigned char and H unsigned short zero-extend. */
+static const char* loadExt(const char* tag) {
+	return (tag && (tag[0] == 'C' || tag[0] == 'h')) ? "movsx" : "movzx";
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -171,7 +180,7 @@ static int tagSize(const char* tag) {
  *-------------------------------------------------------------------------------------------------*/
 static int isNumWord(const char* tag) {
 	if (!tag || !*tag) return 0;
-	return tag[0] == 'c' || tag[0] == 'b' || tag[0] == 'h' || tag[0] == 'p' || isdigit(tag[0]);
+	return tag[0] == 'c' || tag[0] == 'C' || tag[0] == 'b' || tag[0] == 'h' || tag[0] == 'H' || tag[0] == 'p' || isdigit(tag[0]);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -439,6 +448,8 @@ static void collectFunctions(void) {
 			/* Check for local variable access */
 			if ((strcmp(x->op, "LOADL") == 0 || strcmp(x->op, "STOREL") == 0 || 
 			     strcmp(x->op, "LOADC") == 0 || strcmp(x->op, "STOREC") == 0 ||
+			     strcmp(x->op, "LOADCS") == 0 || strcmp(x->op, "STORECS") == 0 ||
+			     strcmp(x->op, "LOADLHU") == 0 || strcmp(x->op, "STORELHU") == 0 ||
 			     strcmp(x->op, "LOADP") == 0 || strcmp(x->op, "STOREP") == 0 ||
 			     strcmp(x->op, "ADDRL") == 0 || strcmp(x->op, "LARRAY") == 0 || strcmp(x->op, "LOADLH") == 0 || strcmp(x->op, "STORELH") == 0) && x->argc > 0) {
 				slotN = number(x->args[0], x->line);
@@ -689,10 +700,10 @@ static void emitLoadInd(FILE* out, const char* type) {
 	int elemSize = tagSize(type);
 	switch (elemSize) {
 		case 1:
-			fprintf(out, "\tmovzx\teax, byte [eax]\n");
+			fprintf(out, "\t%s\teax, byte [eax]\n", loadExt(type));
 			break;
 		case 2:
-			fprintf(out, "\tmovzx\teax, word [eax]\n");
+			fprintf(out, "\t%s\teax, word [eax]\n", loadExt(type));
 			break;
 		default: /* 4 */
 			fprintf(out, "\tmov\teax, [eax]\n");
@@ -738,9 +749,9 @@ static void emitLoadIdx(FILE* out, const char* type) {
 	fprintf(out, "\tpop\teax\n");  /* array base */
 	int elemSize = tagSize(type);
 	if (elemSize == 1) {
-		fprintf(out, "\tmovzx\teax, byte [eax + ecx]\n");
+		fprintf(out, "\t%s\teax, byte [eax + ecx]\n", loadExt(type));
 	} else if (elemSize == 2) {
-		fprintf(out, "\tmovzx\teax, word [eax + ecx*2]\n");
+		fprintf(out, "\t%s\teax, word [eax + ecx*2]\n", loadExt(type));
 	} else { /* 4 */
 		fprintf(out, "\tmov\teax, [eax + ecx*4]\n");
 	}
@@ -1096,24 +1107,35 @@ static void emitIR(FILE* out) {
                 fprintf(out, "\tpop\tecx\n\tmov\t[eax], ecx\n");
             }
             else if (strcmp(op, "LOADLH") == 0 || strcmp(op, "STORELH") == 0 ||
-                     strcmp(op, "LOADC") == 0 || strcmp(op, "STOREC") == 0) {
+                     strcmp(op, "LOADLHU") == 0 || strcmp(op, "STORELHU") == 0 ||
+                     strcmp(op, "LOADC") == 0 || strcmp(op, "STOREC") == 0 ||
+                     strcmp(op, "LOADCS") == 0 || strcmp(op, "STORECS") == 0) {
                 int slot = number(insP->args[0], insP->line);
                 int offset = slot < fn->nargs ? 8 + (fn->nargs-1-slot)*4 : -4*(slot-fn->nargs+1);
-                int byte = strcmp(op, "LOADC") == 0 || strcmp(op, "STOREC") == 0;
+                int byte = strstr(op, "C") != NULL;
+                /* short and signed char sign-extend (KNOWN_BUGS 15) */
+                int sx = strcmp(op, "LOADLH") == 0 || strcmp(op, "LOADCS") == 0;
                 if (strncmp(op, "LOAD", 4) == 0)
-                    fprintf(out, "\tmovzx\teax, %s [ebp + %d]\n\tpush\teax\n", byte ? "byte" : "word", offset);
+                    fprintf(out, "\t%s\teax, %s [ebp + %d]\n\tpush\teax\n", sx ? "movsx" : "movzx", byte ? "byte" : "word", offset);
                 else fprintf(out, "\tpop\teax\n\tmov\t[ebp + %d], %s\n", offset, byte ? "al" : "ax");
             }
             else if (strcmp(op, "LOADGC") == 0 || strcmp(op, "LOADGH") == 0 ||
-                     strcmp(op, "STOREGC") == 0 || strcmp(op, "STOREGH") == 0) {
-                int byte = op[strlen(op)-1] == 'C';
+                     strcmp(op, "STOREGC") == 0 || strcmp(op, "STOREGH") == 0 ||
+                     strcmp(op, "LOADGCS") == 0 || strcmp(op, "LOADGHU") == 0 ||
+                     strcmp(op, "STOREGCS") == 0 || strcmp(op, "STOREGHU") == 0) {
+                int byte = op[5] == 'C' || op[6] == 'C';
+                int sx = strcmp(op, "LOADGH") == 0 || strcmp(op, "LOADGCS") == 0;
                 emitLoadGlobalAddress(out, insP->args[0], findGlobal(insP->args[0]));
                 if (strncmp(op, "LOAD", 4) == 0)
-                    fprintf(out, "\tmovzx\teax, %s [eax]\n\tpush\teax\n", byte ? "byte" : "word");
+                    fprintf(out, "\t%s\teax, %s [eax]\n\tpush\teax\n", sx ? "movsx" : "movzx", byte ? "byte" : "word");
                 else fprintf(out, "\tpop\tecx\n\tmov\t[eax], %s\n", byte ? "cl" : "cx");
             }
-            else if (strcmp(op, "NARROWH") == 0 || strcmp(op, "NARROWC") == 0) {
+            else if (strcmp(op, "NARROWC") == 0 || strcmp(op, "NARROWHU") == 0) {
                 fprintf(out, "\tpop\teax\n\tand\teax, %d\n\tpush\teax\n", strcmp(op, "NARROWC") == 0 ? 255 : 65535);
+            }
+            else if (strcmp(op, "NARROWCS") == 0 || strcmp(op, "NARROWH") == 0) {
+                /* signed char and short sign-extend (KNOWN_BUGS 15) */
+                fprintf(out, "\tpop\teax\n\tmovsx\teax, %s\n\tpush\teax\n", strcmp(op, "NARROWCS") == 0 ? "al" : "ax");
             }
 			else if (strcmp(op, "ADD") == 0) {
 				fprintf(out, "\t; ADD\n");

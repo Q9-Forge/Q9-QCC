@@ -19,7 +19,7 @@
 #              The DD directory must not be in use by a running emulator.
 #              Exit status: 0 installed, 1 a tool did not build, 2 setup error.
 # Owner:       afoe / cla
-# Version:     0.11
+# Version:     0.12
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -29,6 +29,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-04| 0.10| Initial version                                                          | ada
 # 26-12-04| 0.11| qmake (Q9-Make with the ARM64 platform adapter), qmake.conf, CMDS_QCC    | ada
+# 26-12-05| 0.12| qcc.conf with datamodel=LP64 (the library is built in LP64)              | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -106,6 +107,7 @@ assembler=qrarm64
 linker=qlarm64
 startup=q9_start.r
 libraries=qclib.l
+datamodel=LP64
 EOF
 
 for t in del makdir; do

@@ -15,7 +15,7 @@
 #              Usage: tools/test_short_68k.sh [-k]   (-k keeps the work directory)
 #              Exit code: 0 all cases green, 1 a case red or missing, 2 setup error, 77 skipped.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.22
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -25,6 +25,9 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-09-10| 0.10| Initial version                                                          | afoe
 # 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+# 26-12-05| 0.21| short is signed (KNOWN_BUGS 15): -1, -3 and -31072 instead of 65535,     | cla
+#         |     | 65533 and 34464                                                          |
+# 26-12-06| 0.22| Cases 16-20 from the review of Q9-QCC #67 (tags H and C in arrays)       | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -40,11 +43,11 @@ q9_need_target
 q9_need_rom
 
 # id -> expected value. Order = order in the test program.
-EXPECT_IDS=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)
-EXPECT_VALS=(2 65535 301 10 7 200 8 11 22 99999 8 65533 34464 40000 34464)
+EXPECT_IDS=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20)
+EXPECT_VALS=(2 -1 301 10 7 200 8 11 22 99999 8 -3 -31072 40000 -31072 65535 -3 -2 -5 44)
 EXPECT_WHAT=(
 	"sizeof(short)"
-	"local short, negative (65535 instead of -1)"
+	"local short, negative (-1; was 65535 before KNOWN_BUGS 15)"
 	"global short, arithmetic"
 	"short array, stride 2"
 	"short written/read through a pointer"
@@ -54,10 +57,15 @@ EXPECT_WHAT=(
 	"struct N: field b (checkable ONLY on the real 68k)"
 	"struct N: field c (checkable ONLY on the real 68k)"
 	"sizeof(struct N)"
-	"short as parameter by value (-3 -> 65533)"
-	"short return, NARROWH (100000 -> 34464)"
+	"short as parameter by value (-3)"
+	"short return, NARROWH (100000 -> -31072)"
 	"unsigned short"
-	"explicit cast (short)100000, own emission site"
+	"explicit cast (short)100000 -> -31072, own emission site"
+	"unsigned short array (tag H)"
+	"signed char array (tag C)"
+	"value of a signed char element assignment"
+	"value of a short element assignment"
+	"value of an unsigned char element assignment (300 -> 44)"
 )
 
 WORK="$(mktemp -d /tmp/qcc-short68k.XXXXXX)"

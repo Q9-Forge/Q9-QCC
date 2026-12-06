@@ -6,7 +6,7 @@
  *              Q9-OS ARM64 I/O system calls (Q9A_I_OPEN, Q9A_I_CREATE, Q9A_I_READ, Q9A_I_WRITE,
  *              Q9A_I_SEEK, Q9A_I_CLOSE).
  * Owner:       afoe / cla
- * Version:     0.13
+ * Version:     0.15
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +18,9 @@
  * 26-12-03| 0.11| fread/fwrite split blocks into calls of at most Q9A_IO_MAX bytes        | ada
  * 26-12-04| 0.12| printf: flags, * width/precision, hh h ll, e f g, 64-bit and %p digits   | ada
  * 26-12-04| 0.13| tmpfile: placeholder returning NULL, as in the 68k library              | ada
+ * 26-12-05| 0.14| LP64: %l, %z, %t, %j read 64-bit values; long long and double read with  | cla
+ *         |     | va_arg (AAPCS64 va_list), no raw-slot workaround (KNOWN_BUGS 33)         |
+ * 26-12-05| 0.15| vfprintf, vprintf, vsprintf                                              | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
@@ -318,7 +321,7 @@ void perror(const char *s) {
 #define FMT_LEN_NONE    0                 /* no length letter: int */
 #define FMT_LEN_CHAR    1                 /* hh */
 #define FMT_LEN_SHORT   2                 /* h */
-#define FMT_LEN_LLONG   3                 /* ll (l is the same as none: long has 4 bytes in QCC) */
+#define FMT_LEN_LLONG   3                 /* l, ll, z, t, j: 64 bits (LP64) */
 #define FMT_NUM_LEN     96                /* longest number text */
 #define FMT_PREC_NONE   (-1)
 #define FMT_PREC_DOUBLE 6                 /* default precision of %e %f %g */
@@ -692,7 +695,6 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 	long long v;
 	double d;
 	void *ptr;
-	void *slot;
 	const char *s;
 	int *countOut;
 
@@ -751,12 +753,14 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 				fmt++;
 			}
 		} else if (*fmt == 'l') {
+			/* LP64: long has 64 bits like long long. */
+			lenmod = FMT_LEN_LLONG;
 			fmt++;
-			if (*fmt == 'l') {
-				lenmod = FMT_LEN_LLONG;
-				fmt++;
-			}
-		} else if (*fmt == 'L' || *fmt == 'z' || *fmt == 't' || *fmt == 'j') {
+			if (*fmt == 'l') fmt++;
+		} else if (*fmt == 'z' || *fmt == 't' || *fmt == 'j') {
+			lenmod = FMT_LEN_LLONG;
+			fmt++;
+		} else if (*fmt == 'L') {
 			fmt++;
 		}
 		conv = *fmt & FMT_BYTE_MASK;
@@ -768,11 +772,7 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 
 		if (conv == 'd' || conv == 'i') {
 			if (lenmod == FMT_LEN_LLONG) {
-				/* A long long or double argument arrives by value in its 8-byte slot from
-				   compiled callers (CALLEXT); va_arg(ap, long long) would read it as QCC's
-				   internal pointer (KNOWN_BUGS 33). Take the slot and copy its bytes. */
-				slot = va_arg(ap, void *);
-				memcpy(&v, &slot, sizeof(v));
+				v = va_arg(ap, long long);
 			} else {
 				iv = va_arg(ap, int);
 				if (lenmod == FMT_LEN_SHORT) {
@@ -807,8 +807,7 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 			if (conv == 'o') base = FMT_OCT;
 			if (conv == 'x' || conv == 'X') base = FMT_HEX;
 			if (lenmod == FMT_LEN_LLONG) {
-				slot = va_arg(ap, void *);   /* KNOWN_BUGS 33, see above */
-				memcpy(&v, &slot, sizeof(v));
+				v = va_arg(ap, long long);
 			} else {
 				iv = va_arg(ap, int);
 				if (lenmod == FMT_LEN_SHORT) iv = iv & FMT_SHORT_MASK;
@@ -851,8 +850,7 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 			while (s[n] != '\0' && (prec == FMT_PREC_NONE || n < prec)) n = n + 1;
 			count = count + q9a_fmt_field(fp, &bp, "", s, n, width, flags & ~FMT_ZERO, 0);
 		} else if (conv == 'e' || conv == 'E' || conv == 'f' || conv == 'F' || conv == 'g' || conv == 'G') {
-			slot = va_arg(ap, void *);   /* the double's bits in its slot (KNOWN_BUGS 33) */
-			memcpy(&d, &slot, sizeof(d));
+			d = va_arg(ap, double);
 			if (d < 0.0) {
 				sign[0] = '-';
 				d = -d;
@@ -901,5 +899,41 @@ int printf(const char *fmt, ...) {
 int sprintf(char *buf, const char *fmt, ...) {
 	va_list ap;
 	va_start(ap, fmt);
+	return q9a_vformat(NULL, buf, fmt, ap);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vfprintf
+ * Description: Formatted output to a stream with an argument list from va_start (AAPCS64 va_list,
+ *              so clang code may pass its own va_list).
+ * Parameter:   FILE *fp                              stream
+ *              const char *fmt                       format
+ *              va_list ap                            arguments
+ * Return:      int                                   number of characters written
+ *-------------------------------------------------------------------------------------------------*/
+int vfprintf(FILE *fp, const char *fmt, va_list ap) {
+	return q9a_vformat(fp, NULL, fmt, ap);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vprintf
+ * Description: Formatted output to stdout with an argument list from va_start.
+ * Parameter:   const char *fmt                       format
+ *              va_list ap                            arguments
+ * Return:      int                                   number of characters written
+ *-------------------------------------------------------------------------------------------------*/
+int vprintf(const char *fmt, va_list ap) {
+	return q9a_vformat(stdout, NULL, fmt, ap);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vsprintf
+ * Description: Formatted output into a buffer with an argument list from va_start.
+ * Parameter:   char *buf                             buffer, NUL-terminated afterwards
+ *              const char *fmt                       format
+ *              va_list ap                            arguments
+ * Return:      int                                   number of characters written
+ *-------------------------------------------------------------------------------------------------*/
+int vsprintf(char *buf, const char *fmt, va_list ap) {
 	return q9a_vformat(NULL, buf, fmt, ap);
 }
