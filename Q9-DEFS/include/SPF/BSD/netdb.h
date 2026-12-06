@@ -75,6 +75,8 @@ extern void             setservent(int stayopen);
 extern void             endservent(void);
 /* host name from the host name entry of the network data module */
 extern int              gethostname(char *name, int len);
+/* replace the host name in the host name entry of the network data module */
+extern int              sethostname(char *name, int len);
 extern unsigned long    inet_addr(char *cp);
 
 extern error_code endintent(void);
