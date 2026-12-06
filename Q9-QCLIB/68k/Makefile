@@ -4,7 +4,7 @@
 # Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
 #              q9_start.r.
 # Owner:       afoe / cla
-# Version:     0.31
+# Version:     0.32
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -26,6 +26,8 @@
 # 26-12-03| 0.29| Target test tests/callback.c: library calls inside qsort/bsearch callbacks| ada
 # 26-12-03| 0.30| socket calls from ../common/net_socket.c (new on 68k)                    | cla
 # 26-12-03| 0.31| host/service/protocol database from ../common/net_netdb.c (new on 68k)   | ada
+# 26-12-06| 0.32| assert failure handler from ../common/assert.c; _os_getime, _os_setcrc,  | cla
+#         |     | _os_gs_fdaddr, sethostname (extra_*.a via the wildcard, net_netdb.c)     |
 #---------+-----+--------------------------------------------------------------------------+------
 #
 #   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
@@ -45,6 +47,7 @@ QCCB  ?= $(QCC)/Q9-BACKEND-68K/q9-qir68k/build/qir68k
 # This list is the linker scan order. Keep leaf modules last: q9call.r
 # has no dependencies, and mem_c.r must precede its _os_srqmem provider.
 ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a))) \
+       build/adp_assert.r \
        build/adp_search.r \
        build/adp_ctype.r \
        build/adp_stdlib.r \
@@ -65,6 +68,7 @@ ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a)
        build/extra_errno_c.r \
        build/extra_scanf_c.r \
        build/extra_dir_c.r \
+       build/common_assert.r \
        build/common_search.r \
        build/common_ctype.r \
        build/common_stdlib.r \
@@ -134,7 +138,7 @@ TARGETTESTS = tests/hello68k.sh tests/fgets68k.sh tests/fprun68k.sh tests/longlo
 	tests/double68k.sh tests/printf_float_68k.sh tests/callext_double_68k.sh tests/dec2ieee68k.sh \
 	tests/ptrtab68k.sh tests/libc68k.sh+tests/memcmp.c tests/libc68k.sh+tests/strpbrk.c tests/libc68k.sh+tests/callback.c \
 	tests/qcpp_68k.sh tests/ql68_68k.sh tests/qccb_68k.sh tests/parsec_68k.sh tests/qr68_68k.sh \
-	tests/kette_68k.sh
+	tests/kette_68k.sh tests/clibgaps68k.sh
 LONGTESTS = tests/qcc_68k.sh
 
 reftest: all

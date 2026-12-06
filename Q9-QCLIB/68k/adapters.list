@@ -91,3 +91,5 @@ net_netdb getprotoent 0
 net_netdb setprotoent 1
 net_netdb endprotoent 0
 net_netdb gethostname 2
+net_netdb sethostname 2
+assert _q9_assert_fail 3

@@ -4,12 +4,12 @@
  * Description: Host, service and protocol database of the network, shared by all CPUs:
  *              gethostbyname, gethostbyaddr, gethostent, sethostent, endhostent, getservbyname,
  *              getservbyport, getservent, setservent, endservent, getprotobyname,
- *              getprotobynumber, getprotoent, setprotoent, endprotoent, gethostname. The entries
- *              are read from the network data modules inetdb, inetdb2, inetdb3 and inetdb4; the
- *              module layout, the search order and the matching rules follow the system's local
- *              database library.
+ *              getprotobynumber, getprotoent, setprotoent, endprotoent, gethostname, sethostname.
+ *              The entries are read from the network data modules inetdb, inetdb2, inetdb3 and
+ *              inetdb4; the module layout, the search order and the matching rules follow the
+ *              system's local database library.
  * Owner:       afoe / ada
- * Version:     0.10
+ * Version:     0.20
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +18,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-03| 0.10| Initial version                                                          | ada
+ * 26-12-06| 0.20| sethostname: new name in place in the host name entry, then Q$SetCRC     | cla
  *---------+-----+--------------------------------------------------------------------------+------
  *
  * Notes:
@@ -70,6 +71,7 @@
 #define Q9_NDB_INADDR_NONE   0xffffffff
 #define Q9_E_PNNF            216        /* no host name entry */
 #define Q9_E_MNF             221        /* no data module found */
+#define Q9_E_PARAM           225        /* empty name, or a name longer than the entry */
 
 struct hostent {
 	char  *h_name;
@@ -97,6 +99,7 @@ extern int _os_link(char **name, char **head, char **entry, unsigned short *type
 extern int _os_load(char *name, char **head, char **entry, unsigned int mode,
                     unsigned short *type_lang, unsigned short *attr_rev, unsigned int color);
 extern int _os_unlink(char *head);
+extern int _os_setcrc(char *head);
 extern unsigned int inet_addr(char *text);
 extern void _q9_seterrno(int e);
 
@@ -977,5 +980,70 @@ int gethostname(char *name, int len)
 		name[i] = c;
 	}
 	q9_ndb_finish(Q9_NDB_HOSTNAME);
+	return 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    sethostname
+ * Description: Replace the host name in the host name entry that gethostname reads (the first
+ *              one in use in the search order). As in the system's database library the record
+ *              stays where it is: the new name is written into it, the rest of the record is
+ *              filled with zero bytes and the check sum of the data module is computed again
+ *              (Q$SetCRC). A name that does not fit into the record together with its zero byte
+ *              is refused; the record is not moved or enlarged.
+ * Parameter:   char *name                            new name; it ends at a zero byte or after
+ *                                                    len characters
+ *              int len                               length of the name
+ * Return:      int                                   0, or -1 with errno set (Q9_E_PARAM for an
+ *                                                    empty or too long name, Q9_E_MNF without
+ *                                                    data module, Q9_E_PNNF without a host name
+ *                                                    entry, or the error of Q$SetCRC)
+ *-------------------------------------------------------------------------------------------------*/
+int sethostname(char *name, int len)
+{
+	char *d;
+	int size;
+	int n;
+	int i;
+	int err;
+
+	n = 0;
+	if (name != 0)
+		while (n < len && name[n] != 0)
+			n++;
+	if (n == 0) {
+		_q9_seterrno(Q9_E_PARAM);
+		return -1;
+	}
+	err = q9_ndb_begin(Q9_NDB_HOSTNAME);
+	if (err != 0) {
+		_q9_seterrno(err);
+		return -1;
+	}
+	q9_ndb_rewind(Q9_NDB_HOSTNAME);
+	d = q9_ndb_next(Q9_NDB_HOSTNAME);
+	if (d == 0) {
+		q9_ndb_finish(Q9_NDB_HOSTNAME);
+		_q9_seterrno(Q9_E_PNNF);
+		return -1;
+	}
+	size = q9_ndb_end - d;
+	if (n >= size) {
+		q9_ndb_finish(Q9_NDB_HOSTNAME);
+		_q9_seterrno(Q9_E_PARAM);
+		return -1;
+	}
+	for (i = 0; i < size; i++) {
+		if (i < n)
+			d[i] = name[i];
+		else
+			d[i] = 0;
+	}
+	err = _os_setcrc(q9_ndb_mods[q9_ndb_mod_at[Q9_NDB_HOSTNAME]]);
+	q9_ndb_finish(Q9_NDB_HOSTNAME);
+	if (err != 0) {
+		_q9_seterrno(err);
+		return -1;
+	}
 	return 0;
 }

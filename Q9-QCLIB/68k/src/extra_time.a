@@ -1,9 +1,10 @@
 *-------------------------------------------------------------------------------------------------
 * File:        extra_time.a
 *
-* Description: Read the system tick counter (_os_ticks).
+* Description: Read the system time: _os_getime (seconds since 1970 and the tick values) and the
+*              tick counter (_os_ticks).
 * Owner:       afoe / cla
-* Version:     0.20
+* Version:     0.30
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -13,16 +14,19 @@
 *---------+-----+--------------------------------------------------------------------------+------
 * 26-10-02| 0.10| Initial version                                                          | afoe
 * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
+* 26-12-06| 0.30| _os_getime; _os_ticks preserves d2/d3 (changed by Q$Time)                | cla
 *---------+-----+--------------------------------------------------------------------------+------
 
-* System call Q$Time (service code $15): d0.w = mode (bit 0 selects Gregorian or Julian format,
-* irrelevant here; bit 1 set additionally returns the tick counter). Results: d0.l packed time,
-* d1.l packed date, d2.w day of week, d3.l tick counter (only with bit 1). This function returns
-* only the tick counter; qmake uses it for elapsed-time displays, not for calendar time. The tick
-* rate is typically 100 Hz (about 10 ms) on 68k systems; this is not verified here, and callers
-* convert to seconds themselves.
+* System call Q$Time (service code $15): d0.w = mode (bit 0 selects the Julian format, bit 1
+* additionally returns the tick values). Results: d0.l time, d1.l date, d2.w day of the week,
+* d3.l tick values (only with bit 1). In the Julian format d0.l is the number of seconds since
+* midnight and d1.l the Julian day number. Both functions save d2/d3, which the call changes.
 
 Q9F_Time       equ     $15                      * Q$Time, read the system time
+Q9_TIME_TICKS  equ     2                        * Q$Time mode bit: also return the tick values
+Q9_TIME_JULIAN equ     1                        * Q$Time mode bit: Julian format
+Q9_JULIAN_1970 equ     2440587                  * Julian day number of 1970-01-01
+Q9_DAY_LOW     equ     $5180                    * 86400 seconds per day = $10000 + Q9_DAY_LOW
 
          psect   qtime,0,0,0,0,0
 
@@ -34,10 +38,57 @@ Q9F_Time       equ     $15                      * Q$Time, read the system time
 * Return:      d0: current tick count (d3 of the system call)
 *-------------------------------------------------------------------------------------------------
 _os_ticks:
-         moveq   #2,d0                           * bit 1: also return the tick counter
+         movem.l d2/d3,-(a7)
+         moveq   #Q9_TIME_TICKS,d0               * also return the tick values
          trap    #0
          dc.w    Q9F_Time
-         move.l  d3,d0                           * only the tick counter is needed
+         move.l  d3,d0                           * only the tick values are needed
+         movem.l (a7)+,d2/d3
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_getime
+* Description: Read the system time as seconds since 1970-01-01 00:00:00 and the tick values of
+*              Q$Time (tick rate per second in the upper word, current tick of the second in the
+*              lower word). The day count is multiplied as a signed word, which covers every
+*              time_t value of 32 bits. A null pointer is skipped.
+* Parameter:   d0: time_t *time  receives the seconds since 1970
+*              d1: u_int32 *ticks receives the tick values
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_getime:
+         movem.l d2/d3,-(a7)
+         move.l  d1,-(a7)                        * &ticks
+         move.l  d0,-(a7)                        * &time
+         moveq   #Q9_TIME_JULIAN+Q9_TIME_TICKS,d0
+         trap    #0
+         dc.w    Q9F_Time
+         bcs.s   ogt_err
+         sub.l   #Q9_JULIAN_1970,d1              * days since 1970-01-01
+         move.w  d1,d2
+         muls.w  #Q9_DAY_LOW,d2                  * days * Q9_DAY_LOW
+         swap    d1
+         clr.w   d1                              * days * $10000
+         add.l   d2,d1
+         add.l   d0,d1                           * + seconds since midnight
+         movea.l (a7)+,a0                        * &time
+         move.l  a0,d0
+         beq.s   ogt_time
+         move.l  d1,(a0)
+ogt_time
+         movea.l (a7)+,a0                        * &ticks
+         move.l  a0,d0
+         beq.s   ogt_done
+         move.l  d3,(a0)
+ogt_done
+         movem.l (a7)+,d2/d3
+         moveq   #0,d0
+         rts
+ogt_err
+         addq.l  #8,a7
+         movem.l (a7)+,d2/d3
+         moveq   #0,d0
+         move.w  d1,d0
          rts
 
          ends

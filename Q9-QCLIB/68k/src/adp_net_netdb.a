@@ -193,4 +193,17 @@ gethostname:
          addq.l  #8,a7
          rts
 
+*-------------------------------------------------------------------------------------------------
+* Function:    sethostname
+* Description: Register-ABI entry of sethostname (2 arguments).
+* Parameter:   d0, d1, then 4(a7), 8(a7), ...: the arguments in order
+* Return:      d0: result of the C function
+*-------------------------------------------------------------------------------------------------
+sethostname:
+         move.l  d0,-(a7)
+         move.l  d1,-(a7)
+         bsr     tc_sethostname
+         addq.l  #8,a7
+         rts
+
          ends
