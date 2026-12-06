@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.48
+# Version:     0.49
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -30,6 +30,8 @@
 # 26-12-03| 0.46| A declared putchar calls the library, only an undeclared one is built in | ada
 # 26-12-05| 0.47| Structure assignment through a pointer or an index (KNOWN_BUGS 22)       | cla
 # 26-12-06| 0.48| qir68k -regabi on an emulated 68040 (tests/test_regabi.sh of the backend) | ada
+# 26-12-06| 0.49| Register convention is the only mode of qir68k (step 8): M4a, FUNC       | cla
+#         |     | attributes and 17q check the names without tc_ and the register entry    |
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -2384,7 +2386,7 @@ if [ -x tools/vasmm68k_mot ]; then
 		build/qcc_p 'int add(int a, int b){ return a + b; } int main(){ putint(add(19, 23)); }' > build/qcc_m4.ir && \
 		build/qcc_backend build/qcc_m4.ir build/qcc_m4.s68 && \
 		tools/vasmm68k_mot -Fbin -quiet -m68000 -o build/qcc_m4.bin build/qcc_m4.s68 2>/dev/null && \
-		grep -q '^tc_add:' build/qcc_m4.s68 && grep -q $'bsr\ttc_add' build/qcc_m4.s68; then
+		grep -q '^add:' build/qcc_m4.s68 && grep -q $'bsr\tadd$' build/qcc_m4.s68; then
 		echo "ok    qcc M4a: plain C, IR->PIC 68000 assembly assembles with vasm"
 	else
 		echo "FAIL  qcc M4a: IR->68k backend or vasm failed"; fail=1
@@ -2396,7 +2398,7 @@ if [ -x tools/vasmm68k_mot ]; then
 	if build/qcc_p 'modul interrupt int f(int n, ...){ va_list ap; va_start(ap,n); return va_arg(ap,int); } int main(){ return f(1,2); }' > build/qcc_funcattrs.ir && \
 		grep -q '^FUNC f 1 0 3$' build/qcc_funcattrs.ir && \
 		build/qcc_backend build/qcc_funcattrs.ir build/qcc_funcattrs.s68 && \
-		grep -q '^tc_f:.*movem.l' build/qcc_funcattrs.s68 && grep -q $'rte' build/qcc_funcattrs.s68 && \
+		grep -q '^f:.*movem.l' build/qcc_funcattrs.s68 && grep -q $'rte' build/qcc_funcattrs.s68 && \
 		tools/vasmm68k_mot -Fbin -quiet -m68000 -o build/qcc_funcattrs.bin build/qcc_funcattrs.s68 2>/dev/null; then
 		echo "ok    qcc FUNC attributes: variadic|interrupt (3), VASTART frame and RTE"
 	else
@@ -4383,7 +4385,9 @@ int d_term(void){ return 0; }' > build/qcc_dm_drv.ir 2>/dev/null
 	fi
 
 	# 17q) phase 4: "modul driver" -- IR attribute 8, register ABI entry (a1,a2,d0,d2 as
-	# parameters 1..4, carry/d1.w as return) and the jump table to the entry.
+	# parameters 1..4, carry/d1.w as return) and the jump table to the entry. The stub calls
+	# the C function with the register convention: parameters 3 and 4 (d0, d2) on the stack,
+	# parameter 2 (a2) in d1, parameter 1 (a1) in d0.
 	if build/qcc_p_dm '#defmodul NAME qdrv2
 #defmodul TYPE DRIVER rbf
 #defmodul ENTRY init d_init
@@ -4400,7 +4404,7 @@ modul driver int d_read(void *pd, void *st, int count, int lsn){ return count - 
 			echo "FAIL  qcc-defmodul 17q: FUNC attribute 8 (driver) missing"; dmfail=1
 		elif ! grep -q 'dc\.w	tc_drv_d_read' build/qcc_dm_drv2.s68; then
 			echo "FAIL  qcc-defmodul 17q: jump table does not point to the driver entry"; dmfail=1
-		elif [ "$(sed -n '/^tc_drv_d_read:/,/^tc_drv_d_read_err:/p' build/qcc_dm_drv2.s68 | grep -c 'move.l	\(a1\|a2\|d0\|d2\),-(a7)')" -ne 4 ]; then
+		elif [ "$(sed -n '/^tc_drv_d_read:/,/^tc_drv_d_read_err:/p' build/qcc_dm_drv2.s68 | grep -c 'move.l	\(d2,-(a7)\|d0,-(a7)\|a2,d1\|a1,d0\)$')" -ne 4 ]; then
 			echo "FAIL  qcc-defmodul 17q: register parameters a1,a2,d0,d2 are not passed"; dmfail=1
 		elif ! grep -q 'ori	#1,ccr' build/qcc_dm_drv2.s68; then
 			echo "FAIL  qcc-defmodul 17q: carry return missing"; dmfail=1
@@ -4533,8 +4537,8 @@ else
 	fail=1
 fi
 
-# qir68k -regabi (register convention, step 2 of docs/PLAN_REGISTER_ABI.md): C programs on an
-# emulated 68040 in both conventions. The script needs build/qcc_p (built above), vasm and the
+# qir68k register convention (docs/ABI_68K.md, the only mode since step 8 of
+# docs/PLAN_REGISTER_ABI.md): C programs on an emulated 68040. The script needs build/qcc_p (built above), vasm and the
 # Musashi sources of Q9-Flux; without them it reports SKIP (exit 77), which is not a failure.
 if [ -x build/qcc_p ]; then
 	QCC_P="$PWD/build/qcc_p" VASM="$PWD/tools/vasmm68k_mot" sh ../Q9-BACKEND-68K/q9-qir68k/tests/test_regabi.sh
