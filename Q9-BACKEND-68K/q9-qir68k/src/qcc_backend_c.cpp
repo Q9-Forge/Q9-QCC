@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.66
+ * Version:     0.67
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -29,6 +29,9 @@
  * 26-12-05| 0.64| Stream function bodies from the IR file                                  | luc
  * 26-12-05| 0.65| Avoid position queries inside functions and preserve diagnostics         | luc
  * 26-12-05| 0.66| Use fixed-width integer types in the backend                           | luc
+ * 26-12-06| 0.67| Option -regabi: every function is entered with the register convention  | ada
+ *         |     | of CALLEXT (d0/d1 window, rest on the stack, callee keeps d1-d7/a0-a4),  |
+ *         |     | names without tc_, no main wrapper; the default output is unchanged      |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -139,6 +142,14 @@ typedef struct {
 	   VAREVERSE (see tc_call in qcc.lextab). */
 	int isVariadic;
 	char convention[CONV_LEN];
+	/* -regabi (2026-12-06): regAbi is 1 when the function is entered with the register
+	   convention (default and driver convention only); regArgs is the number of leading
+	   parameters that arrive in d0/d1 and get a frame slot of their own (0 for a variadic
+	   function, whose parameters all stay on the stack until step 3). Both are 0 without
+	   -regabi, so every offset formula below falls back to the old layout. */
+	int regAbi;
+	int regArgs;
+	int usesFpu;  /* -regabi: the body touches fp0/fp1, so the entry saves them as well */
 } Function;
 
 typedef struct {
@@ -407,6 +418,44 @@ static int trampolineMode = 0;
    qcc_backend_peephole.c. Independent of -native/-largedata/-remotedata, it
    operates purely on the output file. */
 static int peepholeMode = 0;
+/* -regabi (2026-12-06, step 2 of docs/PLAN_REGISTER_ABI.md, rules in docs/ABI_68K.md): every
+   function of this file is entered with the register convention that CALLEXT already uses for
+   the library. The IR carries every internal argument as one 4-byte slot (a double travels
+   boxed, as the address of a buffer), so the window of an internal call is simply: argument 1
+   in d0, argument 2 in d1, every further one on the stack, the first of them at the lowest
+   address. The callee keeps every register except d0 (section 2 of the ABI description).
+   Function labels lose the "tc_" prefix, PUSHFN gives the function itself, and the native
+   "main:" wrapper disappears because main is entered like every other function. Without the
+   option every line of the output stays as it was. */
+static int regAbiMode = 0;
+#define REGABI_WINDOW_ARGS   2   /* 4-byte arguments that fit into the d0:d1 window */
+#define REGABI_SAVE_REGS     "d1-d7/a0-a4"
+#define REGABI_SAVE_BYTES    48  /* 12 long registers saved by REGABI_SAVE_REGS */
+#define REGABI_FPSAVE_BYTES  24  /* fp0/fp1 in extended format, 12 bytes each */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    funcPrefix
+ * Description: Return the assembler prefix of a QCC function name: empty with -regabi (the plain
+ *              C name, as in the reference system), "tc_" otherwise.
+ * Parameter:   none
+ * Return:      const char*                           prefix
+ *-------------------------------------------------------------------------------------------------*/
+static const char* funcPrefix(void) { return regAbiMode ? "" : "tc_"; }
+/*-------------------------------------------------------------------------------------------------
+ * Function:    isRegisterName
+ * Description: Check whether a name is spelled like a 68k register (d0-d7, a0-a7, sp, pc, sr,
+ *              ccr, usp). Without the "tc_" prefix such a function name would turn "bsr d4" into
+ *              a register operand, so -regabi rejects it.
+ * Parameter:   const char* name                      source name
+ * Return:      int                                   1 for a register name
+ *-------------------------------------------------------------------------------------------------*/
+static int isRegisterName(const char* name) {
+	if ((name[0] == 'd' || name[0] == 'a' || name[0] == 'D' || name[0] == 'A') &&
+	    name[1] >= '0' && name[1] <= '7' && name[2] == '\0') return 1;
+	return strcmp(name, "sp") == 0 || strcmp(name, "pc") == 0 || strcmp(name, "sr") == 0 ||
+	       strcmp(name, "ccr") == 0 || strcmp(name, "usp") == 0 || strcmp(name, "SP") == 0 ||
+	       strcmp(name, "PC") == 0 || strcmp(name, "SR") == 0 || strcmp(name, "CCR") == 0 ||
+	       strcmp(name, "USP") == 0;
+}
 /* QCC-DEFMODUL phase 4 (2026-11-10): driver/manager modules. MODHEADER and
    DISPATCHTAB are evaluated; implemented only in the -native format
    (psect). */
@@ -1379,9 +1428,19 @@ static void emitDriverEntry(FILE* out, const Function* fn, const char* asmName) 
 	if (fn->nargs > 4) fatal("modul driver: at most four parameters (a1, a2, d0, d2)");
 	mangledName(stub, "tc_drv_", fn->name, fn->isStatic);
 	fprintf(out, "%s:\tmovem.l\td2-d7/a2-a4,-(a7)\n", stub);
-	for (k = 0; k < fn->nargs; k++) fprintf(out, "\tmove.l\t%s,-(a7)\n", src[k]);
-	fprintf(out, "\tbsr\t%s\n", asmName);
-	if (fn->nargs > 0) fprintf(out, "\tlea\t%d(a7),a7\n", fn->nargs * 4);
+	if (fn->regAbi) {
+		/* -regabi: parameters 3 and 4 on the stack (pushed right to left, before d0 is
+		   overwritten), parameter 1 in d0 and parameter 2 in d1 */
+		for (k = fn->nargs - 1; k >= REGABI_WINDOW_ARGS; k--) fprintf(out, "\tmove.l\t%s,-(a7)\n", src[k]);
+		if (fn->nargs >= 2) fprintf(out, "\tmove.l\t%s,d1\n", src[1]);
+		if (fn->nargs >= 1) fprintf(out, "\tmove.l\t%s,d0\n", src[0]);
+		fprintf(out, "\tbsr\t%s\n", asmName);
+		if (fn->nargs > REGABI_WINDOW_ARGS) fprintf(out, "\tlea\t%d(a7),a7\n", (fn->nargs - REGABI_WINDOW_ARGS) * 4);
+	} else {
+		for (k = 0; k < fn->nargs; k++) fprintf(out, "\tmove.l\t%s,-(a7)\n", src[k]);
+		fprintf(out, "\tbsr\t%s\n", asmName);
+		if (fn->nargs > 0) fprintf(out, "\tlea\t%d(a7),a7\n", fn->nargs * 4);
+	}
 	fputs("\tmove.w\td0,d1\n\tmovem.l\t(a7)+,d2-d7/a2-a4\n\ttst.l\td0\n", out);
 	fprintf(out, "\tbne.s\t%s_err\n\tandi\t#$fe,ccr\n\trts\n", stub);
 	fprintf(out, "%s_err:\n\tori\t#1,ccr\n\trts\n\n", stub);
@@ -1582,7 +1641,8 @@ static void collectExterns(void) {
  * Return:      int                                   offset in bytes below the frame pointer
  *-------------------------------------------------------------------------------------------------*/
 static int arrayOffset(const Function* fn, int wanted, int* elemSize, int line) {
-	int offset = fn->locals * 4;
+	/* regArgs is 0 without -regabi; with it the register parameter slots lie above the locals. */
+	int offset = (fn->regArgs + fn->locals) * 4;
 	int k;
 	char msg[200];
 	for (k = fn->first; k < fn->last; k++) {
@@ -1607,6 +1667,23 @@ static int arrayOffset(const Function* fn, int wanted, int* elemSize, int line) 
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    paramOffset
+ * Description: Return the frame-pointer offset of a parameter slot. Old convention: descending
+ *              from 8 (ascending for a variadic function). -regabi: the parameters that came in
+ *              d0/d1 live in frame slots at -4, -8; the stack parameters ascend from 8, the
+ *              first one at the lowest address, as the reference system passes them.
+ * Parameter:   const Function* fn                    function
+ *              int slotN                             parameter number, 0 .. nargs-1
+ * Return:      int                                   offset relative to the frame pointer
+ *-------------------------------------------------------------------------------------------------*/
+static int paramOffset(const Function* fn, int slotN) {
+	if (fn->regAbi && slotN < fn->regArgs) return -4 * (slotN + 1);
+	if (fn->isVariadic) return 8 + 4 * slotN;
+	if (fn->regAbi) return 8 + 4 * (slotN - fn->regArgs);
+	return 8 + 4 * (fn->nargs - 1 - slotN);
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    slotAddress
  * Description: Format the frame-pointer-relative address of a parameter or local slot; ascending
  *              order for variadic functions.
@@ -1624,15 +1701,14 @@ static void slotAddress(char* out, int slotN, const Function* fn, int line) {
 		   parameter) thus ALWAYS lies at 8(a6), regardless of the (variable)
 		   total number of arguments at a concrete call site; VAARG relies on
 		   exactly that (slot index * 4 + 8). */
-		if (fn->isVariadic) sprintf(out, "%d(%s)", 8 + 4 * slotN, framePtr());
-		else sprintf(out, "%d(%s)", 8 + 4 * (fn->nargs - 1 - slotN), framePtr());
+		sprintf(out, "%d(%s)", paramOffset(fn, slotN), framePtr());
 		return;
 	}
 	if (slotN >= fn->nargs + fn->locals) {
 		sprintf(msg, "IR line %d: slot outside the frame", line);
 		fatal(msg);
 	}
-	sprintf(out, "%d(%s)", -4 * (slotN - fn->nargs + 1), framePtr());
+	sprintf(out, "%d(%s)", -4 * (fn->regArgs + slotN - fn->nargs + 1), framePtr());
 }
 
 /* ---------------------------------------------------------------------
@@ -2222,6 +2298,113 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    functionUsesFpu
+ * Description: Check whether the body of the loaded function emits FPU instructions (fp0/fp1):
+ *              the floating-point opcodes and every access with the type tag "d". Used by
+ *              -regabi, whose callee keeps fp0/fp1 for the caller as the reference does.
+ *              A function without doubles therefore stays free of FPU instructions.
+ * Parameter:   const Function* fn                    function with first/last set
+ * Return:      int                                   1 if an FPU register is used
+ *-------------------------------------------------------------------------------------------------*/
+static int functionUsesFpu(const Function* fn) {
+	int k;
+	int ai;
+	for (k = fn->first; k < fn->last; k++) {
+		Instr* x = irAt(k);
+		const char* op = x->op;
+		if (strcmp(op, "DSWAP") == 0 || strcmp(op, "DADD") == 0 || strcmp(op, "DSUB") == 0 ||
+		    strcmp(op, "DMUL") == 0 || strcmp(op, "DDIV") == 0 || strcmp(op, "DNEG") == 0 ||
+		    strncmp(op, "DCMP", 4) == 0 || strcmp(op, "LOADD") == 0 || strcmp(op, "STORED") == 0 ||
+		    strcmp(op, "LOADGD") == 0 || strcmp(op, "STOREGD") == 0 || strcmp(op, "I2D") == 0 ||
+		    strcmp(op, "I2DUNDER") == 0 || strcmp(op, "D2I") == 0 || strcmp(op, "D2Q") == 0 ||
+		    strcmp(op, "Q2D") == 0) return 1;
+		for (ai = 0; ai < x->argc && ai < MAX_ARGS; ai++)
+			if (strcmp(x->args[ai], "d") == 0) return 1;
+	}
+	return 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitRegAbiEntry
+ * Description: -regabi entry after "link": save the registers the caller may rely on (every one
+ *              except d0, docs/ABI_68K.md section 2), fp0/fp1 too when the body uses the FPU,
+ *              then copy the register parameters d0/d1 into their frame slots.
+ * Parameter:   FILE* out                             output file
+ *              const Function* fn                    function
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitRegAbiEntry(FILE* out, const Function* fn) {
+	fprintf(out, "\tmovem.l\t%s,-(a7)\n", REGABI_SAVE_REGS);
+	if (fn->usesFpu) fputs("\tfmovem.x\tfp0/fp1,-(a7)\n", out);
+	if (fn->regArgs >= 1) fprintf(out, "\tmove.l\td0,%d(%s)\n", paramOffset(fn, 0), framePtr());
+	if (fn->regArgs >= 2) fprintf(out, "\tmove.l\td1,%d(%s)\n", paramOffset(fn, 1), framePtr());
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitRegAbiReturn
+ * Description: -regabi return: result to d0, restore the saved registers frame-relative (the
+ *              operand stack need not be balanced at a return inside a switch), unlk, rts.
+ * Parameter:   FILE* out                             output file
+ *              const Function* fn                    function
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitRegAbiReturn(FILE* out, const Function* fn) {
+	int saveBase = fn->frameBytes + REGABI_SAVE_BYTES;
+	fputs("\tmove.l\t(a7)+,d0\n", out);
+	if (fn->usesFpu)
+		fprintf(out, "\tfmovem.x\t%d(%s),fp0/fp1\n", -(saveBase + REGABI_FPSAVE_BYTES), framePtr());
+	fprintf(out, "\tmovem.l\t%d(%s),%s\n", -saveBase, framePtr(), REGABI_SAVE_REGS);
+	fprintf(out, "\tunlk\t%s\n\trts\n", framePtr());
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitRegAbiArgs
+ * Description: -regabi call site: turn the nargs IR slots on a7 (argument 1 deepest, the last
+ *              one on top) into the register convention. The stack arguments 3..n are reversed
+ *              in place, so argument 3 lies on top (at 4(a7) inside the callee) and the rest
+ *              ascend behind it; then argument 2 goes to d1 and argument 1 to d0. The slots of
+ *              the register arguments stay above the stack arguments as dead space and are
+ *              removed with the others after the call. A variadic callee (step 3) keeps the old
+ *              ascending stack layout prepared by VAREVERSE, so nothing is moved for it.
+ * Parameter:   FILE* out                             output file
+ *              int nargs                             number of argument slots
+ *              int variadic                          1 for a variadic callee
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitRegAbiArgs(FILE* out, int nargs, int variadic) {
+	int regArgs;
+	int stackArgs;
+	int vi;
+	if (variadic) return;
+	regArgs = nargs < REGABI_WINDOW_ARGS ? nargs : REGABI_WINDOW_ARGS;
+	stackArgs = nargs - regArgs;
+	for (vi = 0; vi < stackArgs / 2; vi++) {
+		int vj = stackArgs - 1 - vi;
+		fprintf(out, "\tmove.l\t%d(a7),d0\n\tmove.l\t%d(a7),d1\n\tmove.l\td0,%d(a7)\n\tmove.l\td1,%d(a7)\n",
+			vi * 4, vj * 4, vj * 4, vi * 4);
+	}
+	if (regArgs >= 2) fprintf(out, "\tmove.l\t%d(a7),d1\n", (nargs - 2) * 4);
+	if (regArgs >= 1) fprintf(out, "\tmove.l\t%d(a7),d0\n", (nargs - 1) * 4);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    callIsVariadic
+ * Description: Decide whether a direct call goes to a variadic QCC function: its definition says
+ *              so, or the frontend put VAREVERSE right before the call (it does that for every
+ *              variadic callee, also for one declared only in this file).
+ * Parameter:   int k                                 index of the CALL instruction
+ *              const Function* caller                calling function (IR range)
+ *              int callee                            index into funcs[]
+ * Return:      int                                   1 for a variadic callee
+ *-------------------------------------------------------------------------------------------------*/
+static int callIsVariadic(int k, const Function* caller, int callee) {
+	int p = k - 1;
+	if (funcs[callee].isVariadic) return 1;
+	while (p >= caller->first && strcmp(irAt(p)->op, "Q9SRC") == 0) p--;
+	return p >= caller->first && strcmp(irAt(p)->op, "VAREVERSE") == 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    emitSourceMarker
  * Description: Emit a source location marker (@Q9SRC) as a comment line.
  * Parameter:   FILE* out                             output file
@@ -2286,7 +2469,7 @@ static void emitIR(FILE* out) {
 						if (fi < 0) { char m[200]; sprintf(m, "IR: DISPATCHTAB function %s not defined", sym); fatal(m); }
 						/* driver functions are entered through their register ABI entry
 						   (tc_drv_<name>), all others directly. */
-						mangledName(an, strcmp(funcs[fi].convention, "driver") == 0 ? "tc_drv_" : "tc_", sym, funcs[fi].isStatic);
+						mangledName(an, strcmp(funcs[fi].convention, "driver") == 0 ? "tc_drv_" : funcPrefix(), sym, funcs[fi].isStatic);
 						fprintf(out, "\tdc.w\t%s\n", an);
 					}
 				}
@@ -2319,10 +2502,10 @@ static void emitIR(FILE* out) {
 			if (largeDataMode) fprintf(out, "\tlea\ttc_gadata__%s(pc),a3\n", psectName);
 		if (mainIdx >= 0) {
 			char mainAsmName[NAME_LEN + 40];
-			mangledName(mainAsmName, "tc_", "main", funcs[mainIdx].isStatic);
+			mangledName(mainAsmName, funcPrefix(), "main", funcs[mainIdx].isStatic);
 				emitCall(out, mainAsmName, 8 * 4 + externCount * 4 + mainIdx * 4, &serial, psectName);
 		} else {
-			fputs("\tbsr\ttc_main\n", out); /* main is in another file; see -part above */
+			fprintf(out, "\tbsr\t%smain\n", funcPrefix()); /* main is in another file; see -part above */
 		}
 		fputs("\tbra\ttc_exit\n\n", out);
 	}
@@ -2368,7 +2551,7 @@ static void emitIR(FILE* out) {
 		}
 		for (fi = 0; fi < funcCount; fi++) {
 			char asmName[NAME_LEN + 40];
-			mangledName(asmName, "tc_", funcs[fi].name, funcs[fi].isStatic);
+			mangledName(asmName, funcPrefix(), funcs[fi].name, funcs[fi].isStatic);
 			fprintf(out, "\tdc.l\t%s-tc_functab__%s\n", asmName, psectName);
 		}
 		/* Data indirection table (see the emitLeaGlobal() comment): like
@@ -2624,7 +2807,9 @@ static void emitIR(FILE* out) {
 			for (sm++; sm < fn->first - 1; sm++)
 				if (strcmp(irAt(sm)->op, "Q9SRC") == 0) emitSourceMarker(out, irAt(sm));
 		}
-		if (nativeMode && strcmp(fn->name, "main") == 0) {
+		/* With -regabi main is entered like every other function (argc in d0, argv in d1), so
+		   the adapter below is not needed and would even clash with the label of main. */
+		if (nativeMode && !regAbiMode && strcmp(fn->name, "main") == 0) {
 			fputs("main:\n", out);
 			/* cstart.r calls the exported entry point according to the target C ABI:
 			   argc in d0, argv in d1. QCC-internal CALLs, on the other hand, use
@@ -2645,9 +2830,14 @@ static void emitIR(FILE* out) {
 				fprintf(out, "\tlea\t%d(a7),a7\n\trts\n", fn->nargs * 4);
 			}
 		}
-		mangledName(asmName, "tc_", fn->name, fn->isStatic);
+		mangledName(asmName, funcPrefix(), fn->name, fn->isStatic);
 		if ((modIsDriver || modIsManager) && strcmp(fn->convention, "driver") == 0) emitDriverEntry(out, fn, asmName);
 		emitPrologByConvention(out, asmName, fn->convention, fn->frameBytes, framePtr());
+		if (fn->regAbi) {
+			/* before the table bases: the saved a3/a4 are the caller's */
+			fn->usesFpu = functionUsesFpu(fn);
+			emitRegAbiEntry(out, fn);
+		}
 		if (largeDataMode && nativeMode && strcmp(fn->name, "main") == 0) {
 			/* cstart enters main directly; establish the one shared table basis
 			   before any QCC-internal call is made. */
@@ -2737,7 +2927,7 @@ static void emitIR(FILE* out) {
 				}
 				/* see slotAddress()/Function.isVariadic for the reason of the
 				   reversed direction in a variadic function. */
-				off = fn->isVariadic ? 8 + 4 * pslot : 8 + 4 * (fn->nargs - 1 - pslot);
+				off = paramOffset(fn, pslot);
 				if (usedAsChar) fprintf(out, "\tmove.b\t%d(%s),%d(%s)\n", off + 3, framePtr(), off, framePtr());
 				else if (usedAsShort) fprintf(out, "\tmove.w\t%d(%s),%d(%s)\n", off + 2, framePtr(), off, framePtr());
 			}
@@ -3061,7 +3251,8 @@ static void emitIR(FILE* out) {
 				int callee = findFunction(insP->args[0]);
 				char asmName[NAME_LEN + 40];
 				if (callee < 0) { sprintf(msg, "IR line %d: unknown function %s", insP->line, insP->args[0]); fatal(msg); }
-				mangledName(asmName, "tc_", insP->args[0], funcs[callee].isStatic);
+				mangledName(asmName, funcPrefix(), insP->args[0], funcs[callee].isStatic);
+				if (regAbiMode) emitRegAbiArgs(out, nargsC, callIsVariadic(k, fn, callee));
 				emitCall(out, asmName, 8 * 4 + externCount * 4 + callee * 4, &serial, psectName);
 				if (nargsC) fprintf(out, "\tlea\t%d(a7),a7\n", nargsC * 4);
 				fputs("\tmove.l\td0,-(a7)\n", out);
@@ -3075,7 +3266,7 @@ static void emitIR(FILE* out) {
 				int fnIdx = findFunction(insP->args[0]);
 				char asmName[NAME_LEN + 40];
 				if (fnIdx < 0) { sprintf(msg, "IR line %d: unknown function %s", insP->line, insP->args[0]); fatal(msg); }
-				mangledName(asmName, "tc_", insP->args[0], funcs[fnIdx].isStatic);
+				mangledName(asmName, funcPrefix(), insP->args[0], funcs[fnIdx].isStatic);
 				if (largeDataMode) {
 					/* "add.l a4,d0", NOT "adda.l": ADDA requires an ADDRESS register as
 					   the destination (that is why emitCall() computes in a2). Here
@@ -3122,16 +3313,23 @@ static void emitIR(FILE* out) {
 				   refreshed after the jsr (same reason as in emitCall(): the callee
 				   has set its OWN table pointers). */
 				int nargsI = number(insP->args[0], insP->line);
-				/* The pointer may also name a library function with the register ABI (for
-				   example xdr_int passed to xdr_array, or strcmp passed to qsort): such an
-				   entry takes argument 1 in d0, argument 2 in d1 and argument 3 at 4(a7).
-				   Loading d0/d1 as well makes both kinds of callee work for up to three
-				   arguments (argument 3 is the last one pushed, so it lies at 4(a7) after
-				   the jsr); a QCC function ignores d0/d1. */
-				if (nargsI >= 1)
-					fprintf(out, "\tmove.l\t%d(a7),d0\n", (nargsI - 1) * 4);
-				if (nargsI >= 2)
-					fprintf(out, "\tmove.l\t%d(a7),d1\n", (nargsI - 2) * 4);
+				/* -regabi: the callee takes the register convention; the pointer below the arguments
+				   is not touched by the reordering. A variadic function reached through a pointer is
+				   left for step 3, as it is in the old mode. */
+				if (regAbiMode) {
+					emitRegAbiArgs(out, nargsI, 0);
+				} else {
+					/* The pointer may also name a library function with the register ABI (for
+					   example xdr_int passed to xdr_array, or strcmp passed to qsort): such an
+					   entry takes argument 1 in d0, argument 2 in d1 and argument 3 at 4(a7).
+					   Loading d0/d1 as well makes both kinds of callee work for up to three
+					   arguments (argument 3 is the last one pushed, so it lies at 4(a7) after
+					   the jsr); a QCC function ignores d0/d1. */
+					if (nargsI >= 1)
+						fprintf(out, "\tmove.l\t%d(a7),d0\n", (nargsI - 1) * 4);
+					if (nargsI >= 2)
+						fprintf(out, "\tmove.l\t%d(a7),d1\n", (nargsI - 2) * 4);
+				}
 				fprintf(out, "\tmove.l\t%d(a7),a2\n\tjsr\t(a2)\n", nargsI * 4);
 				if (largeDataMode) {
 					int id = serial++;
@@ -3280,7 +3478,9 @@ static void emitIR(FILE* out) {
 					fputs("\tmove.l\td0,-(a7)\n", out);
 				}
 			} else if (strcmp(op, "RET") == 0 || strcmp(op, "RETP") == 0) {
-				if (fn->convention[0] == '\0' || strcmp(fn->convention, "driver") == 0) {
+				if (fn->regAbi) {
+					emitRegAbiReturn(out, fn);
+				} else if (fn->convention[0] == '\0' || strcmp(fn->convention, "driver") == 0) {
 					fprintf(out, "\tmove.l\t(a7)+,d0\n\tunlk\t%s\n\trts\n", framePtr());
 				} else if (strcmp(fn->convention, "interrupt") == 0) {
 					fprintf(out, "\tmove.l\t(a7)+,d0\n\tunlk\t%s\n\tmovem.l\t(a7)+,d0-d7/a0-a6\n\trte\n", framePtr());
@@ -3496,7 +3696,7 @@ int main(int argc, char* argv[]) {
 	char tmpPath[300];
 	int i;
 	if (argc < 3) {
-		fprintf(stderr, "usage: %s <input.ir> <output.s68> [-native] [-part] [-runtime] [-largedata] [-trampolines] [-unit=name]\n", argv[0]);
+		fprintf(stderr, "usage: %s <input.ir> <output.s68> [-native] [-part] [-runtime] [-largedata] [-trampolines] [-unit=name] [-regabi]\n", argv[0]);
 		fprintf(stderr, "  -native:     native assembler format (nam/psect/ends, \"*\" instead of \";\"\n");
 		fprintf(stderr, "              for full comment lines) instead of the vasm-compatible format.\n");
 		fprintf(stderr, "  -part:      this file is ONE PART of a multi-file program (no main of\n");
@@ -3522,6 +3722,9 @@ int main(int argc, char* argv[]) {
 		fprintf(stderr, "  -unit=name: shared static name space for artificially split parts.\n");
 		fprintf(stderr, "                Use together with assembler -j and linker -a; creates a\n");
 		fprintf(stderr, "                relocatable jump table and a small data anchor.\n");
+		fprintf(stderr, "  -regabi:    every function is entered with the register convention of the\n");
+		fprintf(stderr, "              library (d0/d1, rest on the stack, callee keeps d1-d7/a0-a4) and\n");
+		fprintf(stderr, "              named without tc_. Objects of both modes must not be mixed.\n");
 		return 2;
 	}
 	for (i = 3; i < argc; i++) {
@@ -3532,6 +3735,7 @@ int main(int argc, char* argv[]) {
 		else if (strcmp(argv[i], "-remotedata") == 0) remoteDataMode = 1;
 		else if (strcmp(argv[i], "-peephole") == 0) peepholeMode = 1;
 		else if (strcmp(argv[i], "-trampolines") == 0) trampolineMode = 1;
+		else if (strcmp(argv[i], "-regabi") == 0) regAbiMode = 1;
 		else if (strncmp(argv[i], "-unit=", 6) == 0 && argv[i][6] != '\0') {
 			strncpy(staticUnit, argv[i] + 6, NAME_LEN - 1);
 			staticUnit[NAME_LEN - 1] = '\0';
@@ -3541,10 +3745,23 @@ int main(int argc, char* argv[]) {
 	readIR(argv[1], -1);
 	collectGlobals();
 	collectFunctions();
+	/* -regabi: only the default and the driver convention take the register entry; interrupt,
+	   trap and naked functions keep their own entry. A variadic function keeps all its
+	   parameters on the stack until step 3. Without -regabi both fields stay 0. */
+	for (i = 0; regAbiMode && i < funcCount; i++) {
+		if (isRegisterName(funcs[i].name)) {
+			sprintf(msg, "-regabi: function name %s is a register name of the 68k", funcs[i].name);
+			fatal(msg);
+		}
+		if (funcs[i].convention[0] != '\0' && strcmp(funcs[i].convention, "driver") != 0) continue;
+		funcs[i].regAbi = 1;
+		if (!funcs[i].isVariadic)
+			funcs[i].regArgs = funcs[i].nargs < REGABI_WINDOW_ARGS ? funcs[i].nargs : REGABI_WINDOW_ARGS;
+	}
 	for (i = 0; i < functionOffsetCount; i++) {
 		int highest = functionHighest[i];
 		funcs[i].locals = highest >= funcs[i].nargs ? highest - funcs[i].nargs + 1 : 0;
-		funcs[i].frameBytes = (funcs[i].locals * 4 + functionArrayBytes[i] + 3) & ~3;
+		funcs[i].frameBytes = ((funcs[i].regArgs + funcs[i].locals) * 4 + functionArrayBytes[i] + 3) & ~3;
 	}
 	collectExterns();
 	resetIR();
