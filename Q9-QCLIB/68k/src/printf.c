@@ -4,7 +4,7 @@
  * Description: Formatted output (printf, fprintf, sprintf) for the Q9 68k runtime without relying on
  *              compiler varargs support.
  * Owner:       afoe / cla
- * Version:     0.40
+ * Version:     0.41
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,13 +19,14 @@
  * 26-12-06| 0.40| Built with -regabi: printf, fprintf and sprintf are variadic functions   | ada
  *         |     | of their own, printf.a removed; the "..." arguments are always on the    |
  *         |     | stack, so the special case of a double as first argument is gone        |
+ * 26-12-06| 0.41| Comments: -regabi is gone, the register convention is the only mode      | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* printf, fprintf, and sprintf implementation for qclib.
  *
- * The file is built with -regabi (docs/ABI_68K.md section 5): the named parameters of a variadic
- * function come in d0/d1, every "..." argument lies on the stack, ascending from 8(a5), a double
- * as 8 bytes (high long first). The formatter does not use va_arg: QCC's va_arg expects a double
+ * The file is built with the register convention (docs/ABI_68K.md section 5): the named
+ * parameters of a variadic function come in d0/d1, every "..." argument lies on the stack,
+ * ascending from 8(a5), a double as 8 bytes (high long first). The formatter does not use va_arg: QCC's va_arg expects a double
  * in its boxed form, while callers through CALLEXT pass the real 8 bytes. It walks the stack
  * area as an int array instead, which QP_VA_FIRST locates (see there).
  *
@@ -47,7 +48,7 @@ extern int qf_out(int p, char *buf, int n);
 extern int qf_pathof(int fp);
 extern int *q9_standard_stream(int n);
 
-/* Address of the first "..." argument of a variadic function built with -regabi whose named
+/* Address of the first "..." argument of a variadic function (register convention) whose named
  * parameters all came in registers (at most two 4-byte parameters). The backend stores the
  * first named parameter at -4(a5), and the "..." arguments start at 8(a5), behind the saved a5
  * and the return address: 12 bytes, three ints, above the address of the first parameter.

@@ -4,7 +4,7 @@
  *              and _os_setime on the Q9 system clock. The conversions (gmtime,
  *              mktime, asctime, strftime, ...) are in ../../common/time.c.
  * Owner:       afoe, cla
- * Version:     1.2
+ * Version:     1.3
  * Date:        2026-12-06
  *
  * Edition History:
@@ -15,12 +15,14 @@
  *                         time() and _os_setime remain here.
  *   3   2026-12-06  ada   Built with -regabi: time and _os_setime with
  *                         ordinary prototypes, extra_ctime.a removed.
+ *   4   2026-12-06  cla   Note on the convention updated: -regabi is gone,
+ *                         the register convention is the only mode.
  *
  * Notes:
  *   - time_t counts seconds since 1970-01-01 00:00:00. The clock comes
  *     from F$Time in Julian form (seconds since midnight, Julian day;
  *     day 2440587 is 1970-01-01).
- *   - Built with -regabi: programs call time and _os_setime directly.
+ *   - Register convention: programs call time and _os_setime directly.
  *****************************************************************************/
 #include <time.h>
 

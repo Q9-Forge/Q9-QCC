@@ -3,7 +3,7 @@
  * Description: Process environment for qclib: environ from the argv block
  *              of the parent, getenv, and system() through the q9sh shell.
  * Owner:       afoe, cla
- * Version:     1.1
+ * Version:     1.2
  * Date:        2026-12-06
  *
  * Edition History:
@@ -14,6 +14,8 @@
  *   2   2026-12-06  ada   Built with -regabi: getenv and system with
  *                         ordinary prototypes; their adapters in
  *                         extra_env.a and extra_system.a removed.
+ *   3   2026-12-06  cla   Note on the convention updated: -regabi is gone,
+ *                         the register convention is the only mode.
  *
  * Notes:
  *   - The argv block is the F$Fork parameter form used by the bash 1.12
@@ -27,7 +29,7 @@
  *   - system() forks q9sh with the command as its parameter, passes the
  *     environment on and returns the exit status (system error code). The
  *     shell must be in memory or in the execution directory.
- *   - Built with -regabi: getenv and system are called directly; _initarg
+ *   - Register convention: getenv and system are called directly; _initarg
  *     in extra_env.a calls qe_init.
  *   - No C globals here: qclib C globals live in the module and are shared
  *     by all processes of a program. The environment vector and the

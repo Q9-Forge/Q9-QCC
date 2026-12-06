@@ -4,7 +4,7 @@
 # Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
 #              q9_start.r.
 # Owner:       afoe / cla
-# Version:     0.33
+# Version:     0.34
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -30,6 +30,7 @@
 #         |     | nine src/adp_*.a removed                                                 |
 # 26-12-06| 0.33| src/*.c built with -regabi too: the frame functions have ordinary       | ada
 #         |     | prototypes, file.a, mem.a, printf.a and ten extra_*.a adapters removed   |
+# 26-12-06| 0.34| No -regabi any more: the register convention is the only mode of qir68k | cla
 #---------+-----+--------------------------------------------------------------------------+------
 #
 #   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
@@ -79,28 +80,27 @@ build/qclib.l: $(ROFS)
 	@echo "  $@: $$(wc -c < $@ | tr -d ' ') Byte"
 
 # Build each library C module through qcpp, qcc, the backend in -part mode
-# and qr68. Each source becomes a separate psect and ROF member. Like ../common
-# below, src/*.c is built with -regabi: the public functions (fopen, printf,
-# malloc, ...) are defined in C under their own names with the register
-# convention of the library and need no adapter (docs/PLAN_REGISTER_ABI.md,
-# step 5).
+# and qr68. Each source becomes a separate psect and ROF member. qir68k enters
+# every function with the register convention of the library (its only mode
+# since step 8 of docs/PLAN_REGISTER_ABI.md): the public functions (fopen,
+# printf, malloc, ...) are defined in C under their own names and need no
+# adapter.
 build/%_c.r: src/%.c | build
 	$(QCPP) -I$(QCC)/Q9-DEFS/include $< build/$*.i
 	$(QCCP) "@build/$*.i" > build/$*.ir 2> build/$*.err
 	@test "$$(tail -1 build/$*.ir)" = OK || { head -5 build/$*.err; exit 1; }
-	$(QCCB) build/$*.ir build/$*.s68 -native -remotedata -part -regabi
+	$(QCCB) build/$*.ir build/$*.s68 -native -remotedata -part
 	$(QR68) build/$*.s68 -o=$@
 
-# The C files shared by all CPUs (../common) are built the same way, also with -regabi: every
-# function is entered with the register convention of the library (d0:d1 window, the rest on the
-# stack) under its own name, so programs and the C files of src/ call it directly, whether they
-# were compiled with or without --regabi (docs/PLAN_REGISTER_ABI.md, step 4). QCLIB_ASM_ATOI_ABS
-# keeps atoi/atol/abs/labs of ../common/stdlib.c out: src/extra_*.a define them.
+# The C files shared by all CPUs (../common) are built the same way: every function is entered
+# with the register convention of the library (d0:d1 window, the rest on the stack) under its own
+# name, so programs and the C files of src/ call it directly (docs/ABI_68K.md).
+# QCLIB_ASM_ATOI_ABS keeps atoi/atol/abs/labs of ../common/stdlib.c out: src/extra_*.a define them.
 build/common_%.r: ../common/%.c | build
 	$(QCPP) -I$(QCC)/Q9-DEFS/include -DQCLIB_ASM_ATOI_ABS $< build/common_$*.i
 	$(QCCP) "@build/common_$*.i" > build/common_$*.ir 2> build/common_$*.err
 	@test "$$(tail -1 build/common_$*.ir)" = OK || { head -5 build/common_$*.err; exit 1; }
-	$(QCCB) build/common_$*.ir build/common_$*.s68 -native -remotedata -part -regabi
+	$(QCCB) build/common_$*.ir build/common_$*.s68 -native -remotedata -part
 	$(QR68) build/common_$*.s68 -o=$@
 
 build/%.r: src/%.a | build

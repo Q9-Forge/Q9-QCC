@@ -5,7 +5,7 @@
  *              handle is the address of an entry in the path table of this file, not a native
  *              FILE layout.
  * Owner:       afoe / cla
- * Version:     0.50
+ * Version:     0.51
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -24,6 +24,7 @@
  * 26-12-06| 0.50| Built with -regabi: the frame functions (int *a) became the public stdio | ada
  *         |     | functions with ordinary prototypes; the adapters of file.a,              |
  *         |     | extra_file.a, extra_getc.a and extra_stdio.a are gone                    |
+ * 26-12-06| 0.51| Comment: -regabi is gone, the register convention is the only mode       | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -105,8 +106,8 @@ int qf_tcount;                  /* tmpnam serial number */
 
 extern char *realloc(char *p, int n);
 
-/* The functions below are entered with the register convention of the library (-regabi,
- * docs/ABI_68K.md): arguments 1 and 2 in d0/d1, the rest on the stack. Programs call them under
+/* The functions below are entered with the register convention of the library (the only mode
+ * of qir68k, docs/ABI_68K.md): arguments 1 and 2 in d0/d1, the rest on the stack. Programs call them under
  * their stdio.h names directly, there are no adapters. A FILE * is written as char * here because
  * the source does not include stdio.h. */
 

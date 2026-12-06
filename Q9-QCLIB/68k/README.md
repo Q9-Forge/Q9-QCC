@@ -49,20 +49,18 @@ name), provides an empty `envp`, calls the hooks `_iobinit`, `_utinit` and
 * Arguments 1 and 2 are passed in `d0` and `d1`; further arguments follow the
   return address on the stack (`4(a7)`, `8(a7)`, …, ascending). The caller
   removes its stack arguments. The result is returned in `d0`.
-* The C files of `../common` are built with `qir68k -regabi`: their functions
-  take this convention themselves and are exported under their own names, so
-  they need no adapter (step 4 of `docs/PLAN_REGISTER_ABI.md`). A C file of
-  `src/` that calls one of them declares it `extern`; without `extern` QCC
-  would call the internal name `tc_<name>`, which no longer exists.
-* The C files of `src/` are still built in the old mode: QCC names a function
-  definition `tc_<name>`, while calls use the plain name, and these definitions
-  expect all arguments on the stack. Their public functions therefore have a
-  small assembly adapter (`file.a`, `printf.a`, `mem.a`, `extra_*.a`, until
-  step 5 of the plan): it stores `d1` in the return address slot
-  and pushes `d0` above it, so all arguments are contiguous, and calls the C
-  body with the address of this argument frame (`int qf_open(int *a)` reads
-  `a[0]`, `a[1]`, …). This also handles variadic functions such as `printf`,
-  which QCC cannot define.
+* `qir68k` enters every function with this convention; it is its only mode
+  (`docs/ABI_68K.md`, step 8 of `docs/PLAN_REGISTER_ABI.md`). The C files of
+  `../common` and of `src/` therefore define the public functions (`fopen`,
+  `printf`, `malloc`, …) under their own names with ordinary prototypes and
+  need no assembly adapter; the former adapters (`adapters.list`,
+  `src/adp_*.a`, `file.a`, `printf.a`, `mem.a`, ten `extra_*.a`) were removed
+  in steps 4 and 5 of the plan. Variadic functions such as `printf` and
+  `sscanf` are written in C: the named parameters come in `d0`/`d1`, every
+  `...` argument lies on the stack.
+* The functions written in assembler (string and memory routines, `_os_*`)
+  use the same convention, so C and assembler members call each other
+  directly.
 * A system call is `TRAP #0` followed by the service code word. On error the
   carry flag is set and the error code is in `d1.w`; the `_os_*` wrappers in
   `src/q9call.a` return it in `d0` (0 = success). The service codes are defined

@@ -9,15 +9,13 @@
 #              of both runs must be identical character by character. The program must end with
 #              the line "CASE done". The host oracle is produced anew every time (see
 #              tests/fgets68k.sh for why the host libc is the oracle here).
-#              Usage:     bash tests/libc68k.sh tests/memcmp.c [--regabi]
-#              --regabi compiles the test with the register convention (qir68k -regabi), so
-#              the same library is checked with programs of both conventions.
+#              Usage:     bash tests/libc68k.sh tests/memcmp.c
 #              (a relative source path is taken from the current directory if it exists there,
 #              otherwise from the q9-qclib directory)
 #              Exit code: 0 identical output, 1 difference or run error, 2 setup error,
 #              77 skipped.
 # Owner:       afoe / cla
-# Version:     0.22
+# Version:     0.23
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -29,11 +27,10 @@
 # 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
 # 26-12-03| 0.21| Start the network for tests with the marker QCLIB_NEEDS_NET              | cla
 # 26-12-06| 0.22| Option --regabi: build the test with the register convention             | ada
+# 26-12-06| 0.23| Option --regabi removed: the register convention is the only mode       | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 SOURCE="${1:-}"
-REGABI=""
-[ "${2:-}" = "--regabi" ] && REGABI="-regabi"
 [ -n "$SOURCE" ] || { echo "ERROR: test source required (usage: bash tests/libc68k.sh tests/memcmp.c)"; exit 2; }
 case "$SOURCE" in
 /*) ;;
@@ -81,8 +78,7 @@ die() {
 #-------------------------------------------------------------------------------------------------
 # Function:    build_obj
 # Description: Compile a C source into a relocatable object with the single tools of the own
-#              chain, large data model WITHOUT -remotedata (qcc --largedata would add it), with
-#              -regabi when the option --regabi is given.
+#              chain, large data model WITHOUT -remotedata (qcc --largedata would add it).
 # Parameter:   src                                   C source
 #              obj                                   object file to write
 # Return:      0 on success, 1 otherwise (first error lines are printed)
@@ -92,7 +88,7 @@ build_obj() {
 		{ head -5 "$WORK/qcpp.log" | sed 's/^/    /'; return 1; }
 	"$QCIR" "@$WORK/t.i" > "$WORK/t.ir" 2> "$WORK/qcir.err"
 	[ "$(tail -1 "$WORK/t.ir")" = OK ] || { head -5 "$WORK/qcir.err" | sed 's/^/    /'; return 1; }
-	"$QIR68K" "$WORK/t.ir" "$WORK/t.s68" -native -largedata $REGABI > "$WORK/qir68k.log" 2>&1 ||
+	"$QIR68K" "$WORK/t.ir" "$WORK/t.s68" -native -largedata > "$WORK/qir68k.log" 2>&1 ||
 		{ head -5 "$WORK/qir68k.log" | sed 's/^/    /'; return 1; }
 	"$QR68K" "$WORK/t.s68" "-o=$2" > "$WORK/qr68k.log" 2>&1 ||
 		{ head -5 "$WORK/qr68k.log" | sed 's/^/    /'; return 1; }

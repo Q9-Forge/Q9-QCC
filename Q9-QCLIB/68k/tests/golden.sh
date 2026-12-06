@@ -8,12 +8,10 @@
 #                 byte with tests/expect/lib/.
 #              2. Compiles and links every tests/*.c with qcc -o (repository build of qclib) and
 #                 compares each module byte for byte with tests/expect/<name>.
-#              3. Links every tests/*.c once more with qcc --regabi against the same library
-#                 (no golden file; the link must succeed, so both conventions find every name).
 #              QCC_LIBDIR points qcc at the repository build, also when Q9SDK is set.
 #              With --update the expected files are regenerated from the current build.
 # Owner:       afoe / cla
-# Version:     0.12
+# Version:     0.13
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -24,6 +22,8 @@
 # 26-11-30| 0.10| Initial version (replaces the runs on the emulated target)               | cla
 # 26-12-02| 0.11| The library copy also takes ../common                                    | cla
 # 26-12-06| 0.12| QCC_LIBDIR = repository build; link check of every test with --regabi   | ada
+# 26-12-06| 0.13| Second link pass with --regabi removed: the register convention is the  | cla
+#         |     | only mode, the golden modules of step 2 are built with it               |
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -86,19 +86,6 @@ for c in tests/*.c; do
 		bad=$((bad + 1)); continue
 	fi
 	compare "$TMP/mod/$name" "$EXPECT/$name"
-done
-
-for c in tests/*.c; do
-	name="$(basename "$c" .c)"
-	case "$name" in ctime_ours|ctime_ref) continue ;; esac
-	mkdir -p "$TMP/regabi"
-	if (cd "$REPO/Q9-QCC" && "$QCC" --regabi -o "$TMP/regabi/$name" "$LIB/$c") > "$TMP/$name.regabi.log" 2>&1 &&
-	   [ -s "$TMP/regabi/$name" ]; then
-		ok=$((ok + 1))
-	else
-		echo "  $name: qcc --regabi -o failed:"; grep -v peephole "$TMP/$name.regabi.log" | head -3 | sed 's/^/      /'
-		bad=$((bad + 1))
-	fi
 done
 
 echo "qclib golden: $ok ok, $bad failed"

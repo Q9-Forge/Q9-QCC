@@ -2,7 +2,7 @@
  * File:        extra_scanf.c
  * Description: C89 formatted input: sscanf, fscanf, scanf.
  * Owner:       afoe, cla
- * Version:     1.1
+ * Version:     1.2
  * Date:        2026-12-06
  *
  * Edition History:
@@ -11,9 +11,11 @@
  *   2   2026-12-06  ada   Built with -regabi: sscanf, fscanf and scanf are
  *                         variadic functions of their own, extra_scanf.a
  *                         removed.
+ *   3   2026-12-06  cla   Notes on the convention updated: -regabi is gone,
+ *                         the register convention is the only mode.
  *
  * Notes:
- *   - Built with -regabi: the named parameters come in d0/d1, the "..."
+ *   - Register convention: the named parameters come in d0/d1, the "..."
  *     arguments lie on the stack from 8(a5) up (QS_VA_FIRST). Every
  *     conversion target is a pointer, so each takes exactly one cell.
  *   - Conversions: d i u o x X c s [set] n % and e f g E G, with "*"
@@ -35,7 +37,7 @@ extern int *q9_standard_stream(int n);
 /* extra_math.c */
 extern void qm_strtod(char *s, char **end, double *r);
 
-/* Address of the first "..." argument of a variadic function built with -regabi whose named
+/* Address of the first "..." argument of a variadic function (register convention) whose named
  * parameters all came in registers: the first named parameter is stored at -4(a5), the "..."
  * arguments start at 8(a5), three ints higher (the same rule as QP_VA_FIRST in printf.c).
  * "first" must be the FIRST named parameter of the function. */

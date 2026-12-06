@@ -30,10 +30,9 @@ The public headers stay in `Q9-DEFS/include`.
   groups
   follow one by one, each checked on 68k against the golden files and the host C library.
 - On 68k, programs call the library through the register ABI (arguments in `d0`, `d1`, then
-  on the stack). Since step 4 of `docs/PLAN_REGISTER_ABI.md` the C files of `common/` are
-  built with `qir68k -regabi`: every function is entered with this convention under its own
-  name, so programs built with or without `qcc --regabi` and the C files of `68k/src` call it
-  directly; the former generated adapters (`adapters.list`, `gen_adapters.py`,
+  on the stack). `qir68k` enters every function with this convention (its only mode since step 8 of
+  `docs/PLAN_REGISTER_ABI.md`), so the C files of `common/` and `68k/src` export every function
+  under its own name and programs call it directly; the former generated adapters (`adapters.list`, `gen_adapters.py`,
   `src/adp_*.a`) are gone. The library block of `68k/q9makefile` is written by `68k/tools/gen_q9makefile_block.py`
   from the member order of the Makefile.
 

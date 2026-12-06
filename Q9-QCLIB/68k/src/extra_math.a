@@ -5,12 +5,12 @@
 *              return address, double result in d0:d1); each passes
 *              pointers to its arguments and to a result slot on the stack
 *              to the C part (extra_math.c), so nothing goes through
-*              shared module globals. extra_math.c is built with -regabi:
-*              the first two of these arguments go in d0/d1, the third on
-*              the stack. Only d0/d1 are used as scratch, the C ABI keeps
-*              every other register.
+*              shared module globals. extra_math.c has the register
+*              convention: the first two of these arguments go in d0/d1,
+*              the third on the stack. Only d0/d1 are used as scratch,
+*              the C ABI keeps every other register.
 * Owner:       afoe, cla
-* Version:     2.0
+* Version:     2.1
 * Date:        2026-12-06
 *
 * Edition History:
@@ -20,6 +20,8 @@
 *   2   2026-12-06  ada   The C parts are called with the register
 *                         convention under their own names (qm_*, no tc_):
 *                         extra_math.c is built with -regabi.
+*   3   2026-12-06  cla   Note on the convention updated: -regabi is gone,
+*                         the register convention is the only mode.
 *****************************************************************************
          psect qextra_math,0,0,0,0,0
 * Function: exp
