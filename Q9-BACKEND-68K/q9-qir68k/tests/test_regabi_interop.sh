@@ -4,7 +4,7 @@
 #
 # Description:  Compatibility proof of the 68k register convention (step 6 of
 #               docs/PLAN_REGISTER_ABI.md) on the real target (68030 of the Q9-Flux emulator).
-#               tests/regabi_interop_qcc.c is built with "qcc --regabi -c", tests/
+#               tests/regabi_interop_qcc.c is built with "qcc -c", tests/
 #               regabi_interop_ref.c with the reference C compiler (tools/q9xcc, no stack check);
 #               both objects are linked with ql68k against q9_start.r and the repository qclib
 #               and run on a copy of the system image. The program calls in both directions:
@@ -32,7 +32,7 @@
 #               Exit code: 0 all cases green, 1 a case red or missing, 2 setup error,
 #               77 skipped (reference compiler, ToolShed, emulator or image not configured).
 # Owner:        cla / afoe
-# Version:      0.10
+# Version:      0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -41,6 +41,7 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-06| 0.10| Initial version (register convention step 6)                             | ada
+# 26-12-06| 0.11| qcc without --regabi: the register convention is the only mode (step 8)  | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -137,12 +138,12 @@ cp "$here/tests/regabi_interop_ref.c" "$here/tests/regabi_interop_qcc.c" "$WORK/
 mv "$WORK/regabi_interop_ref.r" "$WORK/ref_part.r"
 echo "  ok ($(wc -c < "$WORK/ref_part.r" | tr -d ' ') bytes object)"
 
-echo "== 2/5 QCC half (qcc --regabi -c) and link (ql68k, qclib) =="
+echo "== 2/5 QCC half (qcc -c) and link (ql68k, qclib) =="
 for mode in "${MODES[@]}"; do
 	extra=()
 	[ "$mode" = largedata ] && extra=(--largedata)
 	# qcc reads config/qcc.conf relative to its working directory.
-	(cd "$REPO/Q9-QCC" && QCC_LIBDIR="$LIBDIR" "$QCC" --regabi ${extra[@]+"${extra[@]}"} -c \
+	(cd "$REPO/Q9-QCC" && QCC_LIBDIR="$LIBDIR" "$QCC" ${extra[@]+"${extra[@]}"} -c \
 		-o "$WORK/qcc_part_$mode.r" "$WORK/regabi_interop_qcc.c") > "$WORK/qcc_$mode.log" 2>&1 ||
 		{ grep -v peephole "$WORK/qcc_$mode.log" | head -5 | sed 's/^/    /'; die "QCC half does not compile ($mode)"; }
 	"$QL68K" "$LIBDIR/q9_start.r" "$WORK/qcc_part_$mode.r" "$WORK/ref_part.r" -l="$LIBDIR/qclib.l" \

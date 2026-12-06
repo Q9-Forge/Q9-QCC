@@ -2,18 +2,17 @@
 #-------------------------------------------------------------------------------------------------
 # File:         test_regabi.sh
 #
-# Description:  Run C test programs through qir68k -regabi (step 2 of docs/PLAN_REGISTER_ABI.md)
-#               on an emulated 68040: 1 to 6 arguments, int and double mixed, results, indirect
+# Description:  Run C test programs through qir68k (register convention, docs/ABI_68K.md; added
+#               in step 2 of docs/PLAN_REGISTER_ABI.md) on an emulated 68040: 1 to 6 arguments, int and double mixed, results, indirect
 #               calls, recursion, narrow parameters, variadic functions with one to three named
 #               parameters (step 3), and hand-written callers that check that a QCC function
 #               keeps every register except d0/d1 and finds its "..." arguments on the stack, as
-#               a caller compiled by the reference compiler expects. Every program also runs in
-#               the old mode as a control with the same expected output.
+#               a caller compiled by the reference compiler expects.
 #               Needs the frontend (Q9-PARSEC/build/qcc_p, built by Q9-PARSEC/runtests.sh), vasm
 #               and the Musashi sources of Q9-Flux; without them the test reports SKIP (77).
 #               Overrides: QCC_P, VASM, MUSASHI_DIR.
 # Owner:        cla / afoe
-# Version:      0.30
+# Version:      0.40
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -26,6 +25,8 @@
 #         |     | nested "..." arguments, hand-written variadic callers                    |
 # 26-12-06| 0.30| CALLEXT of variadic externals (step 5): only the fixedCount named        | ada
 #         |     | arguments in d0/d1, every "..." argument on the stack, in both modes     |
+# 26-12-06| 0.40| Register convention is the only mode (step 8): runs without -regabi,    | cla
+#         |     | control runs in the old convention removed                               |
 #---------+-----+--------------------------------------------------------------------------+------
 set -u
 here=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -102,10 +103,10 @@ run_case() {
 	fi
 }
 
-# run_modes <name> <C source> <expected output>: register convention in the small and the
-# large data model and with the peephole pass, plus the old convention as a control.
+# run_modes <name> <C source> <expected output>: small and large data model and the peephole
+# pass.
 run_modes() {
-	for m in "-regabi" "-regabi -largedata" "-regabi -peephole" "" "-largedata"; do
+	for m in "" "-largedata" "-peephole"; do
 		run_case "$1" "$m" "$2" "$3"
 	done
 }
@@ -253,7 +254,7 @@ double dsq(double a){ return a * a; }
 int work5(int a, int b, int c, int d, int e){ int t[3]; t[0] = sq(a); t[1] = (int)dsq(b * 1.0); t[2] = c * d % 7; return t[0] + t[1] + t[2] + e; }
 int main(){ putint(probe(2)); putint(probe(10)); return 0; }'
 # work5(2,3,4,5,6) = 4 + 9 + 20%7=6 + 6 = 25;  work5(10,11,12,13,14) = 100 + 121 + 156%7=2 + 14 = 237
-for m in "-regabi" "-regabi -largedata" "-regabi -peephole"; do
+for m in "" "-largedata" "-peephole"; do
 	run_case calleesave "$m" "$probesrc" '25\n237' "$probe"
 done
 
@@ -277,7 +278,7 @@ fprobesrc='extern int fprobe(int x);
 int fwork(int x){ double a; a = x * 2.5; return (int)(a * a); }
 int main(){ putint(fprobe(2)); return 0; }'
 # fwork(2) = 25; result 25 + 700 + 11000 = 11725
-for m in "-regabi" "-regabi -largedata"; do
+for m in "" "-largedata"; do
 	run_case fpsave "$m" "$fprobesrc" '11725' "$fprobe"
 done
 
@@ -370,7 +371,7 @@ int vsum(int n, ...) { va_list ap; int i; int t; va_start(ap,n); t=0; for(i=0;i<
 int vthree(int a, int b, int c, ...) { va_list ap; int t; va_start(ap,c); t = a*10000 + b*1000 + c*100; t = t + va_arg(ap,int)*10; t = t + va_arg(ap,int); va_end(ap); return t; }
 int main(){ putint(vprobe(1)); putint(vprobe(4)); putint(vprobe3(1)); putint(vprobe3(5)); return 0; }'
 # vsum(3,1,2,3) = 123, vsum(3,4,5,6) = 456; vthree(1..5) = 12345, vthree(5..9) = 50000+6000+700+80+9
-for m in "-regabi" "-regabi -largedata" "-regabi -peephole"; do
+for m in "" "-largedata" "-peephole"; do
 	run_case varprobe "$m" "$vprobesrc" '123\n456\n12345\n56789' "$vprobe"
 done
 
@@ -378,8 +379,7 @@ done
 # library functions (printf with one named parameter, sprintf/sscanf with two). Only the named
 # parameters may come in d0/d1; every "..." argument must be on the stack, from 4(a7) up, a
 # double as 8 bytes (high long first). A "..." argument passed in d1 would shift the stack
-# values and show in the result. Checked in both modes, since programs
-# compiled with and without --regabi call the same library.
+# values and show in the result.
 # xv(n, ...)       = n*100 + s1*10 + s2
 # xv2(a, b, ...)   = a*1000 + b*100 + s1*10 + s2
 # xvd(n, ...)      = n + 10 (high long of 2.5 at 4(a7)) + 100 (low long 0 at 8(a7)) + s3*1000
@@ -418,12 +418,12 @@ xvd2:	move.l	d2,-(a7)
 	add.l	d2,d0
 	move.l	(a7)+,d2
 	rts'
-for m in "-regabi" "-regabi -largedata" "" "-largedata"; do
+for m in "" "-largedata"; do
 	run_case callext_variadic "$m" "$xvsrc" '123\n1234\n7115' "$xvasm"
 done
 
 if [ $fail -eq 0 ]; then
-	echo "ok    regabi: $count runs on the emulated 68040 (register convention and control)"
+	echo "ok    regabi: $count runs on the emulated 68040 (register convention)"
 	exit 0
 fi
 exit 1

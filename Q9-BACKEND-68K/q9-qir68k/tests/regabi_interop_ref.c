@@ -3,13 +3,13 @@
  *
  * Description: Reference half of the register convention compatibility test (PLAN_REGISTER_ABI
  *              step 6). Compiled with the reference C compiler (tools/q9xcc, no stack check),
- *              linked together with regabi_interop_qcc.c (built with qcc --regabi) and run on
+ *              linked together with regabi_interop_qcc.c (built with qcc) and run on
  *              the 68030 target by tests/test_regabi_interop.sh. Every function here either is
  *              called by the QCC half or calls into it. The file uses no header of the
  *              reference tool chain except <stdarg.h>, and no library function except
  *              sprintf, which comes from qclib.
  * Owner:       cla / afoe
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +18,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-06| 0.10| Initial version (register convention step 6)                             | ada
+ * 26-12-06| 0.11| The QCC half is built with qcc alone (register convention only mode)    | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdarg.h>

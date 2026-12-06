@@ -2,14 +2,14 @@
  * File:        regabi_interop_qcc.c
  *
  * Description: QCC half of the register convention compatibility test (PLAN_REGISTER_ABI step 6).
- *              Built with qcc --regabi, linked together with regabi_interop_ref.c (built with the
+ *              Built with qcc, linked together with regabi_interop_ref.c (built with the
  *              reference C compiler) and qclib, run on the 68030 target by
  *              tests/test_regabi_interop.sh. main calls the reference half in every way the
  *              convention allows today and prints one line "<id>:<value>" per case; the script
  *              compares the values. The end marker "interop done" shows that the program ran
  *              to its end.
  * Owner:       cla / afoe
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +18,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-06| 0.10| Initial version (register convention step 6)                             | ada
+ * 26-12-06| 0.11| Built with qcc alone, the register convention is its only mode           | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
