@@ -49,10 +49,16 @@ name), provides an empty `envp`, calls the hooks `_iobinit`, `_utinit` and
 * Arguments 1 and 2 are passed in `d0` and `d1`; further arguments follow the
   return address on the stack (`4(a7)`, `8(a7)`, …, ascending). The caller
   removes its stack arguments. The result is returned in `d0`.
-* QCC names a function definition `tc_<name>`, while calls use the plain name,
-  and QCC's own definitions expect all arguments on the stack. Each public
-  function therefore has a small assembly adapter (`file.a`, `str.a`,
-  `printf.a`, `mem.a`, `ctype.a`, …): it stores `d1` in the return address slot
+* The C files of `../common` are built with `qir68k -regabi`: their functions
+  take this convention themselves and are exported under their own names, so
+  they need no adapter (step 4 of `docs/PLAN_REGISTER_ABI.md`). A C file of
+  `src/` that calls one of them declares it `extern`; without `extern` QCC
+  would call the internal name `tc_<name>`, which no longer exists.
+* The C files of `src/` are still built in the old mode: QCC names a function
+  definition `tc_<name>`, while calls use the plain name, and these definitions
+  expect all arguments on the stack. Their public functions therefore have a
+  small assembly adapter (`file.a`, `printf.a`, `mem.a`, `extra_*.a`, until
+  step 5 of the plan): it stores `d1` in the return address slot
   and pushes `d0` above it, so all arguments are contiguous, and calls the C
   body with the address of this argument frame (`int qf_open(int *a)` reads
   `a[0]`, `a[1]`, …). This also handles variadic functions such as `printf`,

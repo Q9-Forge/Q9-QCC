@@ -10,8 +10,9 @@ C-Funktionen, die auf jeder Ziel-CPU gleich sind. Regeln für die Dateien hier:
 - der QCC-Sprachumfang, weil die 68k-Bibliothek mit QCC gebaut wird;
 - der übliche Dateikopf mit Edition History.
 
-Auf 68k bekommt jede öffentliche Funktion einen Register-ABI-Adapter; auf x86 werden die
-Funktionen direkt aufgerufen. Dateien: `search.c` (`qsort`, `bsearch`), `ctype.c` (Klassifizierung, `tolower`, `toupper`),
+Auf 68k werden die Dateien mit der Registerkonvention gebaut (`qir68k -regabi`) und wie auf x86
+direkt unter ihrem eigenen Namen aufgerufen. Der 68k-Bau definiert `QCLIB_ASM_ATOI_ABS`; damit
+fallen `atoi`, `atol`, `abs` und `labs` aus `stdlib.c` weg, weil 68k sie in Assembler hat. Dateien: `search.c` (`qsort`, `bsearch`), `ctype.c` (Klassifizierung, `tolower`, `toupper`),
 `stdlib.c` (`strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs`), `string.c` (12 String- und
 Speicherfunktionen), `string_more.c` (die Stringfunktionen, die 68k in Assembler hat; nur x86),
 `inet.c` (Byte-Reihenfolge, `inet_addr`, `inet_ntoa`), `xdr.c` (XDR-Speicherströme), `time.c` (Zeitumrechnung),

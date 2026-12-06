@@ -3,7 +3,7 @@
  * Description: stat(2) for RBF files: fills struct stat (UNIX/stat.h) from
  *              the file descriptor sector (I$GetStt SS_FD).
  * Owner:       afoe, cla
- * Version:     1.2
+ * Version:     1.3
  * Date:        2026-11-15
  *
  * Edition History:
@@ -14,13 +14,15 @@
  *                         FD_CREAT (qt_days, extra_ctime.c).
  *   3   2026-12-02  cla   The day number comes from q9_time_days in
  *                         ../../common/time.c.
+ *   4   2026-12-06  ada   q9_time_days declared extern: ../common is built
+ *                         with -regabi and has no tc_ entry any more.
  *****************************************************************************/
 #include <types.h>
 #include <modes.h>
 #include <rbf.h>
 #include <UNIX/stat.h>
 
-long q9_time_days(long y, long m, long d);  /* ../../common/time.c */
+extern long q9_time_days(long y, long m, long d);  /* ../../common/time.c */
 
 /* Function: qf_fdtime
  * time_t of an FD date: year since 1900, month, day, hour, minute.
