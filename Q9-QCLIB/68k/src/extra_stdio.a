@@ -1,75 +1,24 @@
 *****************************************************************************
 * File:        extra_stdio.a
-* Description: register-ABI entry points of the stream position and
-*              temporary-file functions (C parts in file.c) and the buffer
-*              selection calls (no-ops: qclib output is unbuffered).
+* Description: the buffer selection calls (no-ops: qclib output is
+*              unbuffered) and _q9_pid. The stream position and temporary-file
+*              functions are in file.c.
 * Owner:       afoe, cla
-* Version:     1.0
-* Date:        2026-11-18
+* Version:     2.0
+* Date:        2026-12-06
 *
 * Edition History:
 *   Ed  Date        By    Comment
 *   1   2026-11-18  cla   fseek, ftell, rewind, fgetpos, fsetpos, tmpnam,
 *                         tmpfile instead of failing stubs; _q9_pid.
+*   2   2026-12-06  ada   Their adapters removed: file.c is built with
+*                         -regabi and defines them itself.
 *****************************************************************************
          psect qextra_stdio,0,0,0,0,0
 setbuf:
          rts
 setvbuf:
          moveq   #0,d0
-         rts
-* Function: fseek
-* d0 FILE, d1 offset, 4(a7) whence: frame of three longs, calls qf_seek.
-fseek:
-         move.l  4(a7),-(a7)
-         move.l  d1,-(a7)
-         move.l  d0,-(a7)
-         pea     (a7)
-         bsr     tc_qf_seek
-         lea     16(a7),a7
-         rts
-* Function: ftell
-ftell:
-         move.l  d0,-(a7)
-         pea     (a7)
-         bsr     tc_qf_tell
-         addq.l  #8,a7
-         rts
-* Function: rewind
-rewind:
-         move.l  d0,-(a7)
-         pea     (a7)
-         bsr     tc_qf_rewind
-         addq.l  #8,a7
-         rts
-* Function: fgetpos
-* d0 FILE, d1 fpos_t pointer.
-fgetpos:
-         move.l  d1,-(a7)
-         move.l  d0,-(a7)
-         pea     (a7)
-         bsr     tc_qf_getpos
-         lea     12(a7),a7
-         rts
-* Function: fsetpos
-fsetpos:
-         move.l  d1,-(a7)
-         move.l  d0,-(a7)
-         pea     (a7)
-         bsr     tc_qf_setpos
-         lea     12(a7),a7
-         rts
-* Function: tmpnam
-* d0 buffer or 0.
-tmpnam:
-         move.l  d0,-(a7)
-         pea     (a7)
-         bsr     tc_qf_tmpnam
-         addq.l  #8,a7
-         rts
-* Function: tmpfile
-tmpfile:
-         bsr     tc_qf_tmpfile
          rts
 * Function: _q9_pid
 * Own process id (F$ID; d1/d2 are changed by the call, d2 is kept).

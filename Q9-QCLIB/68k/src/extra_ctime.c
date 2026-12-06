@@ -4,8 +4,8 @@
  *              and _os_setime on the Q9 system clock. The conversions (gmtime,
  *              mktime, asctime, strftime, ...) are in ../../common/time.c.
  * Owner:       afoe, cla
- * Version:     1.1
- * Date:        2026-12-02
+ * Version:     1.3
+ * Date:        2026-12-06
  *
  * Edition History:
  *   Ed  Date        By    Comment
@@ -13,13 +13,16 @@
  *                         returned -1/0 for all of them).
  *   2   2026-12-02  cla   Conversions moved to ../../common/time.c; only
  *                         time() and _os_setime remain here.
+ *   3   2026-12-06  ada   Built with -regabi: time and _os_setime with
+ *                         ordinary prototypes, extra_ctime.a removed.
+ *   4   2026-12-06  cla   Note on the convention updated: -regabi is gone,
+ *                         the register convention is the only mode.
  *
  * Notes:
  *   - time_t counts seconds since 1970-01-01 00:00:00. The clock comes
  *     from F$Time in Julian form (seconds since midnight, Julian day;
  *     day 2440587 is 1970-01-01).
- *   - The public names are reached through extra_ctime.a, which passes a
- *     pointer to the argument frame (int *a).
+ *   - Register convention: programs call time and _os_setime directly.
  *****************************************************************************/
 #include <time.h>
 
@@ -32,39 +35,41 @@ extern void q9_time_fill(long t, struct tm *tm);
 
 #define QT_JUL1970 2440587L     /* Julian day of 1970-01-01 */
 
-/* Function: qt_time
- * time(): current time, also stored through the pointer if not 0.
- * Parameters: a argument frame: time_t *.
- * Returns: Seconds since 1970, or -1 when the clock cannot be read. */
-long qt_time(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    time
+ * Description: Current time, also stored through the pointer if it is not 0.
+ * Parameter:   time_t *p                             receives the time, or 0
+ * Return:      time_t                                seconds since 1970, or -1 when the clock cannot be read
+ *-------------------------------------------------------------------------------------------------*/
+time_t time(time_t *p)
 {
 	long secs;
 	long day;
 	long t;
-	long *p;
 
 	if (_q9_julnow(&secs, &day) != 0)
 		return -1;
 	t = (day - QT_JUL1970) * 86400 + secs;
-	p = (long *) a[0];
 	if (p != 0)
 		*p = t;
 	return t;
 }
 
-/* Function: qt_setime
- * _os_setime(): sets the system clock (F$STime) from a time_t.
- * Parameters: a argument frame: time_t.
- * Returns: 0, or an system error code. */
-int qt_setime(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    _os_setime
+ * Description: Set the system clock (F$STime) from a time_t.
+ * Parameter:   u_int32 t                             seconds since 1970; values from 2^31 up are rejected
+ * Return:      error_code                            0, or a system error code
+ *-------------------------------------------------------------------------------------------------*/
+error_code _os_setime(u_int32 t)
 {
 	struct tm tm;
 	long hms;
 	long ymd;
 
-	if (a[0] < 0)
+	if ((long) t < 0)
 		return 187;                     /* E$IllArg */
-	q9_time_fill(a[0], &tm);
+	q9_time_fill((long) t, &tm);
 	hms = (tm.tm_hour * 65536L) + (tm.tm_min * 256L) + tm.tm_sec;
 	ymd = ((tm.tm_year + 1900) * 65536L) + ((tm.tm_mon + 1) * 256L) + tm.tm_mday;
 	return _q9_stime(hms, ymd);

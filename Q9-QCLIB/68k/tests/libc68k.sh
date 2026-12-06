@@ -15,7 +15,7 @@
 #              Exit code: 0 identical output, 1 difference or run error, 2 setup error,
 #              77 skipped.
 # Owner:       afoe / cla
-# Version:     0.21
+# Version:     0.23
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -26,6 +26,8 @@
 # 26-09-18| 0.10| Initial version                                                          | afoe
 # 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
 # 26-12-03| 0.21| Start the network for tests with the marker QCLIB_NEEDS_NET              | cla
+# 26-12-06| 0.22| Option --regabi: build the test with the register convention             | ada
+# 26-12-06| 0.23| Option --regabi removed: the register convention is the only mode       | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 SOURCE="${1:-}"

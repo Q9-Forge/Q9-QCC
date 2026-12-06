@@ -5,15 +5,23 @@
 *              return address, double result in d0:d1); each passes
 *              pointers to its arguments and to a result slot on the stack
 *              to the C part (extra_math.c), so nothing goes through
-*              shared module globals.
+*              shared module globals. extra_math.c has the register
+*              convention: the first two of these arguments go in d0/d1,
+*              the third on the stack. Only d0/d1 are used as scratch,
+*              the C ABI keeps every other register.
 * Owner:       afoe, cla
-* Version:     1.0
-* Date:        2026-11-18
+* Version:     2.1
+* Date:        2026-12-06
 *
 * Edition History:
 *   Ed  Date        By    Comment
 *   1   2026-11-18  cla   Created (plan K4); replaces the zero stubs in
 *                         extra_unavailable.a.
+*   2   2026-12-06  ada   The C parts are called with the register
+*                         convention under their own names (qm_*, no tc_):
+*                         extra_math.c is built with -regabi.
+*   3   2026-12-06  cla   Note on the convention updated: -regabi is gone,
+*                         the register convention is the only mode.
 *****************************************************************************
          psect qextra_math,0,0,0,0,0
 * Function: exp
@@ -22,10 +30,11 @@ exp:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_exp
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_exp
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -35,10 +44,11 @@ log:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_log
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_log
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -48,10 +58,11 @@ log10:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_log10
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_log10
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -61,10 +72,11 @@ sin:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_sin
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_sin
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -74,10 +86,11 @@ cos:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_cos
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_cos
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -87,10 +100,11 @@ tan:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_tan
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_tan
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -100,10 +114,11 @@ asin:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_asin
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_asin
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -113,10 +128,11 @@ acos:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_acos
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_acos
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -126,10 +142,11 @@ atan:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_atan
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_atan
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -139,10 +156,11 @@ sinh:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_sinh
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_sinh
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -152,10 +170,11 @@ cosh:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_cosh
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_cosh
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -165,10 +184,11 @@ tanh:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8)
-         move.l  a7,-(a7)               * &X
-         pea     12(a7)                 * &R
-         bsr     tc_qm_tanh
-         lea     16(a7),a7              * drop &R, &X, X
+         move.l  a7,d0                  * d0 = &X
+         move.l  a7,d1
+         addq.l  #8,d1                  * d1 = &R
+         bsr     qm_tanh
+         addq.l  #8,a7                  * drop X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -178,11 +198,13 @@ pow:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8) ret(16) Y(20)
-         move.l  a7,-(a7)               * &X
-         pea     24(a7)                 * &Y
-         pea     16(a7)                 * &R
-         bsr     tc_qm_pow
-         lea     20(a7),a7              * drop &R, &Y, &X, X
+         pea     8(a7)                  * &R, now X(4) R(12) ret(20) Y(24)
+         move.l  a7,d0
+         addq.l  #4,d0                  * d0 = &X
+         moveq   #24,d1
+         add.l   a7,d1                  * d1 = &Y
+         bsr     qm_pow
+         lea     12(a7),a7              * drop &R and X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
@@ -192,79 +214,84 @@ atan2:
          subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
          move.l  d0,-(a7)               * X(0) R(8) ret(16) Y(20)
-         move.l  a7,-(a7)               * &X
-         pea     24(a7)                 * &Y
-         pea     16(a7)                 * &R
-         bsr     tc_qm_atan2
-         lea     20(a7),a7              * drop &R, &Y, &X, X
+         pea     8(a7)                  * &R, now X(4) R(12) ret(20) Y(24)
+         move.l  a7,d0
+         addq.l  #4,d0                  * d0 = &X
+         moveq   #24,d1
+         add.l   a7,d1                  * d1 = &Y
+         bsr     qm_atan2
+         lea     12(a7),a7              * drop &R and X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
 * Function: fmod
 * Two doubles (d0:d1, 4(a7)): calls qm_fmod(&x, &y, &r).
 fmod:
-         subq.l  #8,a7
+         subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
-         move.l  d0,-(a7)
-         move.l  a7,-(a7)
-         pea     24(a7)
-         pea     16(a7)
-         bsr     tc_qm_fmod
-         lea     20(a7),a7
+         move.l  d0,-(a7)               * X(0) R(8) ret(16) Y(20)
+         pea     8(a7)                  * &R, now X(4) R(12) ret(20) Y(24)
+         move.l  a7,d0
+         addq.l  #4,d0                  * d0 = &X
+         moveq   #24,d1
+         add.l   a7,d1                  * d1 = &Y
+         bsr     qm_fmod
+         lea     12(a7),a7              * drop &R and X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
 * Function: ldexp
 * double (d0:d1), int n (4(a7)): calls qm_ldexp(&x, n, &r).
 ldexp:
-         subq.l  #8,a7
+         subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
-         move.l  d0,-(a7)               * X(0) R(8) ret(16) N(20)
-         move.l  a7,-(a7)               * &X
-         move.l  24(a7),-(a7)           * n
-         pea     16(a7)                 * &R
-         bsr     tc_qm_ldexp
-         lea     20(a7),a7
+         move.l  d0,-(a7)               * X(0) R(8) ret(16) A2(20)
+         pea     8(a7)                  * &R, now X(4) R(12) ret(20) A2(24)
+         move.l  a7,d0
+         addq.l  #4,d0                  * d0 = &X
+         move.l  24(a7),d1              * d1 = second argument
+         bsr     qm_ldexp
+         lea     12(a7),a7              * drop &R and X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
 * Function: frexp
 * double (d0:d1), int *e (4(a7)): calls qm_frexp(&x, e, &r).
 frexp:
-         subq.l  #8,a7
+         subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
-         move.l  d0,-(a7)               * X(0) R(8) ret(16) E(20)
-         move.l  a7,-(a7)               * &X
-         move.l  24(a7),-(a7)           * e (int = long here)
-         pea     16(a7)                 * &R
-         bsr     tc_qm_frexp
-         lea     20(a7),a7
+         move.l  d0,-(a7)               * X(0) R(8) ret(16) A2(20)
+         pea     8(a7)                  * &R, now X(4) R(12) ret(20) A2(24)
+         move.l  a7,d0
+         addq.l  #4,d0                  * d0 = &X
+         move.l  24(a7),d1              * d1 = second argument
+         bsr     qm_frexp
+         lea     12(a7),a7              * drop &R and X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
 * Function: modf
 * double (d0:d1), double *ip (4(a7)): calls qm_modf(&x, ip, &r).
 modf:
-         subq.l  #8,a7
+         subq.l  #8,a7                  * result slot R
          move.l  d1,-(a7)
-         move.l  d0,-(a7)
-         move.l  a7,-(a7)
-         move.l  24(a7),-(a7)
-         pea     16(a7)
-         bsr     tc_qm_modf
-         lea     20(a7),a7
+         move.l  d0,-(a7)               * X(0) R(8) ret(16) A2(20)
+         pea     8(a7)                  * &R, now X(4) R(12) ret(20) A2(24)
+         move.l  a7,d0
+         addq.l  #4,d0                  * d0 = &X
+         move.l  24(a7),d1              * d1 = second argument
+         bsr     qm_modf
+         lea     12(a7),a7              * drop &R and X
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts
 * Function: strtod
 * char *s (d0), char **end (d1): calls qm_strtod(s, end, &r).
 strtod:
-         subq.l  #8,a7                  * R(0)
-         move.l  d0,-(a7)               * s
-         move.l  d1,-(a7)               * end
-         pea     8(a7)                  * &R
-         bsr     tc_qm_strtod
-         lea     12(a7),a7
+         subq.l  #8,a7                  * result slot R
+         pea     (a7)                   * &R; s and end stay in d0/d1
+         bsr     qm_strtod
+         addq.l  #4,a7                  * drop &R
          move.l  (a7)+,d0
          move.l  (a7)+,d1
          rts

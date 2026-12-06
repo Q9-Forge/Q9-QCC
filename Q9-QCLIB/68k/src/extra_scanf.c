@@ -2,35 +2,47 @@
  * File:        extra_scanf.c
  * Description: C89 formatted input: sscanf, fscanf, scanf.
  * Owner:       afoe, cla
- * Version:     1.0
- * Date:        2026-11-18
+ * Version:     1.3
+ * Date:        2026-12-06
  *
  * Edition History:
  *   Ed  Date        By    Comment
  *   1   2026-11-18  cla   Created; before, all three returned -1.
+ *   2   2026-12-05  cla   %f/%e/%g store a 4-byte float, %lf/%Lf a double
+ *                         (float is a 4-byte type now).
+ *   3   2026-12-06  ada   Built with -regabi: sscanf, fscanf and scanf are
+ *                         variadic functions of their own, extra_scanf.a
+ *                         removed.
+ *   4   2026-12-06  cla   Notes on the convention updated: -regabi is gone,
+ *                         the register convention is the only mode.
  *
  * Notes:
- *   - extra_scanf.a turns the native call (d0, d1, stack) into one
- *     contiguous argument frame, like printf.a. Every conversion target is
- *     a pointer, so each takes exactly one frame cell.
+ *   - Register convention: the named parameters come in d0/d1, the "..."
+ *     arguments lie on the stack from 8(a5) up (QS_VA_FIRST). Every
+ *     conversion target is a pointer, so each takes exactly one cell.
  *   - Conversions: d i u o x X c s [set] n % and e f g E G, with "*"
  *     (no assignment), a field width and the size letters h, l, L.
- *     %f/%e/%g and %lf/%le/%lg all store a double: in QCC a float is eight
- *     bytes (sizeof(float) == 8, measured 18.11.2026), so a four-byte
- *     store would leave half of a QCC float undefined.
- *   - Input: a string, or a stream through qf_getc/qf_ungetc (one
+ *     %f/%e/%g store a float (4 bytes), %lf/%le/%lg and %Lf a double, as
+ *     C89 requires (a float was eight bytes in QCC until 2026-12-05).
+ *   - Input: a string, or a stream through fgetc/ungetc (one
  *     character of pushback, as C89 guarantees).
  *   - Returns the number of assigned conversions, or EOF (-1) if the
  *     input ended before the first conversion.
  *   - State is per process (qclib is built with -remotedata).
  *****************************************************************************/
 
-/* file.c (C convention) */
-int qf_getc(int *a);
-int qf_ungetc(int *a);
-int *qf_std(int n);
+/* file.c */
+extern int fgetc(char *fp);
+extern int ungetc(int c, char *fp);
+extern int *q9_standard_stream(int n);
 /* extra_math.c */
-void qm_strtod(char *s, char **end, double *r);
+extern void qm_strtod(char *s, char **end, double *r);
+
+/* Address of the first "..." argument of a variadic function (register convention) whose named
+ * parameters all came in registers: the first named parameter is stored at -4(a5), the "..."
+ * arguments start at 8(a5), three ints higher (the same rule as QP_VA_FIRST in printf.c).
+ * "first" must be the FIRST named parameter of the function. */
+#define QS_VA_FIRST(first) ((int *) &first + 3)
 
 #define QS_FLD  128             /* longest numeric field */
 
@@ -46,7 +58,6 @@ int qs_eof;                     /* input ended */
 int qs_get(void)
 {
 	int c;
-	int args[1];
 
 	if (qs_mode == 0) {
 		c = *qs_str & 255;
@@ -56,8 +67,7 @@ int qs_get(void)
 		}
 		qs_str = qs_str + 1;
 	} else {
-		args[0] = qs_fp;
-		c = qf_getc(args);
+		c = fgetc((char *) qs_fp);
 		if (c < 0) {
 			qs_eof = 1;
 			return -1;
@@ -72,17 +82,13 @@ int qs_get(void)
  * Parameters: c the character, or -1. */
 void qs_unget(int c)
 {
-	int args[2];
-
 	if (c < 0)
 		return;
 	qs_count = qs_count - 1;
 	if (qs_mode == 0) {
 		qs_str = qs_str - 1;
 	} else {
-		args[0] = c;
-		args[1] = qs_fp;
-		qf_ungetc(args);
+		ungetc(c, (char *) qs_fp);
 	}
 }
 
@@ -283,14 +289,15 @@ int qs_inset(int c, char *s, char *e)
 	return 0;
 }
 
-/* Function: qs_run
- * Interprets a format against the input.
- * Parameters: args argument frame; fi index of the format in it.
- * Returns: Assignment count, or -1 if the input ended before the first
- *          conversion. */
-int qs_run(int *args, int fi)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    qs_run
+ * Description: Interpret a format against the input.
+ * Parameter:   char *f                               format string
+ *              int *args                             the "..." arguments: one pointer per assigning conversion
+ * Return:      int                                   assignment count, or -1 if the input ended before the first conversion
+ *-------------------------------------------------------------------------------------------------*/
+int qs_run(char *f, int *args)
 {
-	char *f;
 	char *p;
 	char *ss;
 	char *se;
@@ -306,8 +313,7 @@ int qs_run(int *args, int fi)
 	long v;
 	double d;
 
-	f = (char *) args[fi];
-	ai = fi + 1;
+	ai = 0;
 	assigned = 0;
 	qs_count = 0;
 	qs_eof = 0;
@@ -405,7 +411,10 @@ int qs_run(int *args, int fi)
 				break;
 			}
 			if (skip == 0) {
-				*(double *) p = d;      /* QCC: float == double */
+				if (size == 'l' || size == 'L')
+					*(double *) p = d;
+				else
+					*(float *) p = d;
 				ai = ai + 1;
 				assigned = assigned + 1;
 			}
@@ -502,37 +511,48 @@ int qs_run(int *args, int fi)
 	return assigned;
 }
 
-/* Function: qs_sscanf
- * sscanf(str, fmt, ...).
- * Parameters: args frame: string, format, pointers.
- * Returns: As qs_run. */
-int qs_sscanf(int *args)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    sscanf
+ * Description: Formatted input from a string.
+ * Parameter:   char *s                               input string
+ *              char *fmt                             format string
+ *              ...                                   pointers to the targets
+ * Return:      int                                   assignment count, or -1 if the input ended before the first conversion
+ *-------------------------------------------------------------------------------------------------*/
+int sscanf(char *s, char *fmt, ...)
 {
 	qs_mode = 0;
-	qs_str = (char *) args[0];
+	qs_str = s;
 	if (qs_str == 0)
 		return -1;
-	return qs_run(args, 1);
+	return qs_run(fmt, QS_VA_FIRST(s));
 }
 
-/* Function: qs_fscanf
- * fscanf(fp, fmt, ...).
- * Parameters: args frame: stream, format, pointers.
- * Returns: As qs_run. */
-int qs_fscanf(int *args)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fscanf
+ * Description: Formatted input from a stream.
+ * Parameter:   char *fp                              stream
+ *              char *fmt                             format string
+ *              ...                                   pointers to the targets
+ * Return:      int                                   assignment count, or -1 if the input ended before the first conversion
+ *-------------------------------------------------------------------------------------------------*/
+int fscanf(char *fp, char *fmt, ...)
 {
 	qs_mode = 1;
-	qs_fp = args[0];
-	return qs_run(args, 1);
+	qs_fp = (int) fp;
+	return qs_run(fmt, QS_VA_FIRST(fp));
 }
 
-/* Function: qs_scanf
- * scanf(fmt, ...) on stdin.
- * Parameters: args frame: format, pointers.
- * Returns: As qs_run. */
-int qs_scanf(int *args)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    scanf
+ * Description: Formatted input from stdin.
+ * Parameter:   char *fmt                             format string
+ *              ...                                   pointers to the targets
+ * Return:      int                                   assignment count, or -1 if the input ended before the first conversion
+ *-------------------------------------------------------------------------------------------------*/
+int scanf(char *fmt, ...)
 {
 	qs_mode = 1;
-	qs_fp = (int) qf_std(0);
-	return qs_run(args, 0);
+	qs_fp = (int) q9_standard_stream(0);
+	return qs_run(fmt, QS_VA_FIRST(fmt));
 }

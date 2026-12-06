@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.30
+# Version:     0.31
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -14,6 +14,8 @@
 # 26-09-11| 0.10| Initial version                                                          | afoe
 # 26-11-29| 0.20| File header added                                                        | cla
 # 26-11-30| 0.30| Smoke cases: ++/-- in the for init, "* const", static local array lists  | cla
+# 26-12-06| 0.31| Smoke cases from the review of Q9-QCC #67: float ++/--, float argument   | cla
+#         |     | classes, float subnormals, 64-bit long initializers                      |
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -67,6 +69,20 @@ test: $(TARGET)
 	@grep -q '^OK$$' $(BUILD)/static-local-list.ir
 	@if $(TARGET) 'int main(){ return (1; }' > $(BUILD)/invalid.ir 2> $(BUILD)/invalid.err; then exit 1; fi
 	@grep -q '^FAIL$$' $(BUILD)/invalid.ir
+	@$(TARGET) 'float g; int main(){ float x; x=1.5; x++; ++x; g--; return 0; }' > $(BUILD)/float-incdec.ir
+	@grep -q '^LOADF 0$$' $(BUILD)/float-incdec.ir
+	@grep -q '^STOREF 0$$' $(BUILD)/float-incdec.ir
+	@grep -q '^STOREGF g$$' $(BUILD)/float-incdec.ir
+	@! grep -q '^LOADD 0$$\|^STORED 0$$\|^LOADGD g$$\|^STOREGD g$$' $(BUILD)/float-incdec.ir
+	@$(TARGET) "$$(printf '#defmodel LP64\ndouble f(double x){ return x; } int v(int n, ...); int main(){ float a; a=1.5; f(a); v(1, a); return 0; }')" > $(BUILD)/float-arg-class.ir
+	@grep -q '^CALLP f 1 d:d$$' $(BUILD)/float-arg-class.ir
+	@grep -q '^CALL v 2 i:id$$' $(BUILD)/float-arg-class.ir
+	@$(TARGET) 'float tiny = 1.401298464e-45; float sub = -1e-40; int main(){ return 0; }' > $(BUILD)/float-subnormal.ir
+	@grep -q '^GINITF tiny 0 1$$' $(BUILD)/float-subnormal.ir
+	@grep -q '^GINITF sub 0 2147555010$$' $(BUILD)/float-subnormal.ir
+	@$(TARGET) "$$(printf '#defmodel LP64\nlong g = 4294967296L; long h = -4294967297L; int main(){ return 0; }')" > $(BUILD)/long-init64.ir
+	@grep -q '^GINITQ g 0 1 0$$' $(BUILD)/long-init64.ir
+	@grep -q '^GINITQ h 0 4294967294 4294967295$$' $(BUILD)/long-init64.ir
 	@echo 'qcir smoke test: OK'
 
 clean:

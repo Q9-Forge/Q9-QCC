@@ -5,7 +5,7 @@
  *              is used by code from both compilers, so its layout must be identical for both.
  *              The function prototypes are in abi_protos.h, which is included once per prefix.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -14,6 +14,8 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-05| 0.10| Initial version                                                          | ada
+ * 26-12-05| 0.11| Case rev_rgba/call_rev_rgba: a 4-byte structure of chars by value        | cla
+ *         |     | (alignment of the copy buffers)                                          |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef ABI_CASES_H
@@ -56,6 +58,14 @@ struct abi_cs {
 struct abi_cll {
     char c;
     long long ll;
+};
+
+/* Four bytes of chars (alignment 1): passed and returned in one general register. */
+struct abi_rgba {
+    unsigned char r;
+    unsigned char g;
+    unsigned char b;
+    unsigned char a;
 };
 
 /* Eight bytes: passed and returned in one general register. */

@@ -2,7 +2,7 @@
 
 *German version: [KNOWN_BUGS_de.md](KNOWN_BUGS_de.md)*
 
-Status: 2026-12-03. Each entry was checked with `qcir` and `tools/qccvm.py`. A **silent**
+Status: 2026-12-05. Each entry was checked with `qcir` and `tools/qccvm.py`. A **silent**
 failure means that `qcir` ends with `FAIL` or produces a wrong result without a message;
 these are the most urgent. Since 2026-12-04 a `FAIL` at least names the place: qcc reports
 `file:line: syntax error near '...'` for the source file. It still gives no reason, so these
@@ -21,25 +21,19 @@ entries stay **silent**.
 | 11 | `sizeof` with a non-constant index | `sizeof(p[i++])` | message "unknown function 'sizeof'" | reported |
 | 12 | Static local with a constant at the start of a longer initializer | `static int x = 5 + 3;` in a function | `FAIL` (the number alone matches the constant alternative, which does not backtrack) | **silent** |
 | 13 | Enumeration without a tag | `enum { E = 3 };` | `FAIL` | **silent** |
-| 15 | Signed `short`/`char` read from memory | `short s; short *p = &s; s = -1;` then `*p`, or a `short` struct field | 65535 instead of -1: the IR tags `h`/`c` do not tell signed from unsigned, the 68k backend zero-extends every 1- and 2-byte load | **silent** |
 | 16 | Initializer list for an array of structures | `typedef struct { const char *n; int f; } P; static const P t[] = { {"a", 1}, {"b", 2} };` | message "nested initializer list is not supported for this array in this version"; a flat list `{ "a", 1, "b", 2 }` is refused as well | reported |
 | 17 | Operator expression in an array initializer | `static const int f[] = { 0, 1 \| 2 };` | `FAIL`; plain numbers work (`{ 0, 3 }`) | **silent** |
 | 18 | `offsetof` | `offsetof(struct S, m)` | not in `stddef.h`; the usual definition `((size_t)&((T *)0)->m)` fails because of 10 | reported |
 | 19 | Two-dimensional array as a parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` has type `char` instead of `char *` ("argument expects char*, got char") | reported |
-| 20 | `unsigned long long` | `unsigned long long v = 1;` | `FAIL`; `long long` works | **silent** |
+| 20 | `unsigned long long` | `unsigned long long v = 1;` | `FAIL`; `long long` works. On Q9-ARM64 (LP64) `unsigned long` and `uint64_t` have 64 bits but are compared, divided and shifted as signed | **silent** |
 | 21 | `const` in a type name | `sizeof(const char *)`, `sizeof(const char)` | `FAIL`; `sizeof(char *)` works | **silent** |
 | 23 | Self-reference inside a structure typedef | `typedef struct N { struct N *next; } N;` | message "unknown struct or union 'N'" | reported |
-| 24 | ARM64: structure size without tail padding | `struct { char *p; int a, b, c; }` | `sizeof` 20 instead of 24 (clang): arrays of such structures differ from the C library and from clang code | **silent** |
 | 26 | `stdlib.h` declares the memory functions without `void *` | `free(p)` with `struct S *p` | message "argument expects char*, got struct S*": `malloc`/`calloc`/`realloc` return `char *`, `free`/`realloc` take `char *` (C89: `void *`) | reported |
-| 27 | ARM64: `long` and `long long` differ from clang | `sizeof(long)`; a `long long` argument or result | `long` is 4 bytes (clang on ARM64: 8); `long long` goes by pointer and comes back through the global `__llRet` instead of in `x0`: structures with `long`, `printf("%ld")` and calls with `long long` between QCC and clang code do not match | **silent** |
-| 28 | Integer suffix `LL`/`ULL` | `long long v = 5LL;` | `FAIL`; without the suffix (`(long long)5`) it works | **silent** |
 | 29 | Member of an indexed member through a pointer | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | message "chained member access is not supported in this form"; `&a[i].m[k]` ends with `FAIL` | reported |
-| 31 | Pointer cast to `long long` | `(long long)p` | message "cannot cast a pointer to long long"; workaround `memcpy(&v, &p, sizeof(p))` | reported |
-| 32 | `long long` and `double` parameters and results go through globals | `static int f(long long v)` in two object files of one program | `qlarm64: duplicate global symbol: __llArg_0` (also `__dblArg_N`, `__llRet`); the globals also make such functions non-reentrant. Workaround: pass a pointer | reported |
-| 33 | ARM64: variadic `long long`/`double` in two conventions | `printf("%lld", x)` | an external call (`CALLEXT`) passes the value in its 8-byte slot (a `double` in a general register, AAPCS64 wants `v0`), but `va_arg(ap, long long)` expects QCC's internal pointer and dereferences the value | **silent** |
-| 34 | Address constant in an initializer | `int v; int *p = &v;`, `int *q = &t[1];`, `int *r = t;`, `fnptr f = add;`, also in array and structure initializers | `file:line: syntax error near '= &v;'`; only string literals are accepted. Found by the mixed ABI test (`Q9-BACKEND-ARM64/tests/abi_mixed`, case `idref_data`) | reported |
-| 35 | ARM64: pointer initialized with a string literal stays null | `static const char *s = "xyz";` | the string goes to `.data`, `s` to `.bss` without a relocation, so `s` is a null pointer at run time (with the MMU off, `s[2]` reads 0 instead of `'z'`). Found by the mixed ABI test, case `private_data` | **silent** |
-| 36 | ARM64: narrow parameters are not extended by the callee | `int f(signed char c, short s)` called from clang code | AAPCS64 leaves the upper bits of a narrow argument unspecified, so the callee must sign- or zero-extend it; QCC uses the whole register: `-5` arrives as `251`, `-300` as `65236`. Found by the mixed ABI test, case `narrow_args` | **silent** |
+| 31 | Pointer cast to `long long` | `(long long)p` | 68k/x86: message "cannot cast a pointer to long long"; workaround `memcpy(&v, &p, sizeof(p))`. Fixed on Q9-ARM64 (LP64, P2Q/Q2P) | reported |
+| 32 | `long long` and `double` parameters and results go through globals | `static int f(long long v)` in two object files of one program | 68k/x86 only (Q9-ARM64 passes them by value since LP64): duplicate global symbol `__llArg_0` (also `__dblArg_N`, `__llRet`); the globals also make such functions non-reentrant. Workaround: pass a pointer | reported |
+| 34 | Address constant in an initializer | `int *p = &v;`, `int *q = &t[1];`, `int *r = t;`, `fnptr f = add;` | Q9-ARM64: supported for a single global pointer since 2026-12-05; still open in array and structure initializers. 68k/x86: message "address constant in an initializer is only supported on Q9-ARM64 in this version" | reported |
+| 37 | Array of pointers indexed twice | `const char *u[2] = {"a", "b"}; u[1][0]` | message "array is not two-dimensional"; workaround `const char *v = u[1]; v[0]` | reported |
 
 ## Notes
 
@@ -76,8 +70,9 @@ constant expressions in initializers.
 **20, 28, 29 in qrarm64 and qlarm64.** Both tools keep 64-bit values in `int64_t` with the
 helpers in `Q9-BACKEND-ARM64/include/q9_rof64.h` (`I64_LOW32`, `I64_SHR1`, `U32_TO_I64`, …),
 parse numbers themselves instead of `strtoll`, and use an intermediate pointer for
-`p->a[i].m` (29). Once QCC has `unsigned long long` and `LL`/`ULL`, go back to `uint64_t`
-and remove the helpers. `Q9-DEFS/include/stdint.h` defines no `uint64_t` until then.
+`p->a[i].m` (29). `LL`/`ULL` work since 2026-12-05 (28). Once QCC also has
+`unsigned long long` (20), go back to `uint64_t` and remove the helpers. `Q9-DEFS/include/stdint.h`
+defines `uint64_t` only on ARM64, as `unsigned long`, which QCC still computes as signed.
 
 **22 Structure assignment through a pointer.** Affects every backend and is silent.
 Workaround: `memcpy(&a[i], &s, sizeof(s))`. Reproducer with the expected output:
@@ -86,6 +81,43 @@ the name.
 
 ## Fixed
 
+- **Native compile in the ARM64 guest: qcir faulted** (2026-12-05, branch `feature/arm64-lp64`):
+  `qcc -o /dd/CMDS/nativehello /dd/nativehello.c` ended with "qcc: qcir failed" (exit 4) after
+  qcpp. Both causes are alignment faults (user code runs with strict alignment): on main the
+  ILP32 structure layout puts 8-byte pointers at 4-byte offsets (24/27, fixed by LP64); on the
+  LP64 branch a structure of under 8 bytes by value was loaded with one 8-byte `ldr` from its
+  4-byte copy buffer (`__structArg_*`/`__structRet_*`, now rounded up to 8 bytes). Also qirarm64
+  and qrarm64 could not be built by QCC any more (tags `C`/`H` missing in `isNumWord`, chained
+  assignments). Tests: `tools/test_native_arm64.py`, ABI case `call_rev_rgba`.
+- **`float` was a `double`** (2026-12-05, branch `feature/arm64-lp64`): `sizeof(float)` was 8,
+  so structures with `float` fields had another layout than in clang, and on ARM64 a `float`
+  parameter went in a d register instead of an s register (ABI case `mixed_fp`). Now `float` is
+  a 4-byte IEEE single in memory, computed as double (tag `f`, `LOADF`/`STOREF`, `LOADGF`/
+  `STOREGF`, `GINITF`, `FROUND`, see `docs/IR_OPCODES.md`) on 68k (`fmove.s`) and ARM64
+  (`fcvt`, s registers); stores, casts and `return` round to single precision. qclib `scanf`
+  stores 4 bytes for `%f` and 8 for `%lf`. x86 has no floating point yet. Tests: `runtests.sh`,
+  `tools/test_float_68k.sh` (68k target, 20 cases), the ABI test (38 of 38).
+- **15, 36 Signed and unsigned `char`/`short`** (2026-12-05, branch `feature/arm64-lp64`): the IR
+  had one tag each for `char` and `short`, and every backend zero-extended 1- and 2-byte loads,
+  so `short s = -1` read as 65535 on all CPUs, and on ARM64 a callee did not extend narrow
+  arguments. Now `short` (`h`) and `signed char` (new tag `C`) load sign-extended, `char`,
+  `unsigned char` (`c`) and `unsigned short` (new tag `H`) zero-extended; new opcodes
+  `LOADCS`/`STORECS`, `LOADLHU`/`STORELHU`, `LOADGCS`/`STOREGCS`, `LOADGHU`/`STOREGHU`,
+  `NARROWCS`, `NARROWHU`; `NARROWH` now sign-extends. qcir, qccvm and the 68k, ARM64 and x86
+  backends follow it (qrarm64 got `ldrsb`/`ldrsh`/`sxtb`/`sxth`). Plain `char` stays unsigned, as
+  on ARM64. Tests: `runtests.sh` (qccvm and the native ARM64 short test), `tools/test_short_68k.sh`
+  (68k target, 15 cases), the ABI test case `narrow_args`.
+- **24, 27, 28, 33, 35 and 31, 32, 34 on ARM64: data model LP64 / AAPCS64** (2026-12-05, branch
+  `feature/arm64-lp64`): `qcc.conf` sets `datamodel=LP64` for Q9-ARM64, qcc puts `#defmodel LP64`
+  in front of the source, and qcir then translates as clang does on ARM64. `long`, `size_t`,
+  `ptrdiff_t` and `intptr_t` have 64 bits (24 with natural alignment and tail padding, 27);
+  `long long`, `double` and structures are passed and returned by value after AAPCS64 (x0..x7,
+  d0..d7, HFA, x8 buffer), described by a type signature on FUNC and the calls (32 on ARM64);
+  variadic functions use the AAPCS64 `va_list` (33, also `vfprintf`/`vprintf`/`vsprintf`);
+  integer literals above 32 bits and with `LL`/`ULL` are 64-bit constants (28; they used to be
+  cut silently); a global pointer initialized with a string or an address lands in `.data`
+  (35, 34 for single pointers); `long`/pointer casts (31 on ARM64). The IR for 68k and x86 is
+  unchanged. Test: `Q9-BACKEND-ARM64/tests/abi_mixed`, 38 of 38 cases with 15/36 and the 4-byte `float`.
 - **22 Structure assignment through a pointer or an index** (2026-12-05): `*p = s`, `q[i] = s`
   with a pointer `q` and `p->inner = s` stored the source address with one 4-byte store instead
   of copying the structure, and `q[i]` moved by 4 bytes instead of the structure size. tcAssignStore

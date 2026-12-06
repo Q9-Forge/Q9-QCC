@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.48
+ * Version:     0.59
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -32,8 +32,33 @@
  *         |     | read as int plus a name                                                  |
  * 26-12-05| 0.47| Fixed-width types instead of long in the action code (CODING_RULES 4):   | cla
  *         |     | int32_t/uint32_t, no L literals, printf with %d/%u and casts             |
- * 26-12-05| 0.48| Structure assignment through a pointer or an index copies the structure  | cla
+ * 26-12-05| 0.48| Directive #defmodel LP64|ILP32 selects the data model of the target      | cla
+ *         |     | (tcLP64); no effect on the IR yet                                        |
+ * 26-12-05| 0.49| LP64: long is 64 bits; long long and double passed and returned by       | cla
+ *         |     | value; long long as index, shift count, in && || ?: and chained          |
+ *         |     | assignment; long <-> pointer casts; long long mixed with double          |
+ * 26-12-05| 0.50| LP64: structures with natural alignment and tail padding (AAPCS64),      | cla
+ *         |     | concrete offsets without symbolic pointer part                           |
+ * 26-12-05| 0.51| LP64: type signature R:A1A2... on FUNC, CALL, CALLP, CALLIND, CALLEXT    | cla
+ *         |     | (not for variadic functions)                                             |
+ * 26-12-05| 0.52| LP64: structures by value in the type signature (A/B up to 16 bytes,     | cla
+ *         |     | E..H HFA of doubles, M<size> returned in memory)                         |
+ * 26-12-05| 0.53| Address constants as global pointer initializers (&v, &t[i], array or    | cla
+ *         |     | function name), LP64 only so far                                         |
+ * 26-12-05| 0.54| LP64 va_list as address of an AAPCS64 block; signatures for variadic     | cla
+ *         |     | calls; 64-bit literals (PUSHQ) and LL/ULL suffixes (KNOWN_BUGS 28)       |
+ * 26-12-05| 0.55| Self-translation again: TC_RET_WIDE as function tcRetWide (KNOWN_BUGS    | cla
+ *         |     | 10), pointer cases of tc_term in tcTermPointer (68k word-branch reach)   |
+ * 26-12-05| 0.56| Signed and unsigned char/short (KNOWN_BUGS 15): tags C (signed char) and | cla
+ *         |     | H (unsigned short), h and C load sign-extended;                          |
+ *         |     | LOADCS/LOADLHU/LOADGCS/LOADGHU, NARROWCS/NARROWHU                        |
+ * 26-12-05| 0.57| float as a 4-byte type: tag f, LOADF/STOREF, LOADGF/STOREGF, GINITF,     | cla
+ *         |     | FROUND; stores, casts and return round to single precision               |
+ * 26-12-05| 0.58| Structure assignment through a pointer or an index copies the structure  | cla
  *         |     | (KNOWN_BUGS 22)                                                          |
+ * 26-12-05| 0.59| LP64: argument and return buffers of structures rounded up to 8 bytes    | cla
+ *         |     | (aligned x-register loads; a 4-byte structure by value crashed qcir in   |
+ *         |     | the ARM64 guest)                                                         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -44,7 +69,7 @@
    funcdef comes LAST: for "static void fatal(...)" plainGlobalDecl fails only
    at the "(" after the name, and the ordered choice correctly falls back to
    this alternative. */
-program   = { globalDecl | structDecl | unionDecl | typedefDecl | enumDecl | externDecl | funcdef | defosDecl | defmodulEntryDecl | defmodulDecl } .
+program   = { globalDecl | structDecl | unionDecl | typedefDecl | enumDecl | externDecl | funcdef | defosDecl | defmodelDecl | defmodulEntryDecl | defmodulDecl } .
 
 /* Module definition (see docs/SYSTEM_INTERFACE.md sections 2/3). This step
    covers only NAME/EDITION/STACK/ATTR and TYPE PROG/SYSTEM/NOOS -- pure
@@ -132,6 +157,14 @@ defmodulUnknown   = ident .
    space, exactly as qcpp already does when passing it through. */
 defosDecl = "#defos" defosArg .
 defosArg  = ident .
+
+/* Data model of the target (2026-12-05). qcc puts "#defmodel LP64" in front of
+   the preprocessed source when qcc.conf says datamodel=LP64 (Q9-ARM64): long is
+   then 64 bits wide, structures get their real alignment, and calls carry a type
+   signature (see docs/IR_OPCODES.md). Without the directive the model is ILP32,
+   as before; the IR for 68k and x86 does not change. */
+defmodelDecl = "#defmodel" defmodelArg .
+defmodelArg  = ident .
 
 /* Calling convention prefix for functions (phase 5, see
    docs/SYSTEM_INTERFACE.md section 4). Four conventions plus a system call
@@ -379,7 +412,11 @@ staticKw  = "static" .
    produce unused garbage. tc_globalend recognizes/decodes the literal
    itself by scanning the raw text (see there), just as for
    globalNumber/globalBool. */
-globalInit = globalValue | initList | globalStringInit .
+globalInit = globalValue | initList | globalStringInit | globalAddrInit .
+/* Address constant (2026-12-05): "&v", "&t[3]", an array name or a function name as the
+   initializer of a global pointer. Read from the raw text by tcGlobalOne, like the other forms;
+   supported in LP64 (Q9-ARM64) so far. */
+globalAddrInit = [ "&" ] ident [ "[" constSize "]" ] .
 globalStringInit = "\042" { character } "\042" .
 /* Array size as a constant expression ("char buf[64 + 40];") -- common
    in C and used 16 times in the bootstrap target. The expression is
@@ -1257,7 +1294,9 @@ ident     = letter { letter | digit } .
 /* Integer suffixes are part of the C token, not a separate identifier.  Keep
    them in the number rule so forms such as 42UL and 0x10L are accepted. */
 number    = ( hexNumber | decNumber ) [ integerSuffix ] .
-integerSuffix = "u" "l" | "U" "L" | "l" "u" | "L" "U" | "u" | "U" | "l" | "L" .
+/* "LL"/"ULL" (2026-12-05, KNOWN_BUGS 28): longest forms first, PEG takes the first match. */
+integerSuffix = "u" "l" "l" | "U" "L" "L" | "l" "l" "u" | "L" "L" "U" | "u" "l" | "U" "L"
+              | "l" "l" | "L" "L" | "l" "u" | "L" "U" | "u" | "U" | "l" | "L" .
 hexNumber = "0" hexMark hexDigit { hexDigit } .
 hexMark   = "x" | "X" .
 hexDigit  = digit | "a"~"f" | "A"~"F" .

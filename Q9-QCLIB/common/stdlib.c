@@ -3,9 +3,11 @@
  *
  * Description: Number conversion and absolute values of stdlib.h, shared by all CPUs: strtol,
  *              strtoul, atoi, atol, abs, labs. The 68k library keeps its own assembler versions
- *              of atoi, atol, abs and labs and takes only strtol and strtoul from here.
+ *              of atoi, atol, abs and labs and takes only strtol and strtoul from here: its
+ *              build defines QCLIB_ASM_ATOI_ABS, which leaves those four out, so their names
+ *              are defined only once in the library.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -15,6 +17,7 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-02| 0.10| Initial version: strtol from the 68k qs_tol (C89 end pointer, overflow   | cla
  *         |     | clamp), strtoul now unsigned, atoi/atol/abs/labs from the x86 stdlib.c   |
+ * 26-12-06| 0.11| QCLIB_ASM_ATOI_ABS leaves out atoi/atol/abs/labs (68k, real names)      | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #define Q9_LONG_MAX  2147483647
@@ -191,6 +194,7 @@ unsigned long strtoul(char *s, char **end, int base)
 	return value;
 }
 
+#ifndef QCLIB_ASM_ATOI_ABS
 /*-------------------------------------------------------------------------------------------------
  * Function:    atoi
  * Description: Convert a decimal string to int.
@@ -238,3 +242,4 @@ long labs(long value)
 		return -value;
 	return value;
 }
+#endif /* QCLIB_ASM_ATOI_ABS */

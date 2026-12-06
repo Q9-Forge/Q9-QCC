@@ -30,11 +30,10 @@ The public headers stay in `Q9-DEFS/include`.
   groups
   follow one by one, each checked on 68k against the golden files and the host C library.
 - On 68k, programs call the library through the register ABI (arguments in `d0`, `d1`, then
-  on the stack). A C function of `common/` is therefore reached through a small assembler
-  adapter. `68k/adapters.list` names the functions and their argument counts,
-  `68k/tools/gen_adapters.py` writes `68k/src/adp_<group>.a` from it (the files are committed,
-  because the native build on Q9 has no Python), and `make test` checks that they are up to
-  date. The library block of `68k/q9makefile` is written by `68k/tools/gen_q9makefile_block.py`
+  on the stack). `qir68k` enters every function with this convention (its only mode since step 8 of
+  `docs/PLAN_REGISTER_ABI.md`), so the C files of `common/` and `68k/src` export every function
+  under its own name and programs call it directly; the former generated adapters (`adapters.list`, `gen_adapters.py`,
+  `src/adp_*.a`) are gone. The library block of `68k/q9makefile` is written by `68k/tools/gen_q9makefile_block.py`
   from the member order of the Makefile.
 
 ## Build

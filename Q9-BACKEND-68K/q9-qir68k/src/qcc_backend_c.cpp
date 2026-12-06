@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.66
+ * Version:     0.75
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -29,6 +29,31 @@
  * 26-12-05| 0.64| Stream function bodies from the IR file                                  | luc
  * 26-12-05| 0.65| Avoid position queries inside functions and preserve diagnostics         | luc
  * 26-12-05| 0.66| Use fixed-width integer types in the backend                           | luc
+ * 26-12-05| 0.67| Signed and unsigned char/short (KNOWN_BUGS 15): tags C (signed char) and | cla
+ *         |     | H (unsigned short), h and C load sign-extended;                          |
+ *         |     | LOADCS/LOADLHU/LOADGCS/LOADGHU, NARROWCS/NARROWHU                        |
+ * 26-12-05| 0.68| float as a 4-byte type: tag f (fmove.s), LOADF/STOREF, LOADGF/STOREGF,   | cla
+ *         |     | GINITF, FROUND                                                           |
+ * 26-12-06| 0.69| LOADIDX/STOREIDX admit the tags C and H; the kept value of a signed      | cla
+ *         |     | narrow store is sign-extended                                            |
+ * 26-12-06| 0.70| Option -regabi: every function is entered with the register convention  | ada
+ *         |     | of CALLEXT (d0/d1 window, rest on the stack, callee keeps d1-d7/a0-a4),  |
+ *         |     | names without tc_, no main wrapper; the default output is unchanged      |
+ * 26-12-06| 0.71| -regabi, variadic functions (step 3): named parameters in the d0:d1      | ada
+ *         |     | window, every "..." argument on the stack, VAARG ascends from the first  |
+ *         |     | of them; CALLEXT keeps its window over all arguments until step 5        |
+ * 26-12-06| 0.72| CALLEXT/CALLEXTP/CALLEXTD: the d0:d1 window covers only the fixedCount   | ada
+ *         |     | named arguments, every "..." argument goes on the stack (step 5), in    |
+ *         |     | the default mode and with -regabi; tc_extcall_tmp grows from 32 to 64    |
+ *         |     | bytes, because a printf call now has every argument after the format    |
+ *         |     | on the stack                                                             |
+ * 26-12-06| 0.73| long long opcodes moved from emitIR() into emitQuadOp(): the qir68k      | ada
+ *         |     | self-translated with -regabi broke the word branch reach of emitIR()     |
+ * 26-12-06| 0.74| Register convention is the only mode (step 8): option -regabi, the old   | cla
+ *         |     | stack entry, the tc_ prefix of function names, the native main wrapper   |
+ *         |     | and the d0/d1 copy of the old indirect call removed                      |
+ * 26-12-06| 0.75| Merge #67 (4-byte float, C/H) with register convention: functionUsesFpu  | isa
+ *         |     | also covers LOADF/STOREF/LOADGF/STOREGF/FROUND and tag "f"               |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -139,6 +164,17 @@ typedef struct {
 	   VAREVERSE (see tc_call in qcc.lextab). */
 	int isVariadic;
 	char convention[CONV_LEN];
+	/* Register convention (docs/ABI_68K.md, the only mode since step 8 of
+	   docs/PLAN_REGISTER_ABI.md): regAbi is 1 when the function is entered with it, which is
+	   every function of the default and the driver convention; interrupt, trap and naked
+	   functions keep their own entry and the stack layout of their parameters. regArgs is the
+	   number of leading parameters that arrive in d0/d1 and get a frame slot of their own. For
+	   a variadic function only the named parameters count (nargs is their number), so regArgs
+	   is at most 2 there as well and every "..." argument stays on the stack. Both are 0 for
+	   interrupt, trap and naked functions. */
+	int regAbi;
+	int regArgs;
+	int usesFpu;  /* the body touches fp0/fp1, so the register entry saves them as well */
 } Function;
 
 typedef struct {
@@ -407,6 +443,47 @@ static int trampolineMode = 0;
    qcc_backend_peephole.c. Independent of -native/-largedata/-remotedata, it
    operates purely on the output file. */
 static int peepholeMode = 0;
+/* Register convention (rules in docs/ABI_68K.md; introduced behind the option -regabi in step 2
+   of docs/PLAN_REGISTER_ABI.md, the only mode since step 8): every function of this file is
+   entered with the register convention that CALLEXT uses for the library. The IR carries every
+   internal argument as one 4-byte slot (a double travels boxed, as the address of a buffer), so
+   the window of an internal call is simply: argument 1 in d0, argument 2 in d1, every further
+   one on the stack, the first of them at the lowest address. The callee keeps every register
+   except d0 (section 2 of the ABI description). Function labels are the plain C names (as in
+   the reference system), PUSHFN gives the function itself, and main is entered like every other
+   function, so the native C runtime calls it directly. */
+#define REGABI_WINDOW_ARGS   2   /* 4-byte arguments that fit into the d0:d1 window */
+#define REGABI_SAVE_REGS     "d1-d7/a0-a4"
+#define REGABI_SAVE_BYTES    48  /* 12 long registers saved by REGABI_SAVE_REGS */
+#define EXTCALL_TMP_BYTES    64  /* size of tc_extcall_tmp: stack bytes of one CALLEXT */
+#define REGABI_FPSAVE_BYTES  24  /* fp0/fp1 in extended format, 12 bytes each */
+#define FUNC_PREFIX          ""  /* assembler prefix of a QCC function name: the plain C name */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    isRegisterName
+ * Description: Check whether a name is spelled like a 68k register (d0-d7, a0-a7, fp0-fp7, sp, pc,
+ *              sr, ccr, usp, vbr, ...), in any mix of upper and lower case, as the assembler
+ *              accepts register names case-insensitively. Function labels carry no prefix, so such
+ *              a function name would turn "bsr d4" into a register operand; the backend rejects it.
+ * Parameter:   const char* name                      source name
+ * Return:      int                                   1 for a register name
+ *-------------------------------------------------------------------------------------------------*/
+static int isRegisterName(const char* name) {
+	static const char* const special[] = {
+		"sp", "pc", "sr", "ccr", "usp", "ssp", "msp", "isp", "vbr", "sfc", "dfc", "cacr", "caar",
+		"fpcr", "fpsr", "fpiar", NULL
+	};
+	char low[8];
+	size_t n = strlen(name);
+	size_t i;
+	if (n >= sizeof(low)) return 0;
+	for (i = 0; i <= n; i++)
+		low[i] = (name[i] >= 'A' && name[i] <= 'Z') ? (char)(name[i] - 'A' + 'a') : name[i];
+	if ((low[0] == 'd' || low[0] == 'a') && low[1] >= '0' && low[1] <= '7' && low[2] == '\0') return 1;
+	if (low[0] == 'f' && low[1] == 'p' && low[2] >= '0' && low[2] <= '7' && low[3] == '\0') return 1;
+	for (i = 0; special[i] != NULL; i++)
+		if (strcmp(low, special[i]) == 0) return 1;
+	return 0;
+}
 /* QCC-DEFMODUL phase 4 (2026-11-10): driver/manager modules. MODHEADER and
    DISPATCHTAB are evaluated; implemented only in the -native format
    (psect). */
@@ -464,7 +541,7 @@ static const char* framePtr(void) { return nativeMode ? "a5" : "a6"; }
  * Description: Build the assembler name of a QCC symbol: prefix + name, for static symbols with
  *              the per-file psect suffix.
  * Parameter:   char* buf                             receives the name
- *              const char* prefix                    symbol prefix such as "tc_" or "tc_g_"
+ *              const char* prefix                    symbol prefix such as "" or "tc_g_"
  *              const char* name                      source name
  *              int isStatic                          1 for a static symbol
  * Return:      char*                                 buf
@@ -813,7 +890,8 @@ static void emitCall(FILE* out, const char* asmName, int tableOffset, int* seria
  *-------------------------------------------------------------------------------------------------*/
 static int isNumWord(const char* w) {
 	return strcmp(w, "i") == 0 || strcmp(w, "u") == 0 || strcmp(w, "c") == 0 || strcmp(w, "b") == 0 ||
-	       strcmp(w, "h") == 0 || strcmp(w, "p") == 0 || strcmp(w, "d") == 0 || strcmp(w, "q") == 0;
+	       strcmp(w, "h") == 0 || strcmp(w, "p") == 0 || strcmp(w, "d") == 0 || strcmp(w, "q") == 0 ||
+	       strcmp(w, "C") == 0 || strcmp(w, "H") == 0 || strcmp(w, "f") == 0;
 }
 
 /* Byte size of a type tag for LOAD/STORE width and pointer/index scaling
@@ -827,8 +905,8 @@ static int isNumWord(const char* w) {
  * Return:      int                                   size in bytes
  *-------------------------------------------------------------------------------------------------*/
 static int tagSize(const char* w) {
-	if (strcmp(w, "c") == 0 || strcmp(w, "b") == 0) return 1;
-	if (strcmp(w, "h") == 0) return 2;
+	if (strcmp(w, "c") == 0 || strcmp(w, "C") == 0 || strcmp(w, "b") == 0) return 1;
+	if (strcmp(w, "h") == 0 || strcmp(w, "H") == 0) return 2;
 	/* 'd' = double, 8 bytes (2026-09-16). A double always lives as a BLOCK,
 	   never in a slot -- see docs/FLOAT_IR_ENTWURF_de.md. */
 	if (strcmp(w, "d") == 0) return 8;
@@ -838,6 +916,13 @@ static int tagSize(const char* w) {
 	   everywhere tagSize() determines the element distance. */
 	if (strcmp(w, "q") == 0) return 8;
 	return 4;
+}
+/* Sign extension after a zero-extending 1- or 2-byte load into d0 (KNOWN_BUGS 15): 'C' signed
+   char and 'h' short are signed, 'c' char/unsigned char and 'H' unsigned short are not.
+   ext.w + ext.l instead of extb.l, which the 68000 does not have. */
+static void emitLoadSignExt(FILE* out, const char* w) {
+	if (strcmp(w, "C") == 0) fputs("\text.w\td0\n\text.l\td0\n", out);
+	else if (strcmp(w, "h") == 0) fputs("\text.l\td0\n", out);
 }
 /* Shift amount for lsl.l/asr.l scaling in pointer arithmetic/indexing:
    Byte 1x (no shift), word 2x, long 4x. */
@@ -972,7 +1057,9 @@ static int scanFrameInstruction(const char* op, int line, int index) {
 	int isArray = strcmp(op, "LARRAY") == 0;
 	if (!isArray && strcmp(op, "LOADL") != 0 && strcmp(op, "STOREL") != 0 &&
 		strcmp(op, "LOADC") != 0 && strcmp(op, "STOREC") != 0 &&
+		strcmp(op, "LOADCS") != 0 && strcmp(op, "STORECS") != 0 &&
 		strcmp(op, "LOADLH") != 0 && strcmp(op, "STORELH") != 0 &&
+		strcmp(op, "LOADLHU") != 0 && strcmp(op, "STORELHU") != 0 &&
 		strcmp(op, "LOADP") != 0 && strcmp(op, "STOREP") != 0 &&
 		strcmp(op, "ADDRL") != 0 && strcmp(op, "VASTART") != 0 &&
 		strcmp(op, "VAARG") != 0) return 0;
@@ -1166,7 +1253,8 @@ static void collectGlobals(void) {
 			if (!found) fatal("GINITADDR for unknown global variable");
 			continue;
 		}
-		if (strcmp(insP->op, "GINIT") == 0) {
+		/* GINITF: a float initial value, one 32-bit IEEE single bit pattern (2026-12-05) */
+		if (strcmp(insP->op, "GINIT") == 0 || strcmp(insP->op, "GINITF") == 0) {
 			int found = 0;
 			if (insP->argc != 3) fatal("invalid GINIT");
 			gi = findGlobal(insP->args[0]);
@@ -1191,7 +1279,8 @@ static void collectGlobals(void) {
 					   the supported subset. The intermediate pointer is the idiom used
 					   throughout this file. */
 					initP = globals[gi].init;
-					initP[idx] = number(insP->args[2], insP->line);
+					if (strcmp(insP->op, "GINITF") == 0) initP[idx] = (int)(uint32_t)strtoul(insP->args[2], 0, 10);
+					else initP[idx] = number(insP->args[2], insP->line);
 					if (globals[gi].elemSize == 1) initP[idx] &= 255;
 					else if (globals[gi].elemSize == 2) initP[idx] &= 65535;
 					globals[gi].hasGinit = 1;
@@ -1379,9 +1468,13 @@ static void emitDriverEntry(FILE* out, const Function* fn, const char* asmName) 
 	if (fn->nargs > 4) fatal("modul driver: at most four parameters (a1, a2, d0, d2)");
 	mangledName(stub, "tc_drv_", fn->name, fn->isStatic);
 	fprintf(out, "%s:\tmovem.l\td2-d7/a2-a4,-(a7)\n", stub);
-	for (k = 0; k < fn->nargs; k++) fprintf(out, "\tmove.l\t%s,-(a7)\n", src[k]);
+	/* register convention: parameters 3 and 4 on the stack (pushed right to left, before d0 is
+	   overwritten), parameter 1 in d0 and parameter 2 in d1 */
+	for (k = fn->nargs - 1; k >= REGABI_WINDOW_ARGS; k--) fprintf(out, "\tmove.l\t%s,-(a7)\n", src[k]);
+	if (fn->nargs >= 2) fprintf(out, "\tmove.l\t%s,d1\n", src[1]);
+	if (fn->nargs >= 1) fprintf(out, "\tmove.l\t%s,d0\n", src[0]);
 	fprintf(out, "\tbsr\t%s\n", asmName);
-	if (fn->nargs > 0) fprintf(out, "\tlea\t%d(a7),a7\n", fn->nargs * 4);
+	if (fn->nargs > REGABI_WINDOW_ARGS) fprintf(out, "\tlea\t%d(a7),a7\n", (fn->nargs - REGABI_WINDOW_ARGS) * 4);
 	fputs("\tmove.w\td0,d1\n\tmovem.l\t(a7)+,d2-d7/a2-a4\n\ttst.l\td0\n", out);
 	fprintf(out, "\tbne.s\t%s_err\n\tandi\t#$fe,ccr\n\trts\n", stub);
 	fprintf(out, "%s_err:\n\tori\t#1,ccr\n\trts\n\n", stub);
@@ -1428,7 +1521,7 @@ static void collectFunctions(void) {
 	for (i = 0; i < irCount; i++) {
 		Instr* insP = irAt(i);
 		if (strcmp(insP->op, "Q9SRC") == 0) continue;
-		if (strcmp(insP->op, "GLOBAL") == 0 || strcmp(insP->op, "GARRAY") == 0 || strcmp(insP->op, "GINIT") == 0 || strcmp(insP->op, "GINITD") == 0 || strcmp(insP->op, "GINITQ") == 0 || strcmp(insP->op, "GINITAT") == 0 || strcmp(insP->op, "GINITADDR") == 0) {
+		if (strcmp(insP->op, "GLOBAL") == 0 || strcmp(insP->op, "GARRAY") == 0 || strcmp(insP->op, "GINIT") == 0 || strcmp(insP->op, "GINITD") == 0 || strcmp(insP->op, "GINITF") == 0 || strcmp(insP->op, "GINITQ") == 0 || strcmp(insP->op, "GINITAT") == 0 || strcmp(insP->op, "GINITADDR") == 0) {
 			/* Allowed before the first function (true globals), inside an open
 			   function (static locals), and between functions since 2026-08-10.
 			   C permits declarations and functions to be mixed freely; collectGlobals
@@ -1582,7 +1675,8 @@ static void collectExterns(void) {
  * Return:      int                                   offset in bytes below the frame pointer
  *-------------------------------------------------------------------------------------------------*/
 static int arrayOffset(const Function* fn, int wanted, int* elemSize, int line) {
-	int offset = fn->locals * 4;
+	/* the slots of the register parameters (regArgs) lie above the locals */
+	int offset = (fn->regArgs + fn->locals) * 4;
 	int k;
 	char msg[200];
 	for (k = fn->first; k < fn->last; k++) {
@@ -1607,6 +1701,39 @@ static int arrayOffset(const Function* fn, int wanted, int* elemSize, int line) 
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    paramOffset
+ * Description: Return the frame-pointer offset of a parameter slot. Register convention: the
+ *              parameters that came in d0/d1 live in frame slots at -4, -8; the stack parameters
+ *              ascend from 8, the first one at the lowest address, as the reference system
+ *              passes them. Interrupt, trap and naked functions (regAbi 0) take every parameter
+ *              from the stack: descending from 8 (ascending for a variadic function).
+ * Parameter:   const Function* fn                    function
+ *              int slotN                             parameter number, 0 .. nargs-1
+ * Return:      int                                   offset relative to the frame pointer
+ *-------------------------------------------------------------------------------------------------*/
+static int paramOffset(const Function* fn, int slotN) {
+	if (fn->regAbi && slotN < fn->regArgs) return -4 * (slotN + 1);
+	/* ascending for every function, a variadic one included */
+	if (fn->regAbi) return 8 + 4 * (slotN - fn->regArgs);
+	if (fn->isVariadic) return 8 + 4 * slotN;
+	return 8 + 4 * (fn->nargs - 1 - slotN);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vaArgBase
+ * Description: Return the frame-pointer offset that VAARG adds to 4 * slot index. The named
+ *              parameters that came in d0/d1 have no stack slot; the first stack slot (8)
+ *              belongs to slot index regArgs, so the base moves down by 4 * regArgs.
+ *              The first "..." argument (slot index nargs) then lies right behind the last named
+ *              stack parameter, or at 8 when every named parameter came in a register.
+ * Parameter:   const Function* fn                    variadic function
+ * Return:      int                                   offset relative to the frame pointer
+ *-------------------------------------------------------------------------------------------------*/
+static int vaArgBase(const Function* fn) {
+	return 8 - 4 * fn->regArgs;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    slotAddress
  * Description: Format the frame-pointer-relative address of a parameter or local slot; ascending
  *              order for variadic functions.
@@ -1624,15 +1751,14 @@ static void slotAddress(char* out, int slotN, const Function* fn, int line) {
 		   parameter) thus ALWAYS lies at 8(a6), regardless of the (variable)
 		   total number of arguments at a concrete call site; VAARG relies on
 		   exactly that (slot index * 4 + 8). */
-		if (fn->isVariadic) sprintf(out, "%d(%s)", 8 + 4 * slotN, framePtr());
-		else sprintf(out, "%d(%s)", 8 + 4 * (fn->nargs - 1 - slotN), framePtr());
+		sprintf(out, "%d(%s)", paramOffset(fn, slotN), framePtr());
 		return;
 	}
 	if (slotN >= fn->nargs + fn->locals) {
 		sprintf(msg, "IR line %d: slot outside the frame", line);
 		fatal(msg);
 	}
-	sprintf(out, "%d(%s)", -4 * (slotN - fn->nargs + 1), framePtr());
+	sprintf(out, "%d(%s)", -4 * (fn->regArgs + slotN - fn->nargs + 1), framePtr());
 }
 
 /* ---------------------------------------------------------------------
@@ -1902,16 +2028,20 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 	} else if (strcmp(op, "STOREL") == 0 && insP->argc == 1) {
 		slotAddress(addrBuf, number(insP->args[0], insP->line), fn, insP->line);
 		fprintf(out, "\tmove.l\t(a7)+,%s\n", addrBuf);
-	} else if (strcmp(op, "LOADC") == 0 && insP->argc == 1) {
+	} else if ((strcmp(op, "LOADC") == 0 || strcmp(op, "LOADCS") == 0) && insP->argc == 1) {
 		slotAddress(addrBuf, number(insP->args[0], insP->line), fn, insP->line);
-		fprintf(out, "\tmoveq\t#0,d0\n\tmove.b\t%s,d0\n\tmove.l\td0,-(a7)\n", addrBuf);
-	} else if (strcmp(op, "STOREC") == 0 && insP->argc == 1) {
+		fprintf(out, "\tmoveq\t#0,d0\n\tmove.b\t%s,d0\n", addrBuf);
+		if (strcmp(op, "LOADCS") == 0) emitLoadSignExt(out, "C");
+		fputs("\tmove.l\td0,-(a7)\n", out);
+	} else if ((strcmp(op, "STOREC") == 0 || strcmp(op, "STORECS") == 0) && insP->argc == 1) {
 		slotAddress(addrBuf, number(insP->args[0], insP->line), fn, insP->line);
 		fprintf(out, "\tmove.l\t(a7)+,d0\n\tmove.b\td0,%s\n", addrBuf);
-	} else if (strcmp(op, "LOADLH") == 0 && insP->argc == 1) {
+	} else if ((strcmp(op, "LOADLH") == 0 || strcmp(op, "LOADLHU") == 0) && insP->argc == 1) {
 		slotAddress(addrBuf, number(insP->args[0], insP->line), fn, insP->line);
-		fprintf(out, "\tmoveq\t#0,d0\n\tmove.w\t%s,d0\n\tmove.l\td0,-(a7)\n", addrBuf);
-	} else if (strcmp(op, "STORELH") == 0 && insP->argc == 1) {
+		fprintf(out, "\tmoveq\t#0,d0\n\tmove.w\t%s,d0\n", addrBuf);
+		if (strcmp(op, "LOADLH") == 0) emitLoadSignExt(out, "h");
+		fputs("\tmove.l\td0,-(a7)\n", out);
+	} else if ((strcmp(op, "STORELH") == 0 || strcmp(op, "STORELHU") == 0) && insP->argc == 1) {
 		slotAddress(addrBuf, number(insP->args[0], insP->line), fn, insP->line);
 		fprintf(out, "\tmove.l\t(a7)+,d0\n\tmove.w\td0,%s\n", addrBuf);
 	} else if (strcmp(op, "LOADP") == 0 && insP->argc == 1) {
@@ -1949,7 +2079,9 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		   a real address via slotAddress(). "last" is the last named parameter
 		   (slot last); thanks to VAREVERSE + the slotAddress() reversal the
 		   first variadic value ALWAYS lies at slot last+1. Both values
-		   (apSlot, lastSlot) are literal constants from the IR. */
+		   (apSlot, lastSlot) are literal constants from the IR. The register
+		   convention keeps the slot index as well; only the base address in VAARG
+		   moves (see vaArgBase()). */
 		int apSlot = number(insP->args[0], insP->line);
 		int lastSlot = number(insP->args[1], insP->line);
 		slotAddress(addrBuf, apSlot, fn, insP->line);
@@ -1968,8 +2100,8 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		const char* argTag = insP->args[1];
 		char tag = argTag[0];
 		slotAddress(addrBuf, apSlot, fn, insP->line);
-		fprintf(out, "\tmove.l\t%s,d0\n\tlea\t8(%s),a0\n\tlsl.l\t#2,d0\n\tadda.l\td0,a0\n",
-			addrBuf, framePtr());
+		fprintf(out, "\tmove.l\t%s,d0\n\tlea\t%d(%s),a0\n\tlsl.l\t#2,d0\n\tadda.l\td0,a0\n",
+			addrBuf, vaArgBase(fn), framePtr());
 		if (tag == 'd') {
 			fprintf(out, "\tmove.l\t(a0),a0\n\tfmove.d\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n");
 		} else {
@@ -2025,11 +2157,15 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		   instead of fmove.d. d2/d3 (instead of d0/d1) hold HI/LO across the
 		   address computation, which itself touches only a0/d1. */
 		int isQ = strcmp(insP->args[2], "q") == 0;
-		if (strcmp(insP->args[2], "i") != 0 && strcmp(insP->args[2], "p") != 0 &&
+		/* 'f' float (2026-12-05): four bytes in memory (fmove.s), a double on the stack */
+		int isF = strcmp(insP->args[2], "f") == 0;
+		/* 'C' signed char and 'H' unsigned short (KNOWN_BUGS 15) are admitted like 'c'/'h'. */
+		if (strcmp(insP->args[2], "i") != 0 && strcmp(insP->args[2], "p") != 0 && !isF &&
 		    strcmp(insP->args[2], "h") != 0 && strcmp(insP->args[2], "c") != 0 &&
+		    strcmp(insP->args[2], "H") != 0 && strcmp(insP->args[2], "C") != 0 &&
 		    strcmp(insP->args[2], "b") != 0 && !isD && !isQ) fatal("unknown array type");
 		if (strcmp(op, "STOREIDX") == 0 || keepValue) {
-			if (isD) fputs("\tfmove.d\t(a7)+,fp0\n", out);
+			if (isD || isF) fputs("\tfmove.d\t(a7)+,fp0\n", out);
 			else if (isQ) fputs("\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n", out);
 			else fputs("\tmove.l\t(a7)+,d0\n", out);
 		}
@@ -2049,21 +2185,27 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		fputs("\tadd.l\td1,a0\n", out);
 		if (strcmp(op, "LOADIDX") == 0) {
 			if (isD) fputs("\tfmove.d\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
+			else if (isF) fputs("\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
 			else if (isQ) fputs("\tmove.l\t(a0),d0\n\tmove.l\t4(a0),d1\n\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
 			else {
 				if (elemSize == 4) fputs("\tmove.l\t(a0),d0\n", out);
-				else fprintf(out, "\tmoveq\t#0,d0\n\tmove.%c\t(a0),d0\n", tagSuffix(elemSize));
+				else { fprintf(out, "\tmoveq\t#0,d0\n\tmove.%c\t(a0),d0\n", tagSuffix(elemSize)); emitLoadSignExt(out, insP->args[2]); }
 				fputs("\tmove.l\td0,-(a7)\n", out);
 			}
 		} else if (isD) {
 			fputs("\tfmove.d\tfp0,(a0)\n", out);
 			if (keepValue) fputs("\tfmove.d\tfp0,-(a7)\n", out);
+		} else if (isF) {
+			fputs("\tfmove.s\tfp0,(a0)\n", out);
+			if (keepValue) fputs("\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
 		} else if (isQ) {
 			fputs("\tmove.l\td2,(a0)\n\tmove.l\td3,4(a0)\n", out);
 			if (keepValue) fputs("\tmove.l\td3,-(a7)\n\tmove.l\td2,-(a7)\n", out);
 		} else {
 			if (elemSize == 1 && keepValue) fputs("\tand.l\t#$ff,d0\n", out);
 			else if (elemSize == 2 && keepValue) fputs("\tand.l\t#$ffff,d0\n", out);
+			/* The kept value is the stored element: signed tags extend again. */
+			if (elemSize < 4 && keepValue) emitLoadSignExt(out, insP->args[2]);
 			fprintf(out, "\tmove.%c\td0,(a0)\n", tagSuffix(elemSize));
 			if (keepValue) fputs("\tmove.l\td0,-(a7)\n", out);
 		}
@@ -2083,26 +2225,30 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		fputs("\tmove.l\t(a7)+,d0\n", out);
 		emitLeaGlobal(out, gidx, "a0");
 		fputs("\tmove.l\td0,(a0)\n", out);
-	} else if (strcmp(op, "LOADGC") == 0 && insP->argc == 1) {
+	} else if ((strcmp(op, "LOADGC") == 0 || strcmp(op, "LOADGCS") == 0) && insP->argc == 1) {
 		int gidx = findGlobal(insP->args[0]); char gAsmName[NAME_LEN + 40];
 		if (gidx < 0) { sprintf(msg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(msg); }
 		mangledName(gAsmName, "tc_g_", insP->args[0], globals[gidx].isStatic);
-		if (largeDataMode || globalInDataArea(gidx)) { emitLeaGlobal(out, gidx, "a0"); fputs("\tmoveq\t#0,d0\n\tmove.b\t(a0),d0\n\tmove.l\td0,-(a7)\n", out); }
-		else fprintf(out, "\tmoveq\t#0,d0\n\tmove.b\t%s(pc),d0\n\tmove.l\td0,-(a7)\n", gAsmName);
-	} else if (strcmp(op, "STOREGC") == 0 && insP->argc == 1) {
+		if (largeDataMode || globalInDataArea(gidx)) { emitLeaGlobal(out, gidx, "a0"); fputs("\tmoveq\t#0,d0\n\tmove.b\t(a0),d0\n", out); }
+		else fprintf(out, "\tmoveq\t#0,d0\n\tmove.b\t%s(pc),d0\n", gAsmName);
+		if (strcmp(op, "LOADGCS") == 0) emitLoadSignExt(out, "C");
+		fputs("\tmove.l\td0,-(a7)\n", out);
+	} else if ((strcmp(op, "STOREGC") == 0 || strcmp(op, "STOREGCS") == 0) && insP->argc == 1) {
 		int gidx = findGlobal(insP->args[0]); char gAsmName[NAME_LEN + 40];
 		if (gidx < 0) { sprintf(msg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(msg); }
 		mangledName(gAsmName, "tc_g_", insP->args[0], globals[gidx].isStatic);
 		fputs("\tmove.l\t(a7)+,d0\n", out);
 		emitLeaGlobal(out, gidx, "a0");
 		fputs("\tmove.b\td0,(a0)\n", out);
-	} else if (strcmp(op, "LOADGH") == 0 && insP->argc == 1) {
+	} else if ((strcmp(op, "LOADGH") == 0 || strcmp(op, "LOADGHU") == 0) && insP->argc == 1) {
 		int gidx = findGlobal(insP->args[0]); char gAsmName[NAME_LEN + 40];
 		if (gidx < 0) { sprintf(msg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(msg); }
 		mangledName(gAsmName, "tc_g_", insP->args[0], globals[gidx].isStatic);
-		if (largeDataMode || globalInDataArea(gidx)) { emitLeaGlobal(out, gidx, "a0"); fputs("\tmoveq\t#0,d0\n\tmove.w\t(a0),d0\n\tmove.l\td0,-(a7)\n", out); }
-		else fprintf(out, "\tmoveq\t#0,d0\n\tmove.w\t%s(pc),d0\n\tmove.l\td0,-(a7)\n", gAsmName);
-	} else if (strcmp(op, "STOREGH") == 0 && insP->argc == 1) {
+		if (largeDataMode || globalInDataArea(gidx)) { emitLeaGlobal(out, gidx, "a0"); fputs("\tmoveq\t#0,d0\n\tmove.w\t(a0),d0\n", out); }
+		else fprintf(out, "\tmoveq\t#0,d0\n\tmove.w\t%s(pc),d0\n", gAsmName);
+		if (strcmp(op, "LOADGH") == 0) emitLoadSignExt(out, "h");
+		fputs("\tmove.l\td0,-(a7)\n", out);
+	} else if ((strcmp(op, "STOREGH") == 0 || strcmp(op, "STOREGHU") == 0) && insP->argc == 1) {
 		int gidx = findGlobal(insP->args[0]); char gAsmName[NAME_LEN + 40];
 		if (gidx < 0) { sprintf(msg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(msg); }
 		mangledName(gAsmName, "tc_g_", insP->args[0], globals[gidx].isStatic);
@@ -2129,7 +2275,14 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		/* 2026-09-09: byte flag (bool) -> elemSize (1/2/4). */
 		int elemSize = tagSize(insP->args[0]);
 		int keepValue = strcmp(op, "STOREINDKEEP") == 0;
-		if (strcmp(op, "LOADIND") == 0) {
+		if (strcmp(insP->args[0], "f") == 0) {
+			/* float through a pointer (2026-12-05): four bytes, a double on the stack */
+			if (strcmp(op, "LOADIND") == 0) fputs("\tmove.l\t(a7)+,a0\n\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
+			else {
+				fputs("\tfmove.d\t(a7)+,fp0\n\tmove.l\t(a7)+,a0\n\tfmove.s\tfp0,(a0)\n", out);
+				if (keepValue) fputs("\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
+			}
+		} else if (strcmp(op, "LOADIND") == 0) {
 			fputs("\tmove.l\t(a7)+,a0\n", out);
 			if (elemSize == 8 && strcmp(insP->args[0], "q") == 0) {
 				/* long long THROUGH A POINTER (2026-09-23): the same necessity as in
@@ -2151,7 +2304,7 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 				fputs("\tfmove.d\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
 			} else {
 				if (elemSize == 4) fputs("\tmove.l\t(a0),d0\n", out);
-				else fprintf(out, "\tmoveq\t#0,d0\n\tmove.%c\t(a0),d0\n", tagSuffix(elemSize));
+				else { fprintf(out, "\tmoveq\t#0,d0\n\tmove.%c\t(a0),d0\n", tagSuffix(elemSize)); emitLoadSignExt(out, insP->args[0]); }
 				fputs("\tmove.l\td0,-(a7)\n", out);
 			}
 		} else if (elemSize == 8 && strcmp(insP->args[0], "q") == 0) {
@@ -2169,6 +2322,7 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 			fprintf(out, "\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,a0\n\tmove.%c\td0,(a0)\n", tagSuffix(elemSize));
 			if (elemSize == 1 && keepValue) fputs("\tand.l\t#$ff,d0\n", out);
 			else if (elemSize == 2 && keepValue) fputs("\tand.l\t#$ffff,d0\n", out);
+			if (elemSize < 4 && keepValue) emitLoadSignExt(out, insP->args[0]);
 			if (keepValue) fputs("\tmove.l\td0,-(a7)\n", out);
 		}
 	} else if ((strcmp(op, "PADD") == 0 || strcmp(op, "PSUB") == 0) && insP->argc == 1) {
@@ -2222,6 +2376,172 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    emitFloatOp
+ * Description: Emit the float storage opcodes (tag f, 2026-12-05): LOADF/STOREF (frame),
+ *              LOADGF/STOREGF (global) and FROUND. A float has four bytes in memory (fmove.s) and
+ *              is a double on the operand stack. A function of its own, so that emitIR stays
+ *              within the reach of word branches when QCC translates this file for the 68k.
+ * Parameter:   FILE* out                             output file
+ *              const char* op                        opcode
+ *              Instr* insP                           instruction
+ *              const Function* fn                    current function
+ * Return:      int                                   1 if the opcode was handled
+ *-------------------------------------------------------------------------------------------------*/
+static int emitFloatOp(FILE* out, const char* op, Instr* insP, const Function* fn) {
+	if ((strcmp(op, "LOADF") == 0 || strcmp(op, "STOREF") == 0) && insP->argc == 1) {
+		int ignored;
+		int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
+		if (strcmp(op, "LOADF") == 0) fprintf(out, "\tlea\t-%d(%s),a0\n\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", off, framePtr());
+		else fprintf(out, "\tfmove.d\t(a7)+,fp0\n\tlea\t-%d(%s),a0\n\tfmove.s\tfp0,(a0)\n", off, framePtr());
+		return 1;
+	}
+	if ((strcmp(op, "LOADGF") == 0 || strcmp(op, "STOREGF") == 0) && insP->argc == 1) {
+		int gidx = findGlobal(insP->args[0]);
+		char gmsg[200];
+		if (gidx < 0) { sprintf(gmsg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(gmsg); }
+		emitLeaGlobal(out, gidx, "a0");
+		if (strcmp(op, "LOADGF") == 0) fputs("\tfmove.s\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n", out);
+		else fputs("\tfmove.d\t(a7)+,fp0\n\tfmove.s\tfp0,(a0)\n", out);
+		return 1;
+	}
+	if (strcmp(op, "FROUND") == 0) {
+		/* (float)x: round to single precision through a 4-byte scratch below the stack */
+		fputs("\tfmove.d\t(a7),fp0\n\tfmove.s\tfp0,-(a7)\n\tfmove.s\t(a7)+,fp0\n\tfmove.d\tfp0,(a7)\n", out);
+		return 1;
+	}
+	return 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    functionUsesFpu
+ * Description: Check whether the body of the loaded function emits FPU instructions (fp0/fp1):
+ *              the floating-point opcodes and every access with the type tag "d" or "f". Used by
+ *              the register entry, whose callee keeps fp0/fp1 for the caller as the reference
+ *              does. A function without floats/doubles therefore stays free of FPU instructions.
+ * Parameter:   const Function* fn                    function with first/last set
+ * Return:      int                                   1 if an FPU register is used
+ *-------------------------------------------------------------------------------------------------*/
+static int functionUsesFpu(const Function* fn) {
+	int k;
+	int ai;
+	for (k = fn->first; k < fn->last; k++) {
+		Instr* x = irAt(k);
+		const char* op = x->op;
+		if (strcmp(op, "DSWAP") == 0 || strcmp(op, "DADD") == 0 || strcmp(op, "DSUB") == 0 ||
+		    strcmp(op, "DMUL") == 0 || strcmp(op, "DDIV") == 0 || strcmp(op, "DNEG") == 0 ||
+		    strncmp(op, "DCMP", 4) == 0 || strcmp(op, "LOADD") == 0 || strcmp(op, "STORED") == 0 ||
+		    strcmp(op, "LOADGD") == 0 || strcmp(op, "STOREGD") == 0 || strcmp(op, "LOADF") == 0 ||
+		    strcmp(op, "STOREF") == 0 || strcmp(op, "LOADGF") == 0 || strcmp(op, "STOREGF") == 0 ||
+		    strcmp(op, "FROUND") == 0 || strcmp(op, "I2D") == 0 || strcmp(op, "I2DUNDER") == 0 ||
+		    strcmp(op, "D2I") == 0 || strcmp(op, "D2Q") == 0 || strcmp(op, "Q2D") == 0) return 1;
+		for (ai = 0; ai < x->argc && ai < MAX_ARGS; ai++)
+			if (strcmp(x->args[ai], "d") == 0 || strcmp(x->args[ai], "f") == 0) return 1;
+	}
+	return 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitRegAbiEntry
+ * Description: Register entry after "link": save the registers the caller may rely on (every one
+ *              except d0, docs/ABI_68K.md section 2), fp0/fp1 too when the body uses the FPU,
+ *              then copy the register parameters d0/d1 into their frame slots.
+ * Parameter:   FILE* out                             output file
+ *              const Function* fn                    function
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitRegAbiEntry(FILE* out, const Function* fn) {
+	fprintf(out, "\tmovem.l\t%s,-(a7)\n", REGABI_SAVE_REGS);
+	if (fn->usesFpu) fputs("\tfmovem.x\tfp0/fp1,-(a7)\n", out);
+	if (fn->regArgs >= 1) fprintf(out, "\tmove.l\td0,%d(%s)\n", paramOffset(fn, 0), framePtr());
+	if (fn->regArgs >= 2) fprintf(out, "\tmove.l\td1,%d(%s)\n", paramOffset(fn, 1), framePtr());
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitRegAbiReturn
+ * Description: Register return: result to d0, restore the saved registers frame-relative (the
+ *              operand stack need not be balanced at a return inside a switch), unlk, rts.
+ * Parameter:   FILE* out                             output file
+ *              const Function* fn                    function
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitRegAbiReturn(FILE* out, const Function* fn) {
+	int saveBase = fn->frameBytes + REGABI_SAVE_BYTES;
+	fputs("\tmove.l\t(a7)+,d0\n", out);
+	/* The own assembler loads fmovem only from (an)+; a0 is restored by the movem below. */
+	if (fn->usesFpu)
+		fprintf(out, "\tlea\t%d(%s),a0\n\tfmovem.x\t(a0)+,fp0/fp1\n", -(saveBase + REGABI_FPSAVE_BYTES), framePtr());
+	fprintf(out, "\tmovem.l\t%d(%s),%s\n", -saveBase, framePtr(), REGABI_SAVE_REGS);
+	fprintf(out, "\tunlk\t%s\n\trts\n", framePtr());
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitRegAbiArgs
+ * Description: Register call site: turn the nargs IR slots on a7 (argument 1 deepest, the last
+ *              one on top) into the register convention. The stack arguments 3..n are reversed
+ *              in place, so argument 3 lies on top (at 4(a7) inside the callee) and the rest
+ *              ascend behind it; then argument 2 goes to d1 and argument 1 to d0. The slots of
+ *              the register arguments stay above the stack arguments as dead space and are
+ *              removed with the others after the call.
+ * Parameter:   FILE* out                             output file
+ *              int nargs                             number of argument slots
+ * Return:      int                                   slots the caller removes after the call
+ *-------------------------------------------------------------------------------------------------*/
+static int emitRegAbiArgs(FILE* out, int nargs) {
+	int regArgs;
+	int stackArgs;
+	int vi;
+	regArgs = nargs < REGABI_WINDOW_ARGS ? nargs : REGABI_WINDOW_ARGS;
+	stackArgs = nargs - regArgs;
+	for (vi = 0; vi < stackArgs / 2; vi++) {
+		int vj = stackArgs - 1 - vi;
+		fprintf(out, "\tmove.l\t%d(a7),d0\n\tmove.l\t%d(a7),d1\n\tmove.l\td0,%d(a7)\n\tmove.l\td1,%d(a7)\n",
+			vi * 4, vj * 4, vj * 4, vi * 4);
+	}
+	if (regArgs >= 2) fprintf(out, "\tmove.l\t%d(a7),d1\n", (nargs - 2) * 4);
+	if (regArgs >= 1) fprintf(out, "\tmove.l\t%d(a7),d0\n", (nargs - 1) * 4);
+	return nargs;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitRegAbiVarArgs
+ * Description: Register call of a variadic function (docs/ABI_68K.md section 6). VAREVERSE
+ *              has already turned the nargs slots around: argument 1 lies on top, the others
+ *              ascend behind it. Only the named parameters use the d0:d1 window, at most two of
+ *              them; they are popped into d0 and d1, so the remaining named stack parameters and
+ *              every "..." argument ascend from the top of the stack in call order. A "..."
+ *              argument never goes to a register, even when d1 is still free (one named
+ *              parameter). d1 is not loaded then; the callee keeps it like any other register.
+ * Parameter:   FILE* out                             output file
+ *              int nargs                             number of argument slots of this call
+ *              int fixedCount                        number of named parameters of the callee
+ * Return:      int                                   slots the caller removes after the call
+ *-------------------------------------------------------------------------------------------------*/
+static int emitRegAbiVarArgs(FILE* out, int nargs, int fixedCount) {
+	int regArgs = fixedCount < REGABI_WINDOW_ARGS ? fixedCount : REGABI_WINDOW_ARGS;
+	if (regArgs > nargs) regArgs = nargs;
+	if (regArgs >= 1) fputs("\tmove.l\t(a7)+,d0\n", out);
+	if (regArgs >= 2) fputs("\tmove.l\t(a7)+,d1\n", out);
+	return nargs - regArgs;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    callIsVariadic
+ * Description: Decide whether a direct call goes to a variadic QCC function: its definition says
+ *              so, or the frontend put VAREVERSE right before the call (it does that for every
+ *              variadic callee, also for one declared only in this file).
+ * Parameter:   int k                                 index of the CALL instruction
+ *              const Function* caller                calling function (IR range)
+ *              int callee                            index into funcs[]
+ * Return:      int                                   1 for a variadic callee
+ *-------------------------------------------------------------------------------------------------*/
+static int callIsVariadic(int k, const Function* caller, int callee) {
+	int p = k - 1;
+	if (funcs[callee].isVariadic) return 1;
+	while (p >= caller->first && strcmp(irAt(p)->op, "Q9SRC") == 0) p--;
+	return p >= caller->first && strcmp(irAt(p)->op, "VAREVERSE") == 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    emitSourceMarker
  * Description: Emit a source location marker (@Q9SRC) as a comment line.
  * Parameter:   FILE* out                             output file
@@ -2231,6 +2551,203 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 static void emitSourceMarker(FILE* out, const Instr* insP) {
 	if (insP->argc == 2)
 		fprintf(out, "%s@Q9SRC %s %s\n", fullCommentPrefix(), insP->args[0], insP->args[1]);
+}
+
+/* 64-bit opcodes (PUSHQ..Q2D), moved out of emitIR() on 2026-12-06 for the same reason as
+	 emitDataOp(): with the register convention every call site grows by a few instructions, and the self-translated
+	 qir68k again exceeded the 32 KB reach of the word branch that closes the dispatch loop of
+	 emitIR() (qr68: "branch too far for the word form"). Purely a move, the emitted code is the
+	 same. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitQuadOp
+ * Description: Emit the long long opcodes (PUSHQ ... Q2D).
+ * Parameter:   FILE* out                             output file
+ *              const char* op                        IR opcode
+ *              Instr* insP                           IR instruction
+ *              const Function* fn                    current function
+ *              int* serial                           label counter
+ * Return:      int                                   1 if the opcode was handled, 0 otherwise
+ *-------------------------------------------------------------------------------------------------*/
+static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn, int* serial) {
+	/* --- long long (2026-09-23) ---
+	   Stack convention as for double: after the push HI lies ON TOP, LO
+	   below it (big-endian, the same order as PUSHD -- move.l lo first,
+	   then move.l hi). DDUP/DDROP/DSWAP are reused UNCHANGED (pure byte
+	   moves, no IEEE format change -- that is why they are not mentioned
+	   anywhere here). NO fmove.d anywhere: an arbitrary 64-bit integer is
+	   not a valid double bit pattern that the FPU may alter when merely
+	   passing it through (without arithmetic). */
+	if (strcmp(op, "PUSHQ") == 0 && insP->argc == 2) {
+		uint32_t hi = (uint32_t)strtoul(insP->args[0], 0, 10);
+		uint32_t lo = (uint32_t)strtoul(insP->args[1], 0, 10);
+		fprintf(out, "\tmove.l\t#$%08X,-(a7)\n\tmove.l\t#$%08X,-(a7)\n", (unsigned int)lo, (unsigned int)hi);
+	} else if (strcmp(op, "LOADQ") == 0 && insP->argc == 1) {
+		int ignored;
+		int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
+		fprintf(out, "\tmove.l\t-%d(%s),d0\n\tmove.l\t-%d(%s),d1\n\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n",
+		        off, framePtr(), off - 4, framePtr());
+	} else if (strcmp(op, "STOREQ") == 0 && insP->argc == 1) {
+		int ignored;
+		int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
+		fprintf(out, "\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td0,-%d(%s)\n\tmove.l\td1,-%d(%s)\n",
+		        off, framePtr(), off - 4, framePtr());
+	} else if (strcmp(op, "LOADGQ") == 0 && insP->argc == 1) {
+		int gidx = findGlobal(insP->args[0]);
+		char gmsg[200];
+		if (gidx < 0) { sprintf(gmsg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(gmsg); }
+		emitLeaGlobal(out, gidx, "a0");
+		fputs("\tmove.l\t(a0),d0\n\tmove.l\t4(a0),d1\n\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
+	} else if (strcmp(op, "STOREGQ") == 0 && insP->argc == 1) {
+		int gidx = findGlobal(insP->args[0]);
+		char gmsg[200];
+		if (gidx < 0) { sprintf(gmsg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(gmsg); }
+		emitLeaGlobal(out, gidx, "a0");
+		fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td0,(a0)\n\tmove.l\td1,4(a0)\n", out);
+	} else if (strcmp(op, "QADD") == 0) {
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
+		      "\tadd.l\td2,d0\n\taddx.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", out);
+	} else if (strcmp(op, "QSUB") == 0) {
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
+		      "\tsub.l\td2,d0\n\tsubx.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", out);
+	} else if (strcmp(op, "QNEG") == 0) {
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tneg.l\td0\n\tnegx.l\td1\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
+	} else if (strcmp(op, "QNOT") == 0) {
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tnot.l\td0\n\tnot.l\td1\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
+	} else if (strcmp(op, "QAND") == 0 || strcmp(op, "QOR") == 0 || strcmp(op, "QXOR") == 0) {
+		const char* mnem = strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QOR") == 0 ? "or" : "eor";
+		fprintf(out, "\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
+		             "\t%s.l\td2,d0\n\t%s.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", mnem, mnem);
+	} else if (strcmp(op, "QMUL") == 0 || strcmp(op, "QDIV") == 0 || strcmp(op, "QMOD") == 0) {
+		const char* fn2 = strcmp(op, "QMUL") == 0 ? "mul_i64" : strcmp(op, "QDIV") == 0 ? "div_i64" : "mod_i64";
+		char helperAsmName[24];
+		sprintf(helperAsmName, "tc_%s", fn2);
+		/* Calling convention of the own 64-bit helpers (see emitM68kCore):
+		   d0=A_lo,d1=A_hi,d2=B_lo,d3=B_hi, result in d0:d1. When emitting,
+		   B lies on top (pushed last), so it is popped first.
+		   DELIBERATELY a PLAIN "bsr", NOT emitCall()/the -largedata table
+		   (2026-09-23, found live): something in the table indirection led
+		   to a WRONG jump target with "-largedata" (it landed in the middle
+		   of tc_mul_i64 instead of at its start) -- the cause is not
+		   conclusively clarified (presumably an interplay with
+		   qcc68sim.py's label address assignment, see the comment there on
+		   global_addresses), but the risk is too high for an unverified
+		   guess. tc_mul_i64/tc_div_i64/tc_mod_i64 ALWAYS stand close to the
+		   program start as part of emitM68kCore; a plain bsr therefore stays
+		   in reach in -largedata programs too, unless the CALL SITE itself
+		   lies far behind the 32 KB limit -- then the assembler reports it
+		   clearly as "value out of range" instead of computing silently
+		   wrong. */
+		fputs("\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
+		fprintf(out, "\tbsr\t%s\n", helperAsmName);
+		fputs("\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
+	} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0) {
+		int id = (*serial)++;
+		const char* body = strcmp(op, "QSHL") == 0
+			? "\tlsl.l\t#1,d0\n\troxl.l\t#1,d1\n"
+			: "\tasr.l\t#1,d1\n\troxr.l\t#1,d0\n";
+		/* Variable shift count: the 68k has no native 64-bit shift, so it is
+		   done bit by bit in a loop -- the same basic idea as the division
+		   loop above, only single-stage (no trial subtraction). The counter
+		   stays a PLAIN int (no I2Q on the right side, see tcShiftEnd in the
+		   frontend). */
+		fputs("\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
+		fprintf(out, "tc_qshift_loop_%d__%s:\n\ttst.l\td2\n\tbeq.s\ttc_qshift_done_%d__%s\n", id, psectName, id, psectName);
+		fputs(body, out);
+		fprintf(out, "\tsubq.l\t#1,d2\n\tbra.s\ttc_qshift_loop_%d__%s\n", id, psectName);
+		fprintf(out, "tc_qshift_done_%d__%s:\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName);
+	} else if (strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPNE") == 0 || strcmp(op, "QCMPLT") == 0 ||
+	           strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0) {
+		/* 64-bit comparison: compare HI first, decide by LO only if equal --
+		   the classic two-word compare (not via a subtraction, which could
+		   itself overflow for extreme values and falsify the sign of the
+		   result). d1/d0 = B_hi/B_lo (on top, pushed last), d3/d2 =
+		   A_hi/A_lo. cmp.l is SIGNED for the HI half (long long is signed,
+		   see the tc_longlong head comment), but UNSIGNED for the LO half
+		   (the lower 32 bits carry no sign of their own) -- hence blt/bgt
+		   for HI, but bcs/bhi (unsigned) for LO. */
+		int id = (*serial)++;
+		const char* hiLt = "blt"; const char* hiGt = "bgt";
+		const char* loLt = "bcs"; const char* loGt = "bhi";
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n", out);
+		fputs("\tcmp.l\td1,d3\n", out);
+		fprintf(out, "\t%s\ttc_qcmp_lt_%d__%s\n\t%s\ttc_qcmp_gt_%d__%s\n", hiLt, id, psectName, hiGt, id, psectName);
+		fputs("\tcmp.l\td0,d2\n", out);
+		fprintf(out, "\t%s\ttc_qcmp_lt_%d__%s\n\t%s\ttc_qcmp_gt_%d__%s\n", loLt, id, psectName, loGt, id, psectName);
+		fprintf(out, "\tbra\ttc_qcmp_eq_%d__%s\n", id, psectName);
+		fprintf(out, "tc_qcmp_lt_%d__%s:\tmoveq\t#%d,d0\n\tbra\ttc_qcmp_done_%d__%s\n",
+		        id, psectName, strcmp(op, "QCMPLT") == 0 || strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPNE") == 0 ? 1 : 0, id, psectName);
+		fprintf(out, "tc_qcmp_gt_%d__%s:\tmoveq\t#%d,d0\n\tbra\ttc_qcmp_done_%d__%s\n",
+		        id, psectName, strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0 || strcmp(op, "QCMPNE") == 0 ? 1 : 0, id, psectName);
+		fprintf(out, "tc_qcmp_eq_%d__%s:\tmoveq\t#%d,d0\n",
+		        id, psectName, strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGE") == 0 ? 1 : 0);
+		fprintf(out, "tc_qcmp_done_%d__%s:\tmove.l\td0,-(a7)\n", id, psectName);
+	} else if (strcmp(op, "I2Q") == 0) {
+		/* Sign-correct extension 32->64: ext.l does not exist for long word
+		   -> long word (only byte/word->long) -- the standard form is
+		   "sign in d1 by comparison with 0".
+		   Serialized label (2026-09-23, found afterwards in the first real
+		   hardware run): like QCMP/emitCompare this code is emitted inline
+		   at EVERY call site, not once globally -- a fixed label collided at
+		   the second I2Q in THE SAME function with "symbol defined twice".
+		   Every program with more than one int->long long assignment/cast
+		   per function hit this; the VM oracle knows no assembler labels,
+		   and the plain vasm syntax run in runtests.sh never tested a
+		   program with two such conversions in one function. */
+		{
+			int id = (*serial)++;
+			fprintf(out, "\tmove.l\t(a7)+,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_i2q_pos_%d__%s\n\tmoveq\t#-1,d1\n"
+			        "tc_i2q_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName, id, psectName);
+		}
+	} else if (strcmp(op, "I2QUNDER") == 0) {
+		/* The integer lies BELOW the long long (eight on top, twelve bytes in
+		   total) -- take both down, convert, put back in the same order, as
+		   with I2DUNDER. Serialized label for the same reason as for I2Q. */
+		{
+			int id = (*serial)++;
+			fprintf(out, "\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_i2qu_pos_%d__%s\n\tmoveq\t#-1,d1\n"
+			        "tc_i2qu_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n\tmove.l\td3,-(a7)\n\tmove.l\td2,-(a7)\n", id, psectName, id, psectName);
+		}
+	} else if (strcmp(op, "Q2I") == 0) {
+		/* Lower 32 bits -- like D2I "without rounding", lossless within these
+		   32 bits anyway. No branch, so no label -- not affected by the
+		   serialization gap above. */
+		fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td1,-(a7)\n", out);
+	} else if (strcmp(op, "D2Q") == 0) {
+		/* double -> long long: truncate towards zero (fintrz), then extend
+		   the 32-bit result to 64 with the right sign -- fmove.l yields only
+		   32 bits, exactly as with D2I. Serialized label for the same reason
+		   as for I2Q. */
+		{
+			int id = (*serial)++;
+			fprintf(out, "\tfmove.d\t(a7)+,fp0\n\tfintrz.x\tfp0,fp0\n\tfmove.l\tfp0,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_d2q_pos_%d__%s\n\tmoveq\t#-1,d1\n"
+			        "tc_d2q_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName, id, psectName);
+		}
+	} else if (strcmp(op, "Q2D") == 0) {
+		/* long long -> double: a 64-bit integer has no direct FPU load
+		   instruction -- via two fmove.l and a scaling (hi * 2^32 + lo).
+		   fp1 = hi, scaled up via fmul, then lo added; lo must be treated as
+		   UNSIGNED for this (its upper 32 bits carry no sign of their own),
+		   hence the unsigned correction with 2^32 if d0 appears negative (as
+		   int32). Serialized label for the same reason as I2Q. */
+		{
+			/* "fmove.d #4294967296.0,fpN" is NOT valid immediate syntax for
+			   qr68k (found in the first real assembler run: "rest of the
+			   expression cannot be evaluated: .0") -- floating-point
+			   constants never reach the assembler as text literals in this
+			   chain, but as IEEE-754 bit patterns via two move.l immediates on
+			   the stack and loaded from there via fmove.d, exactly as PUSHD
+			   does for the double type itself. 2^32 as a double: sign 0,
+			   exponent 1055 (0x41F), mantissa 0. */
+			int id = (*serial)++;
+			fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
+			fputs("\tfmove.l\td1,fp0\n\tmove.l\t#$00000000,-(a7)\n\tmove.l\t#$41F00000,-(a7)\n\tfmove.d\t(a7)+,fp2\n\tfmul.x\tfp2,fp0\n", out);
+			fprintf(out, "\tfmove.l\td0,fp1\n\ttst.l\td0\n\tbpl.s\ttc_q2d_lopos_%d__%s\n\tfadd.x\tfp2,fp1\n", id, psectName);
+			fprintf(out, "tc_q2d_lopos_%d__%s:\tfadd.x\tfp1,fp0\n\tfmove.d\tfp0,-(a7)\n", id, psectName);
+		}
+	} else {
+		return 0;
+	}
+	return 1;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -2286,7 +2803,7 @@ static void emitIR(FILE* out) {
 						if (fi < 0) { char m[200]; sprintf(m, "IR: DISPATCHTAB function %s not defined", sym); fatal(m); }
 						/* driver functions are entered through their register ABI entry
 						   (tc_drv_<name>), all others directly. */
-						mangledName(an, strcmp(funcs[fi].convention, "driver") == 0 ? "tc_drv_" : "tc_", sym, funcs[fi].isStatic);
+						mangledName(an, strcmp(funcs[fi].convention, "driver") == 0 ? "tc_drv_" : FUNC_PREFIX, sym, funcs[fi].isStatic);
 						fprintf(out, "\tdc.w\t%s\n", an);
 					}
 				}
@@ -2319,10 +2836,10 @@ static void emitIR(FILE* out) {
 			if (largeDataMode) fprintf(out, "\tlea\ttc_gadata__%s(pc),a3\n", psectName);
 		if (mainIdx >= 0) {
 			char mainAsmName[NAME_LEN + 40];
-			mangledName(mainAsmName, "tc_", "main", funcs[mainIdx].isStatic);
+			mangledName(mainAsmName, FUNC_PREFIX, "main", funcs[mainIdx].isStatic);
 				emitCall(out, mainAsmName, 8 * 4 + externCount * 4 + mainIdx * 4, &serial, psectName);
 		} else {
-			fputs("\tbsr\ttc_main\n", out); /* main is in another file; see -part above */
+			fprintf(out, "\tbsr\t%smain\n", FUNC_PREFIX); /* main is in another file; see -part above */
 		}
 		fputs("\tbra\ttc_exit\n\n", out);
 	}
@@ -2368,7 +2885,7 @@ static void emitIR(FILE* out) {
 		}
 		for (fi = 0; fi < funcCount; fi++) {
 			char asmName[NAME_LEN + 40];
-			mangledName(asmName, "tc_", funcs[fi].name, funcs[fi].isStatic);
+			mangledName(asmName, FUNC_PREFIX, funcs[fi].name, funcs[fi].isStatic);
 			fprintf(out, "\tdc.l\t%s-tc_functab__%s\n", asmName, psectName);
 		}
 		/* Data indirection table (see the emitLeaGlobal() comment): like
@@ -2549,15 +3066,18 @@ static void emitIR(FILE* out) {
 		fputs("tc_putchar:\trts\t; the target runtime later replaces this with output\n", out);
 		fputs("tc_exit:\trts\t; the target runtime terminates the process\n", out);
 	}
-	/* Scratch field for CALLEXT/CALLEXTP (see above): up to 8 stack-passed
-	   arguments of an external call. Always declared (32 bytes), regardless of
-	   whether the program actually uses CALLEXT. vasm supports "ds.l"
+	/* Scratch field for CALLEXT/CALLEXTP (see above): up to EXTCALL_TMP_BYTES of
+	   stack-passed arguments of an external call (64 bytes since step 5 of the
+	   register convention: the "..." arguments of printf and its relatives are
+	   always on the stack, so 32 bytes no longer covered a printf with nine
+	   values). Always declared, regardless of whether the program actually uses
+	   CALLEXT. vasm supports "ds.l"
 	   (reserved, uninitialized storage); the native assembler syntax has no
-	   "ds.l" ("bad mnemonic"), so in native mode 8x "dc.l 0" is used instead
+	   "ds.l" ("bad mnemonic"), so in native mode 16x "dc.l 0" is used instead
 	   (functionally equivalent: all backend opcodes read the value only AFTER
 	   a STORE to it). */
 	emitAlign(out);
-	fputs(nativeMode ? "tc_extcall_tmp:\tdc.l\t0,0,0,0,0,0,0,0\n" : "tc_extcall_tmp:\tds.l\t8\n", out);
+	fputs(nativeMode ? "tc_extcall_tmp:\tdc.l\t0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n" : "tc_extcall_tmp:\tds.l\t16\n", out);
 	/* Scratch field for CALLEXTD (2026-09-24, found live while auditing
 	   qclib vsect bugs): a CALLEXTD call is a CALLEXT/CALLEXTP whose
 	   external function returns "double". The real callee returns the value
@@ -2624,30 +3144,16 @@ static void emitIR(FILE* out) {
 			for (sm++; sm < fn->first - 1; sm++)
 				if (strcmp(irAt(sm)->op, "Q9SRC") == 0) emitSourceMarker(out, irAt(sm));
 		}
-		if (nativeMode && strcmp(fn->name, "main") == 0) {
-			fputs("main:\n", out);
-			/* cstart.r calls the exported entry point according to the target C ABI:
-			   argc in d0, argv in d1. QCC-internal CALLs, on the other hand, use
-			   exclusively the operand stack (first argument further up). A main
-			   without parameters needs no adapter; for main(argc,argv) or any
-			   form with parameters accepted by QCC this short stub makes the two
-			   worlds compatible. */
-			if (fn->nargs > 0) {
-				if (fn->nargs >= 1) fputs("\tmove.l\td0,-(a7)\n", out);
-				if (fn->nargs >= 2) fputs("\tmove.l\td1,-(a7)\n", out);
-				if (fn->nargs > 2) {
-					/* Cstart can provide only argc/argv. Additional parameters deliberately
-					   remain zero instead of coming from undefined register contents. */
-					int mi;
-					for (mi = 2; mi < fn->nargs; mi++) fputs("\tmoveq\t#0,d0\n\tmove.l\td0,-(a7)\n", out);
-				}
-				fputs("\tbsr\ttc_main\n", out);
-				fprintf(out, "\tlea\t%d(a7),a7\n\trts\n", fn->nargs * 4);
-			}
-		}
-		mangledName(asmName, "tc_", fn->name, fn->isStatic);
+		/* main is entered like every other function (argc in d0, argv in d1), so the C runtime
+		   calls it directly; no adapter in front of it. */
+		mangledName(asmName, FUNC_PREFIX, fn->name, fn->isStatic);
 		if ((modIsDriver || modIsManager) && strcmp(fn->convention, "driver") == 0) emitDriverEntry(out, fn, asmName);
 		emitPrologByConvention(out, asmName, fn->convention, fn->frameBytes, framePtr());
+		if (fn->regAbi) {
+			/* before the table bases: the saved a3/a4 are the caller's */
+			fn->usesFpu = functionUsesFpu(fn);
+			emitRegAbiEntry(out, fn);
+		}
 		if (largeDataMode && nativeMode && strcmp(fn->name, "main") == 0) {
 			/* cstart enters main directly; establish the one shared table basis
 			   before any QCC-internal call is made. */
@@ -2729,15 +3235,17 @@ static void emitIR(FILE* out) {
 					   number() ran first and the next self-hosting run failed with
 					   "IR line N: number expected: L0" (SourceQCC/ebnf.tc, tcCopyBounded). */
 					if (px->argc == 1) {
-						if ((strcmp(px->op, "LOADC") == 0 || strcmp(px->op, "STOREC") == 0) &&
+						if ((strcmp(px->op, "LOADC") == 0 || strcmp(px->op, "STOREC") == 0 ||
+						     strcmp(px->op, "LOADCS") == 0 || strcmp(px->op, "STORECS") == 0) &&
 						    number(px->args[0], px->line) == pslot) usedAsChar = 1;
-						else if ((strcmp(px->op, "LOADLH") == 0 || strcmp(px->op, "STORELH") == 0) &&
+						else if ((strcmp(px->op, "LOADLH") == 0 || strcmp(px->op, "STORELH") == 0 ||
+						          strcmp(px->op, "LOADLHU") == 0 || strcmp(px->op, "STORELHU") == 0) &&
 						         number(px->args[0], px->line) == pslot) usedAsShort = 1;
 					}
 				}
 				/* see slotAddress()/Function.isVariadic for the reason of the
 				   reversed direction in a variadic function. */
-				off = fn->isVariadic ? 8 + 4 * pslot : 8 + 4 * (fn->nargs - 1 - pslot);
+				off = paramOffset(fn, pslot);
 				if (usedAsChar) fprintf(out, "\tmove.b\t%d(%s),%d(%s)\n", off + 3, framePtr(), off, framePtr());
 				else if (usedAsShort) fprintf(out, "\tmove.w\t%d(%s),%d(%s)\n", off + 2, framePtr(), off, framePtr());
 			}
@@ -2772,7 +3280,12 @@ static void emitIR(FILE* out) {
 				fprintf(out, "\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\t%s.l\td1,d0\n\tmove.l\td0,-(a7)\n", mnem);
 			} else if (strcmp(op, "NARROWC") == 0) {
 				fputs("\tmove.l\t(a7),d0\n\tandi.l\t#255,d0\n\tmove.l\td0,(a7)\n", out);
+			} else if (strcmp(op, "NARROWCS") == 0) {
+				fputs("\tmove.l\t(a7),d0\n\text.w\td0\n\text.l\td0\n\tmove.l\td0,(a7)\n", out);
 			} else if (strcmp(op, "NARROWH") == 0) {
+				/* short is signed (KNOWN_BUGS 15); NARROWHU is unsigned short */
+				fputs("\tmove.l\t(a7),d0\n\text.l\td0\n\tmove.l\td0,(a7)\n", out);
+			} else if (strcmp(op, "NARROWHU") == 0) {
 				fputs("\tmove.l\t(a7),d0\n\tandi.l\t#65535,d0\n\tmove.l\td0,(a7)\n", out);
 			} else if (strcmp(op, "DSWAP") == 0) {
 				/* Swaps the topmost double (EIGHT bytes) with the 4-byte value below
@@ -2812,6 +3325,8 @@ static void emitIR(FILE* out) {
 				int ignored;
 				int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
 				fprintf(out, "\tfmove.d\t(a7)+,fp0\n\tlea\t-%d(%s),a0\n\tfmove.d\tfp0,(a0)\n", off, framePtr());
+			} else if (emitFloatOp(out, op, insP, fn)) {
+				/* float storage, see emitFloatOp */
 			} else if (strcmp(op, "LOADGD") == 0 && insP->argc == 1) {
 				int gidx = findGlobal(insP->args[0]);
 				char gmsg[200];
@@ -2852,181 +3367,8 @@ static void emitIR(FILE* out) {
 			} else if (strcmp(op, "DCMPGE") == 0) { emitFCompare(out, "fbge", &serial);
 			} else if (strcmp(op, "DCMPEQ") == 0) { emitFCompare(out, "fbeq", &serial);
 			} else if (strcmp(op, "DCMPNE") == 0) { emitFCompare(out, "fbne", &serial);
-			/* --- long long (2026-09-23) ---
-			   Stack convention as for double: after the push HI lies ON TOP, LO
-			   below it (big-endian, the same order as PUSHD -- move.l lo first,
-			   then move.l hi). DDUP/DDROP/DSWAP are reused UNCHANGED (pure byte
-			   moves, no IEEE format change -- that is why they are not mentioned
-			   anywhere here). NO fmove.d anywhere: an arbitrary 64-bit integer is
-			   not a valid double bit pattern that the FPU may alter when merely
-			   passing it through (without arithmetic). */
-			} else if (strcmp(op, "PUSHQ") == 0 && insP->argc == 2) {
-				uint32_t hi = (uint32_t)strtoul(insP->args[0], 0, 10);
-				uint32_t lo = (uint32_t)strtoul(insP->args[1], 0, 10);
-				fprintf(out, "\tmove.l\t#$%08X,-(a7)\n\tmove.l\t#$%08X,-(a7)\n", (unsigned int)lo, (unsigned int)hi);
-			} else if (strcmp(op, "LOADQ") == 0 && insP->argc == 1) {
-				int ignored;
-				int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
-				fprintf(out, "\tmove.l\t-%d(%s),d0\n\tmove.l\t-%d(%s),d1\n\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n",
-				        off, framePtr(), off - 4, framePtr());
-			} else if (strcmp(op, "STOREQ") == 0 && insP->argc == 1) {
-				int ignored;
-				int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
-				fprintf(out, "\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td0,-%d(%s)\n\tmove.l\td1,-%d(%s)\n",
-				        off, framePtr(), off - 4, framePtr());
-			} else if (strcmp(op, "LOADGQ") == 0 && insP->argc == 1) {
-				int gidx = findGlobal(insP->args[0]);
-				char gmsg[200];
-				if (gidx < 0) { sprintf(gmsg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(gmsg); }
-				emitLeaGlobal(out, gidx, "a0");
-				fputs("\tmove.l\t(a0),d0\n\tmove.l\t4(a0),d1\n\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
-			} else if (strcmp(op, "STOREGQ") == 0 && insP->argc == 1) {
-				int gidx = findGlobal(insP->args[0]);
-				char gmsg[200];
-				if (gidx < 0) { sprintf(gmsg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(gmsg); }
-				emitLeaGlobal(out, gidx, "a0");
-				fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td0,(a0)\n\tmove.l\td1,4(a0)\n", out);
-			} else if (strcmp(op, "QADD") == 0) {
-				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
-				      "\tadd.l\td2,d0\n\taddx.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", out);
-			} else if (strcmp(op, "QSUB") == 0) {
-				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
-				      "\tsub.l\td2,d0\n\tsubx.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", out);
-			} else if (strcmp(op, "QNEG") == 0) {
-				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tneg.l\td0\n\tnegx.l\td1\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
-			} else if (strcmp(op, "QNOT") == 0) {
-				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tnot.l\td0\n\tnot.l\td1\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
-			} else if (strcmp(op, "QAND") == 0 || strcmp(op, "QOR") == 0 || strcmp(op, "QXOR") == 0) {
-				const char* mnem = strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QOR") == 0 ? "or" : "eor";
-				fprintf(out, "\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
-				             "\t%s.l\td2,d0\n\t%s.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", mnem, mnem);
-			} else if (strcmp(op, "QMUL") == 0 || strcmp(op, "QDIV") == 0 || strcmp(op, "QMOD") == 0) {
-				const char* fn2 = strcmp(op, "QMUL") == 0 ? "mul_i64" : strcmp(op, "QDIV") == 0 ? "div_i64" : "mod_i64";
-				char helperAsmName[24];
-				sprintf(helperAsmName, "tc_%s", fn2);
-				/* Calling convention of the own 64-bit helpers (see emitM68kCore):
-				   d0=A_lo,d1=A_hi,d2=B_lo,d3=B_hi, result in d0:d1. When emitting,
-				   B lies on top (pushed last), so it is popped first.
-				   DELIBERATELY a PLAIN "bsr", NOT emitCall()/the -largedata table
-				   (2026-09-23, found live): something in the table indirection led
-				   to a WRONG jump target with "-largedata" (it landed in the middle
-				   of tc_mul_i64 instead of at its start) -- the cause is not
-				   conclusively clarified (presumably an interplay with
-				   qcc68sim.py's label address assignment, see the comment there on
-				   global_addresses), but the risk is too high for an unverified
-				   guess. tc_mul_i64/tc_div_i64/tc_mod_i64 ALWAYS stand close to the
-				   program start as part of emitM68kCore; a plain bsr therefore stays
-				   in reach in -largedata programs too, unless the CALL SITE itself
-				   lies far behind the 32 KB limit -- then the assembler reports it
-				   clearly as "value out of range" instead of computing silently
-				   wrong. */
-				fputs("\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
-				fprintf(out, "\tbsr\t%s\n", helperAsmName);
-				fputs("\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
-			} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0) {
-				int id = serial++;
-				const char* body = strcmp(op, "QSHL") == 0
-					? "\tlsl.l\t#1,d0\n\troxl.l\t#1,d1\n"
-					: "\tasr.l\t#1,d1\n\troxr.l\t#1,d0\n";
-				/* Variable shift count: the 68k has no native 64-bit shift, so it is
-				   done bit by bit in a loop -- the same basic idea as the division
-				   loop above, only single-stage (no trial subtraction). The counter
-				   stays a PLAIN int (no I2Q on the right side, see tcShiftEnd in the
-				   frontend). */
-				fputs("\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
-				fprintf(out, "tc_qshift_loop_%d__%s:\n\ttst.l\td2\n\tbeq.s\ttc_qshift_done_%d__%s\n", id, psectName, id, psectName);
-				fputs(body, out);
-				fprintf(out, "\tsubq.l\t#1,d2\n\tbra.s\ttc_qshift_loop_%d__%s\n", id, psectName);
-				fprintf(out, "tc_qshift_done_%d__%s:\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName);
-			} else if (strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPNE") == 0 || strcmp(op, "QCMPLT") == 0 ||
-			           strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0) {
-				/* 64-bit comparison: compare HI first, decide by LO only if equal --
-				   the classic two-word compare (not via a subtraction, which could
-				   itself overflow for extreme values and falsify the sign of the
-				   result). d1/d0 = B_hi/B_lo (on top, pushed last), d3/d2 =
-				   A_hi/A_lo. cmp.l is SIGNED for the HI half (long long is signed,
-				   see the tc_longlong head comment), but UNSIGNED for the LO half
-				   (the lower 32 bits carry no sign of their own) -- hence blt/bgt
-				   for HI, but bcs/bhi (unsigned) for LO. */
-				int id = serial++;
-				const char* hiLt = "blt"; const char* hiGt = "bgt";
-				const char* loLt = "bcs"; const char* loGt = "bhi";
-				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n", out);
-				fputs("\tcmp.l\td1,d3\n", out);
-				fprintf(out, "\t%s\ttc_qcmp_lt_%d__%s\n\t%s\ttc_qcmp_gt_%d__%s\n", hiLt, id, psectName, hiGt, id, psectName);
-				fputs("\tcmp.l\td0,d2\n", out);
-				fprintf(out, "\t%s\ttc_qcmp_lt_%d__%s\n\t%s\ttc_qcmp_gt_%d__%s\n", loLt, id, psectName, loGt, id, psectName);
-				fprintf(out, "\tbra\ttc_qcmp_eq_%d__%s\n", id, psectName);
-				fprintf(out, "tc_qcmp_lt_%d__%s:\tmoveq\t#%d,d0\n\tbra\ttc_qcmp_done_%d__%s\n",
-				        id, psectName, strcmp(op, "QCMPLT") == 0 || strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPNE") == 0 ? 1 : 0, id, psectName);
-				fprintf(out, "tc_qcmp_gt_%d__%s:\tmoveq\t#%d,d0\n\tbra\ttc_qcmp_done_%d__%s\n",
-				        id, psectName, strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0 || strcmp(op, "QCMPNE") == 0 ? 1 : 0, id, psectName);
-				fprintf(out, "tc_qcmp_eq_%d__%s:\tmoveq\t#%d,d0\n",
-				        id, psectName, strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGE") == 0 ? 1 : 0);
-				fprintf(out, "tc_qcmp_done_%d__%s:\tmove.l\td0,-(a7)\n", id, psectName);
-			} else if (strcmp(op, "I2Q") == 0) {
-				/* Sign-correct extension 32->64: ext.l does not exist for long word
-				   -> long word (only byte/word->long) -- the standard form is
-				   "sign in d1 by comparison with 0".
-				   Serialized label (2026-09-23, found afterwards in the first real
-				   hardware run): like QCMP/emitCompare this code is emitted inline
-				   at EVERY call site, not once globally -- a fixed label collided at
-				   the second I2Q in THE SAME function with "symbol defined twice".
-				   Every program with more than one int->long long assignment/cast
-				   per function hit this; the VM oracle knows no assembler labels,
-				   and the plain vasm syntax run in runtests.sh never tested a
-				   program with two such conversions in one function. */
-				{
-					int id = serial++;
-					fprintf(out, "\tmove.l\t(a7)+,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_i2q_pos_%d__%s\n\tmoveq\t#-1,d1\n"
-					        "tc_i2q_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName, id, psectName);
-				}
-			} else if (strcmp(op, "I2QUNDER") == 0) {
-				/* The integer lies BELOW the long long (eight on top, twelve bytes in
-				   total) -- take both down, convert, put back in the same order, as
-				   with I2DUNDER. Serialized label for the same reason as for I2Q. */
-				{
-					int id = serial++;
-					fprintf(out, "\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_i2qu_pos_%d__%s\n\tmoveq\t#-1,d1\n"
-					        "tc_i2qu_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n\tmove.l\td3,-(a7)\n\tmove.l\td2,-(a7)\n", id, psectName, id, psectName);
-				}
-			} else if (strcmp(op, "Q2I") == 0) {
-				/* Lower 32 bits -- like D2I "without rounding", lossless within these
-				   32 bits anyway. No branch, so no label -- not affected by the
-				   serialization gap above. */
-				fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td1,-(a7)\n", out);
-			} else if (strcmp(op, "D2Q") == 0) {
-				/* double -> long long: truncate towards zero (fintrz), then extend
-				   the 32-bit result to 64 with the right sign -- fmove.l yields only
-				   32 bits, exactly as with D2I. Serialized label for the same reason
-				   as for I2Q. */
-				{
-					int id = serial++;
-					fprintf(out, "\tfmove.d\t(a7)+,fp0\n\tfintrz.x\tfp0,fp0\n\tfmove.l\tfp0,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_d2q_pos_%d__%s\n\tmoveq\t#-1,d1\n"
-					        "tc_d2q_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName, id, psectName);
-				}
-			} else if (strcmp(op, "Q2D") == 0) {
-				/* long long -> double: a 64-bit integer has no direct FPU load
-				   instruction -- via two fmove.l and a scaling (hi * 2^32 + lo).
-				   fp1 = hi, scaled up via fmul, then lo added; lo must be treated as
-				   UNSIGNED for this (its upper 32 bits carry no sign of their own),
-				   hence the unsigned correction with 2^32 if d0 appears negative (as
-				   int32). Serialized label for the same reason as I2Q. */
-				{
-					/* "fmove.d #4294967296.0,fpN" is NOT valid immediate syntax for
-					   qr68k (found in the first real assembler run: "rest of the
-					   expression cannot be evaluated: .0") -- floating-point
-					   constants never reach the assembler as text literals in this
-					   chain, but as IEEE-754 bit patterns via two move.l immediates on
-					   the stack and loaded from there via fmove.d, exactly as PUSHD
-					   does for the double type itself. 2^32 as a double: sign 0,
-					   exponent 1055 (0x41F), mantissa 0. */
-					int id = serial++;
-					fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
-					fputs("\tfmove.l\td1,fp0\n\tmove.l\t#$00000000,-(a7)\n\tmove.l\t#$41F00000,-(a7)\n\tfmove.d\t(a7)+,fp2\n\tfmul.x\tfp2,fp0\n", out);
-					fprintf(out, "\tfmove.l\td0,fp1\n\ttst.l\td0\n\tbpl.s\ttc_q2d_lopos_%d__%s\n\tfadd.x\tfp2,fp1\n", id, psectName);
-					fprintf(out, "tc_q2d_lopos_%d__%s:\tfadd.x\tfp1,fp0\n\tfmove.d\tfp0,-(a7)\n", id, psectName);
-				}
+			} else if (emitQuadOp(out, op, insP, fn, &serial)) {
+				/* handled: long long opcodes */
 			} else if (strcmp(op, "CMPLT") == 0) { emitCompare(out, "blt", &serial);
 			} else if (strcmp(op, "CMPGT") == 0) { emitCompare(out, "bgt", &serial);
 			} else if (strcmp(op, "CMPLE") == 0) { emitCompare(out, "ble", &serial);
@@ -3061,9 +3403,18 @@ static void emitIR(FILE* out) {
 				int callee = findFunction(insP->args[0]);
 				char asmName[NAME_LEN + 40];
 				if (callee < 0) { sprintf(msg, "IR line %d: unknown function %s", insP->line, insP->args[0]); fatal(msg); }
-				mangledName(asmName, "tc_", insP->args[0], funcs[callee].isStatic);
+				mangledName(asmName, FUNC_PREFIX, insP->args[0], funcs[callee].isStatic);
+				int dropSlots = nargsC;
+				/* an interrupt, trap or naked function keeps its own entry, so its arguments
+				   stay in the old stack order; a variadic callee gets its named parameters in
+				   the window and every "..." argument on the stack (nargs of a FUNCDECL is the
+				   number of named parameters as well) */
+				if (funcs[callee].regAbi) {
+					if (callIsVariadic(k, fn, callee)) dropSlots = emitRegAbiVarArgs(out, nargsC, funcs[callee].nargs);
+					else dropSlots = emitRegAbiArgs(out, nargsC);
+				}
 				emitCall(out, asmName, 8 * 4 + externCount * 4 + callee * 4, &serial, psectName);
-				if (nargsC) fprintf(out, "\tlea\t%d(a7),a7\n", nargsC * 4);
+				if (dropSlots) fprintf(out, "\tlea\t%d(a7),a7\n", dropSlots * 4);
 				fputs("\tmove.l\td0,-(a7)\n", out);
 			} else if (strcmp(op, "PUSHFN") == 0 && insP->argc == 1) {
 				/* Push the address of a QCC function as a value (function pointer).
@@ -3075,7 +3426,7 @@ static void emitIR(FILE* out) {
 				int fnIdx = findFunction(insP->args[0]);
 				char asmName[NAME_LEN + 40];
 				if (fnIdx < 0) { sprintf(msg, "IR line %d: unknown function %s", insP->line, insP->args[0]); fatal(msg); }
-				mangledName(asmName, "tc_", insP->args[0], funcs[fnIdx].isStatic);
+				mangledName(asmName, FUNC_PREFIX, insP->args[0], funcs[fnIdx].isStatic);
 				if (largeDataMode) {
 					/* "add.l a4,d0", NOT "adda.l": ADDA requires an ADDRESS register as
 					   the destination (that is why emitCall() computes in a2). Here
@@ -3122,16 +3473,12 @@ static void emitIR(FILE* out) {
 				   refreshed after the jsr (same reason as in emitCall(): the callee
 				   has set its OWN table pointers). */
 				int nargsI = number(insP->args[0], insP->line);
-				/* The pointer may also name a library function with the register ABI (for
-				   example xdr_int passed to xdr_array, or strcmp passed to qsort): such an
-				   entry takes argument 1 in d0, argument 2 in d1 and argument 3 at 4(a7).
-				   Loading d0/d1 as well makes both kinds of callee work for up to three
-				   arguments (argument 3 is the last one pushed, so it lies at 4(a7) after
-				   the jsr); a QCC function ignores d0/d1. */
-				if (nargsI >= 1)
-					fprintf(out, "\tmove.l\t%d(a7),d0\n", (nargsI - 1) * 4);
-				if (nargsI >= 2)
-					fprintf(out, "\tmove.l\t%d(a7),d1\n", (nargsI - 2) * 4);
+				/* The callee takes the register convention, a QCC function and a library function
+				   (strcmp passed to qsort, xdr_int passed to xdr_array) alike; the pointer below the
+				   arguments is not touched by the reordering. The frontend rejects variadic function
+				   pointers ("variadic function pointers are not supported"), so no call here is
+				   variadic. */
+				(void)emitRegAbiArgs(out, nargsI);
 				fprintf(out, "\tmove.l\t%d(a7),a2\n\tjsr\t(a2)\n", nargsI * 4);
 				if (largeDataMode) {
 					int id = serial++;
@@ -3144,13 +3491,13 @@ static void emitIR(FILE* out) {
 				fputs("\tmove.l\td0,-(a7)\n", out);
 			} else if ((strcmp(op, "CALLEXT") == 0 || strcmp(op, "CALLEXTP") == 0 || strcmp(op, "CALLEXTD") == 0) && (insP->argc == 3 || insP->argc == 4)) {
 				/* Call an external function not defined in this IR, such as a function
-				   of the target C library (strcmp, printf, malloc, ...). Use the
-				   68k C ABI of that library instead of QCC's internal stack ABI.
-				   QCC's IR presents arguments in source order on a7, so stack arguments
-				   are first copied to tc_extcall_tmp while d0/d1 are extracted, then
-				   pushed back in the required order. The raw external symbol is called
-				   without the internal "tc_" prefix; final linking against the C
-				   library is performed by the linker.
+				   of the target C library (strcmp, printf, malloc, ...), with the 68k C
+				   ABI of that library. Unlike CALL, the arguments may be doubles of 8
+				   bytes, so the window is computed per argument width below. QCC's IR
+				   presents arguments in source order on a7, so stack arguments are first
+				   copied to tc_extcall_tmp while d0/d1 are extracted, then pushed back in
+				   the required order. The raw external symbol is called; final linking
+				   against the C library is performed by the linker.
 
 				   BYTE OFFSET MODEL (2026-09-17, see docs/FLOAT_PLAN_de.md): d0:d1
 				   are ONE 8-byte window. Every argument gets a byte offset in this
@@ -3175,11 +3522,18 @@ static void emitIR(FILE* out) {
 				/* argKind: 0 = stack, 1 = d0 only, 2 = d1 only, 3 = d0:d1 (double). */
 				int argSize[16], argKind[16], argTmpOff[16];
 				int regBytes = 0, regsOpen = 1, stackBytes = 0, ai;
-				(void)fixedCount; /* no longer needed for the split, only IR validation */
+				/* The window covers only the first fixedCount arguments, the named parameters
+				   of the callee; every "..." argument goes on the stack even when d1 is still
+				   free, as in the reference convention (docs/ABI_68K.md section 5 and section
+				   11 point 1). printf(fmt, x): fmt in d0, x on the stack, the same layout
+				   as a direct call of a variadic QCC function (emitRegAbiVarArgs()). For a
+				   function that is not variadic fixedCount equals nargsC, and nothing changes. */
+				if (fixedCount < 0 || fixedCount > nargsC) { sprintf(msg, "IR line %d: CALLEXT fixed argument count %d outside 0..%d", insP->line, fixedCount, nargsC); fatal(msg); }
 				if (nargsC > 16) { sprintf(msg, "IR line %d: too many arguments for an external call (max 16)", insP->line); fatal(msg); }
 				if ((int)strlen(widths) != nargsC) { sprintf(msg, "IR line %d: CALLEXT width list \"%s\" does not match the argument count %d", insP->line, widths, nargsC); fatal(msg); }
 				for (ai = 0; ai < nargsC; ai++) {
 					argSize[ai] = (widths[ai] == '8') ? 8 : 4;
+					if (ai >= fixedCount) regsOpen = 0; /* "..." argument: always on the stack */
 					if (regsOpen && regBytes + argSize[ai] <= 8) {
 						argKind[ai] = (argSize[ai] == 8) ? 3 : (regBytes == 0 ? 1 : 2);
 						regBytes += argSize[ai];
@@ -3190,7 +3544,7 @@ static void emitIR(FILE* out) {
 						stackBytes += argSize[ai];
 					}
 				}
-				if (stackBytes > 32) { sprintf(msg, "IR line %d: too many stack argument bytes for an external call (max 32)", insP->line); fatal(msg); }
+				if (stackBytes > EXTCALL_TMP_BYTES) { sprintf(msg, "IR line %d: too many stack argument bytes for an external call (max %d)", insP->line, EXTCALL_TMP_BYTES); fatal(msg); }
 				/* Load the address ONCE into a0 (a0 is a free scratch address register
 				   throughout this backend; no IR opcode requires it to remain valid beyond
 				   its own emission). small uses PC-relative "lea" to match the backend's
@@ -3280,8 +3634,9 @@ static void emitIR(FILE* out) {
 					fputs("\tmove.l\td0,-(a7)\n", out);
 				}
 			} else if (strcmp(op, "RET") == 0 || strcmp(op, "RETP") == 0) {
-				if (fn->convention[0] == '\0' || strcmp(fn->convention, "driver") == 0) {
-					fprintf(out, "\tmove.l\t(a7)+,d0\n\tunlk\t%s\n\trts\n", framePtr());
+				if (fn->regAbi) {
+					/* default and driver convention */
+					emitRegAbiReturn(out, fn);
 				} else if (strcmp(fn->convention, "interrupt") == 0) {
 					fprintf(out, "\tmove.l\t(a7)+,d0\n\tunlk\t%s\n\tmovem.l\t(a7)+,d0-d7/a0-a6\n\trte\n", framePtr());
 				} else if (strcmp(fn->convention, "trap") == 0) {
@@ -3301,7 +3656,7 @@ static void emitIR(FILE* out) {
 			} else if (strcmp(op, "PRINTC") == 0) {
 				fputs("\tmove.l\t(a7)+,d0\n", out);
 				emitCall(out, "tc_putchar", helperTableOffset("tc_putchar"), &serial, psectName);
-			} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 || strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 || strcmp(op, "GINITADDR") == 0) {
+			} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 || strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITF") == 0 || strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 || strcmp(op, "GINITADDR") == 0) {
 				/* Static local variable: already processed by collectGlobals() (its address
 				   and initial value are emitted in the DATA/BSS section); this point in the
 				   function body is a pure no-op with no runtime action.
@@ -3522,6 +3877,8 @@ int main(int argc, char* argv[]) {
 		fprintf(stderr, "  -unit=name: shared static name space for artificially split parts.\n");
 		fprintf(stderr, "                Use together with assembler -j and linker -a; creates a\n");
 		fprintf(stderr, "                relocatable jump table and a small data anchor.\n");
+		fprintf(stderr, "  Every function is entered with the register convention of the library\n");
+		fprintf(stderr, "  (d0/d1, rest on the stack, callee keeps d1-d7/a0-a4), see docs/ABI_68K.md.\n");
 		return 2;
 	}
 	for (i = 3; i < argc; i++) {
@@ -3541,10 +3898,22 @@ int main(int argc, char* argv[]) {
 	readIR(argv[1], -1);
 	collectGlobals();
 	collectFunctions();
+	/* Only the default and the driver convention take the register entry; interrupt, trap and
+	   naked functions keep their own entry, and both fields stay 0 for them. A variadic function
+	   takes its named parameters (nargs) in the window like any other. */
+	for (i = 0; i < funcCount; i++) {
+		if (isRegisterName(funcs[i].name)) {
+			sprintf(msg, "function name %s is a register name of the 68k", funcs[i].name);
+			fatal(msg);
+		}
+		if (funcs[i].convention[0] != '\0' && strcmp(funcs[i].convention, "driver") != 0) continue;
+		funcs[i].regAbi = 1;
+		funcs[i].regArgs = funcs[i].nargs < REGABI_WINDOW_ARGS ? funcs[i].nargs : REGABI_WINDOW_ARGS;
+	}
 	for (i = 0; i < functionOffsetCount; i++) {
 		int highest = functionHighest[i];
 		funcs[i].locals = highest >= funcs[i].nargs ? highest - funcs[i].nargs + 1 : 0;
-		funcs[i].frameBytes = (funcs[i].locals * 4 + functionArrayBytes[i] + 3) & ~3;
+		funcs[i].frameBytes = ((funcs[i].regArgs + funcs[i].locals) * 4 + functionArrayBytes[i] + 3) & ~3;
 	}
 	collectExterns();
 	resetIR();

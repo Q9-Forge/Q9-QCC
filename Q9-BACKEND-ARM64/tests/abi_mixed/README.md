@@ -37,7 +37,13 @@ work directory.
 
 ## Status
 
-2026-12-05, before the LP64/AAPCS64 work: 5 of 38 cases pass. The failures match the known
-differences (`docs/KNOWN_BUGS.md` 22, 24, 27, 32, 33) and three new ones (34, 35, 36). Cases
-with `long long`, `double` arguments and structures passed by value end with a process fault.
-The test is finished when every case passes.
+2026-12-05, before the LP64/AAPCS64 work: 5 of 38 cases passed. The failures matched the known
+differences (`docs/KNOWN_BUGS.md` 22, 24, 27, 32, 33) and three new ones (34, 35, 36).
+
+2026-12-05, branch `feature/arm64-lp64` (data model LP64, signed/unsigned `char`/`short`,
+4-byte `float` in s registers): all 38 cases pass. Since then `rev_rgba`/`call_rev_rgba` (a
+4-byte structure of chars by value) make 40; `call_rev_rgba` crashed with an alignment fault
+until the copy buffers of structures were rounded up to 8 bytes.
+
+`Q9_QEMU_EXTRA` passes extra QEMU options, for example `-d int,guest_errors -D qemu.log` to log
+the exception of a crashing case (fault address, exception class).

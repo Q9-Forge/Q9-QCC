@@ -1,15 +1,23 @@
-/*
- * q9-qclib memory allocator
+/*-------------------------------------------------------------------------------------------------
+ * File:        mem.c
  *
- * Purpose:
- *   Provides the arena-backed realloc implementation used by the Q9 tools.
- *   The allocator grows the most recent allocation in place when possible.
+ * Description: The arena allocator of qclib (malloc, calloc, realloc, free) used by the Q9 tools.
+ *              The newest allocation grows in place when possible.
+ * Owner:       afoe / cla
+ * Version:     0.30
  *
- * Edition history:
- *   2026-09-11  Introduced the English source-header format.
- *   2026-11-16  cla  Chunks of 64 KiB (or the request) instead of one arena
- *                    of all free memory minus 2 MiB, which starved child
- *                    processes (qcc driver: E$MemFul forking qcpp).
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-11| 0.10| English source header                                                    | afoe
+ * 26-11-16| 0.20| Chunks of 64 KiB (or the request) instead of one arena of all free       | cla
+ *         |     | memory minus 2 MiB, which starved child processes                        |
+ * 26-12-06| 0.30| Built with -regabi: malloc, calloc, realloc and free with ordinary       | ada
+ *         |     | prototypes, mem.a removed                                                |
+ *---------+-----+--------------------------------------------------------------------------+------
  */
 /* realloc implementation for qclib.
  *
@@ -64,22 +72,23 @@ int qm_chunk(int need)
 	return 1;
 }
 
-/* Function: qm_realloc
- * Allocates or grows a block. The newest block of the current chunk grows
- * in place while it fits; otherwise the data moves to a new block, and a
- * chunk that held only the moved block goes back to the system.
- * Parameters: a Runtime argument frame containing pointer and new size.
- * Returns: New block address, or null on allocation failure. */
-char *qm_realloc(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    realloc
+ * Description: Allocate or grow a block. The newest block of the current chunk grows in place
+ *              while it fits; otherwise the data moves to a new block, and a chunk that held only
+ *              the moved block goes back to the system.
+ * Parameter:   char *alt                             block to grow, or 0 for a new block
+ *              int want                              new size in bytes
+ * Return:      char *                                new block address, or 0 on failure (also for want <= 0)
+ *-------------------------------------------------------------------------------------------------*/
+char *realloc(char *alt, int want)
 {
-	char *alt;
 	char *neu;
 	char *oldbase;
 	int *hdr;
 	int *nh;
 	int *lq;
 	int *lz;
-	int want;
 	int n4;
 	int cap;
 	int off;
@@ -89,8 +98,6 @@ char *qm_realloc(int *a)
 	int alone;
 	int oldsize;
 
-	alt = (char *) a[0];
-	want = a[1];
 	if (want <= 0)
 		return 0;
 	/* Round every block size up to four bytes so the next header is aligned. */
@@ -166,41 +173,44 @@ char *qm_realloc(int *a)
 	return neu;
 }
 
-/* Function: qm_free
- * Releases an allocation logically. The arena is reclaimed at process exit.
- * Parameters: a IR argument frame containing the pointer. */
-void qm_free(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    free
+ * Description: Release a block logically; the arena goes back to the system when the process
+ *              ends.
+ * Parameter:   char *p                               block, or 0
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void free(char *p)
 {
-	(void) a;
+	(void) p;
 }
 
-/* Function: qm_malloc
- * Allocates one block from the qclib arena.
- * Parameters: a IR argument frame containing the size.
- * Returns: Block address, or null on failure. */
-char *qm_malloc(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    malloc
+ * Description: Allocate one block from the qclib arena.
+ * Parameter:   int n                                 size in bytes
+ * Return:      char *                                block address, or 0 on failure
+ *-------------------------------------------------------------------------------------------------*/
+char *malloc(int n)
 {
-	int args[2];
-	args[0] = 0;
-	args[1] = a[0];
-	return qm_realloc(args);
+	return realloc(0, n);
 }
 
-/* Function: qm_calloc
- * Allocates and clears an array from the qclib arena.
- * Parameters: a IR argument frame containing count and element size.
- * Returns: Cleared block address, or null on failure. */
-char *qm_calloc(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    calloc
+ * Description: Allocate and clear an array from the qclib arena.
+ * Parameter:   int count                             number of elements
+ *              int size                              element size in bytes
+ * Return:      char *                                cleared block address, or 0 on failure
+ *-------------------------------------------------------------------------------------------------*/
+char *calloc(int count, int size)
 {
-	int args[2];
 	char *p;
 	int n;
 	int i;
 
-	n = a[0] * a[1];
-	args[0] = 0;
-	args[1] = n;
-	p = qm_realloc(args);
+	n = count * size;
+	p = realloc(0, n);
 	if (p == 0)
 		return 0;
 	i = 0;

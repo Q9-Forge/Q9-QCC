@@ -2,16 +2,19 @@
 
 *English version: [PLAN_REGISTER_ABI.md](PLAN_REGISTER_ABI.md)*
 
-Stand: Plan, nicht begonnen (2026-12-03). Entscheidung: Die 68k-Bibliotheken bleiben kompatibel
-zum Referenzsystem, und QCC übersetzt **jede** Funktion mit der Registerkonvention des
-Referenzsystems, so wie der Referenz-C-Compiler. Die Register-Hüllen der Bibliothek entfallen
-damit.
+Stand: **umgesetzt** (2026-12-06), Schritte 1 bis 8 in Q9-QCC #68 bis #74 und #76; siehe
+Abschnitt 7. Offen: die SDK-Ablage nach dem Merge der Kette (Abschnitt 7.3).
 
-## 1. Ausgangslage
+Entscheidung (2026-12-03): Die 68k-Bibliotheken bleiben kompatibel zum Referenzsystem, und QCC
+übersetzt **jede** Funktion mit der Registerkonvention des Referenzsystems, so wie der
+Referenz-C-Compiler. Die Register-Hüllen der Bibliothek entfallen. Die Konvention selbst
+beschreibt [ABI_68K_de.md](ABI_68K_de.md).
 
-QCC benutzt auf 68k heute zwei Aufrufkonventionen (`Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_c.cpp`):
+## 1. Ausgangslage (vor Schritt 2)
 
-| Aufruf | Konvention heute | Stelle |
+QCC benutzte auf 68k zwei Aufrufkonventionen (`Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_c.cpp`):
+
+| Aufruf | Konvention damals | Stelle |
 |---|---|---|
 | extern (`CALLEXT`, Bibliothek) | Registerkonvention: ein 8-Byte-Fenster d0:d1 in Aufrufreihenfolge (ein `double` belegt beide Hälften; passt ein Argument nicht mehr, gehen alle weiteren auf den Stack), der Rest auf den Stack, Ergebnis in d0 | `CALLEXT` |
 | intern (`CALL`, eigene Funktionen) | alle Argumente in Quelltextreihenfolge auf den Stack, Ziel `tc_<name>`, der Aufrufer räumt ab; Parameter bei `8+4*(nargs-1-slot)(a5)`, bei variablen Argumentlisten aufsteigend | `CALL`, `slotAddress()` |
@@ -86,12 +89,57 @@ beginnt.
   die Änderung wird vorher abgesprochen.
 - Das SDK muss nach Schritt 8 neu abgelegt werden; jedes Tool wird neu gebaut.
 
-## 6. Offene Entscheidungen
+## 6. Entscheidungen
 
-1. Funktionsnamen: `tc_` weglassen (wie die Referenz) oder einen internen Zweitnamen behalten?
-2. `static`-Funktionen: ebenfalls mit Registerkonvention (einfach, ein Weg) oder frei?
-3. Wie lange bleibt der alte Modus als Rückfall?
-4. x86 und ARM64: später an die Aufrufkonventionen ihrer Referenzsysteme angleichen?
+Die Fragen, die zu Beginn offen waren, mit der umgesetzten Antwort:
+
+1. Funktionsnamen: `tc_` entfällt, ohne Zweitnamen; eine QCC-Funktion trägt ihren C-Namen, wie im
+   Referenzsystem. Interne Namen des Backends behalten ihr Präfix (Laufzeithelfer wie
+   `tc_mul_i32`, Globale `tc_g_<name>`, Treiber-Einsprünge `tc_drv_<name>`).
+2. `static`-Funktionen: dieselbe Registerkonvention, weil ein Funktionszeiger das Objekt verlassen
+   kann.
+3. Alter Modus: Standard bis Schritt 5, wählbar bis Schritt 7, in Schritt 8 entfernt.
+4. x86 und ARM64: nicht Teil dieses Plans; ein eigener Plan, sobald Objekte ihrer Referenzsysteme
+   gelinkt werden müssen.
+
+## 7. Ergebnis
+
+### 7.1 Schritte
+
+| # | Schritt | PR | Ergebnis |
+|---|---|---|---|
+| 1 | Referenz vermessen | #68 | `docs/ABI_68K.md` (EN/DE), `tools/abi68k_probe.sh` mit sechs Proben |
+| 2 | Backend hinter einem Schalter | #69 | `qir68k -regabi`, `qcc --regabi` |
+| 3 | Variadische Funktionen | #70 | benannte Parameter im Fenster, jedes `...`-Argument auf dem Stack |
+| 4 | Bibliothek, gemeinsamer Teil | #71 | `common/` mit Registerkonvention, 85 generierte Adapter entfernt |
+| 5 | Bibliothek, Rahmenfunktionen | #72 | 44 Rahmenfunktionen mit gewöhnlichen Prototypen, handgeschriebene Hüllen entfernt; `CALLEXT` legt jedes `...`-Argument auf den Stack |
+| 6 | Kompatibilitätsnachweis | #73 | QCC- und Referenzobjekte zusammen gelinkt, Aufrufe in beide Richtungen auf dem 68030 |
+| 7 | Ganze Kette | #74 | Selbstübersetzung byte-identisch auf dem 68030, SYSTEM-Gruppe der Q9-Tools gebaut, gestartet und getestet |
+| 8 | Umschalten | #76 | die Registerkonvention ist der einzige Modus |
+
+### 7.2 Stand nach Schritt 8
+
+- `qir68k` betritt jede Funktion der Standard- und der Treiberkonvention mit der
+  Registerkonvention; Interrupt-, Trap- und Naked-Funktionen behalten ihren eigenen Einsprung. Die
+  Option `-regabi` von `qir68k` und `--regabi` von `qcc` sind entfallen, ebenso das Präfix `tc_`
+  der Funktionsnamen, die native `main:`-Hülle und der alte Stack-Einsprung.
+- Der neue `qir68k` erzeugt byte-identisch dieselbe Ausgabe wie der `qir68k` aus Schritt 7 mit
+  `-regabi`; die Bibliothek (`qclib.l`, jedes Mitglied, `q9_start.r`) ändert sich durch Schritt 8
+  nicht.
+- Jede Funktion, deren Rumpf die FPU benutzt, sichert beim Eintritt fp0/fp1, wie die Referenz. Der
+  Emulator braucht dafür den `FMOVEM`-Fix aus Q9-Flux #10: Ohne ihn überschrieb ein
+  Prozesswechsel mit FPU-Kontext die Vektortabelle, und FPU-Programme hingen (`Qfree /dd` mehr als
+  240 s, mit dem Fix 1,4 s).
+- Verbleibende Unterschiede zur Referenz (`docs/ABI_68K_de.md`, Abschnitt 11): Strukturen als Wert
+  und Strukturergebnisse, ein 4-Byte-`float`, `char`/`short`-Argumente auf dem Stack,
+  `double`-Parameter und -Ergebnisse von QCC-Funktionen, die Referenzcode aufruft, und Globale,
+  die im jeweils anderen Objekt benannt werden.
+
+### 7.3 Offen nach dem Merge
+
+- SDK-Ablage: Host-Werkzeuge und Bibliothek neu bauen und ins SDK legen, die Submodule Q9-QCC und
+  Q9-Flux (mit #10) nachziehen, jedes Q9-Tools-Modul und das Abbild neu bauen. Objekte, die QCC im
+  alten Modus (ohne `-regabi`) gebaut hat, lassen sich nicht mit den neuen linken.
 
 ---
 

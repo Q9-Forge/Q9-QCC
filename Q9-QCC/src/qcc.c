@@ -5,7 +5,7 @@
  *              optimizer, the assembler and the linker as one configurable pipeline, either on a
  *              development host or natively on Q9.
  * Owner:       afoe / cla
- * Version:     0.34
+ * Version:     0.37
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -31,11 +31,18 @@
  *         |     | messages are discarded (host, Q9 ARM64). Successful runs are unchanged.  |
  * 26-12-04| 0.34| Without -o the module is output.mod next to the C file (before: the     | ada
  *         |     | tmpdir on the host, the current directory on Q9); -o=FILE as -o FILE    |
+ * 26-12-05| 0.35| Configuration key datamodel; with datamodel=LP64 qcc puts #defmodel LP64 | cla
+ *         |     | in front of the preprocessed source                                      |
+ * 26-12-06| 0.36| --regabi passes -regabi to qir68k (68k register convention, step 2 of    | ada
+ *         |     | docs/PLAN_REGISTER_ABI.md); without it the backend call is unchanged     |
+ * 26-12-06| 0.37| --regabi removed: the register convention is the only 68k mode of qir68k | cla
+ *         |     | (step 8 of docs/PLAN_REGISTER_ABI.md)                                    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdint.h>
 
 /* QCC_NATIVE selects the build that runs on Q9 itself. qcc_q9.c defines _Q9OS before including
  * this file; the Q9 preprocessor qcpp predefines it as well. */
@@ -128,6 +135,9 @@ static char assembler[TEXT] = "qr68k";
 static char linker[TEXT] = "ql68k";
 static char startup[TEXT] = "q9_start.r";
 static char libraries[TEXT] = "qclib.l";
+/* Data model of the target: empty = ILP32 (68k, x86), "LP64" for ARM64. Passed to qcir as the
+   directive "#defmodel <model>" in front of the preprocessed source. */
+static char datamodel[TEXT] = "";
 #if defined(QCC_NATIVE)
 static char qcpp[TEXT] = "qcpp";
 static char qcir[TEXT] = "qcir";
@@ -470,6 +480,7 @@ static void config_line(char *line)
 	else if (strcmp(key, "linker") == 0) copy_text(linker, value);
 	else if (strcmp(key, "startup") == 0) copy_text(startup, value);
 	else if (strcmp(key, "libraries") == 0) copy_text(libraries, value);
+	else if (strcmp(key, "datamodel") == 0) copy_text(datamodel, value);
 	else if (strcmp(key, "qcpp") == 0) copy_text(qcpp, value);
 	else if (strcmp(key, "qcir") == 0) copy_text(qcir, value);
 }
@@ -550,6 +561,42 @@ static void resolve_tmpdir(void)
 	}
 }
 /*-------------------------------------------------------------------------------------------------
+ * Function:    prepend_datamodel
+ * Description: Put the directive "#defmodel <model>" in front of the preprocessed source, so that
+ *              qcir translates for the data model of the target. Does nothing for the default
+ *              data model (ILP32). The line ends with a newline: without line markers the line
+ *              numbers of the preprocessed file do not match the source anyway, and with them
+ *              (-lines) the first marker sets the numbering again.
+ * Parameter:   const char *path                      preprocessed file, rewritten in place
+ * Return:      int                                   0 on success, 4 on an I/O error
+ *-------------------------------------------------------------------------------------------------*/
+static int prepend_datamodel(const char *path)
+{
+	FILE *fp;
+	char *text;
+	int32_t size;
+	if (datamodel[0] == '\0') return 0;
+	fp = fopen(path, "rb");
+	if (fp == NULL) { fprintf(stderr, "qcc: cannot read %s\n", path); return 4; }
+	fseek(fp, 0, SEEK_END);
+	size = (int32_t)ftell(fp);
+	fseek(fp, 0, SEEK_SET);
+	if (size < 0) { fclose(fp); fprintf(stderr, "qcc: cannot read %s\n", path); return 4; }
+	text = (char *)malloc((size_t)size + 1);
+	if (text == NULL) { fclose(fp); fprintf(stderr, "qcc: out of memory\n"); return 4; }
+	if (size > 0 && fread(text, 1, (size_t)size, fp) != (size_t)size) {
+		fclose(fp); free(text); fprintf(stderr, "qcc: cannot read %s\n", path); return 4;
+	}
+	fclose(fp);
+	fp = fopen(path, "wb");
+	if (fp == NULL) { free(text); fprintf(stderr, "qcc: cannot write %s\n", path); return 4; }
+	fprintf(fp, "#defmodel %s\n", datamodel);
+	if (size > 0) fwrite(text, 1, (size_t)size, fp);
+	fclose(fp);
+	free(text);
+	return 0;
+}
+/*-------------------------------------------------------------------------------------------------
  * Function:    show_config
  * Description: Print the effective driver configuration.
  * Parameter:   none
@@ -559,6 +606,7 @@ static void show_config(void)
 {
 	printf("target=%s\nfrontend=%s\ncpu=%s\nbackend=%s\noptimizer=%s\n", target, frontend, cpu, backend, optimizer);
 	printf("assembler=%s\nlinker=%s\nstartup=%s\nlibraries=%s\nqcpp=%s\nqcir=%s\n", assembler, linker, startup, libraries, qcpp, qcir);
+	if (datamodel[0] != '\0') printf("datamodel=%s\n", datamodel);
 }
 /*-------------------------------------------------------------------------------------------------
  * Function:    main
@@ -745,6 +793,7 @@ preprocess:
 				fprintf(stderr, "qcc: qcpp failed\n");
 				return 4;
 			}
+			if (prepend_datamodel(qcpp_output) != 0) return 4;
 		}
         #else
         {
@@ -767,6 +816,7 @@ preprocess:
             cpp_argv[cpp_n++] = cpp_output;
             cpp_argv[cpp_n] = NULL;
             if (q9_host_exec(qcpp, cpp_argv) != 0) { fprintf(stderr, "qcc: qcpp failed\n"); return 4; }
+            if (prepend_datamodel(cpp_output) != 0) return 4;
         }
         #endif
 		if (preprocess_only) {
@@ -875,7 +925,7 @@ preprocess:
 		if (assembly_only || object_only) {
 			#if defined(QCC_NATIVE)
 			{
-				char *stage_argv[7];
+				char *stage_argv[8];
 				char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
 				int sa;
 				sprintf(stage_in, "%s/output.ir", tmpdir);
@@ -888,9 +938,11 @@ preprocess:
 					stage_argv[3] = "-target=q9";
 					stage_argv[sa++] = cpu_arg;
 					stage_argv[sa++] = "-part";
-				} else if (large_data) {
-					stage_argv[sa++] = "-largedata";
-					stage_argv[sa++] = "-remotedata";
+				} else {
+					if (large_data) {
+						stage_argv[sa++] = "-largedata";
+						stage_argv[sa++] = "-remotedata";
+					}
 				}
 				stage_argv[sa] = NULL;
 				if (q9_exec_argv(backend, stage_argv) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
@@ -899,7 +951,8 @@ preprocess:
 			if (strcmp(target, "Q9-ARM64") == 0)
 				sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s -part", backend, tmpdir, tmpdir, cpu);
 			else
-				sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir, large_data ? " -largedata -remotedata" : "");
+				sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir,
+					large_data ? " -largedata -remotedata" : "");
 			if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 			#endif
 			if (optimizer[0] != '\0') {
@@ -980,7 +1033,7 @@ preprocess:
 		/*--- stage 3: backend ---------------------------------------------------------------*/
 		#if defined(QCC_NATIVE)
 		{
-			char *stage_argv[7]; char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
+			char *stage_argv[8]; char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
 			int sa;
 			sprintf(stage_in, "%s/output.ir", tmpdir); sprintf(stage_out, "%s/output.s68k", tmpdir);
 			stage_argv[0] = (char *)backend; stage_argv[1] = stage_in; stage_argv[2] = stage_out; stage_argv[3] = "-native";
@@ -989,9 +1042,11 @@ preprocess:
 				sprintf(cpu_arg, "-mcpu=%s", cpu);
 				stage_argv[3] = "-target=q9";
 				stage_argv[sa++] = cpu_arg;
-			} else if (large_data) {
-				stage_argv[sa++] = "-largedata";
-				stage_argv[sa++] = "-remotedata";
+			} else {
+				if (large_data) {
+					stage_argv[sa++] = "-largedata";
+					stage_argv[sa++] = "-remotedata";
+				}
 			}
 			stage_argv[sa] = NULL;
 			if (q9_exec_argv(backend, stage_argv) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
@@ -1000,7 +1055,8 @@ preprocess:
 		if (strcmp(target, "Q9-ARM64") == 0)
 			sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s", backend, tmpdir, tmpdir, cpu);
 		else
-			sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir, large_data ? " -largedata -remotedata" : "");
+			sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir,
+				large_data ? " -largedata -remotedata" : "");
 		if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 		#endif
 		/*--- stage 4: optimizer (optional) --------------------------------------------------*/

@@ -9,10 +9,12 @@
 #              stdio.h/stdlib.h, function-pointer parameters in extern prototypes, sizeof on a
 #              struct member), because only small programs ran through the chain regularly.
 #              Usage: tools/test_selfhost_build.sh [output directory]   (default: build/selfhost)
+#              Every tool is built with the 68k register calling convention, the only mode of
+#              qir68k (docs/ABI_68K.md).
 #              Result: one 68k module per tool (module name = tool name) in the output directory;
 #              exit status 0 only if all five were compiled and linked without errors.
 # Owner:       afoe / cla
-# Version:     0.21
+# Version:     0.23
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -23,10 +25,16 @@
 # 26-09-27| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| Migration: English, file header                                          | cla
 # 26-12-02| 0.21| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
+# 26-12-06| 0.22| Option --regabi (register calling convention, PLAN_REGISTER_ABI step 7)  | ada
+# 26-12-06| 0.23| Option --regabi removed: the register convention is the only mode;      | cla
+#         |     | an argument starting with "-" is a usage error                           |
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+case "${1:-}" in
+-*) echo "usage: tools/test_selfhost_build.sh [output directory]" >&2; exit 2;;
+esac
 OUT="${1:-$REPO/build/selfhost}"
 INC="$REPO/Q9-DEFS/include"
 QCPP="$REPO/Q9-FRONTEND-C/q9-qcpp/build/qcpp"

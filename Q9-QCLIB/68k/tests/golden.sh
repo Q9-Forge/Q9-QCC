@@ -8,9 +8,10 @@
 #                 byte with tests/expect/lib/.
 #              2. Compiles and links every tests/*.c with qcc -o (repository build of qclib) and
 #                 compares each module byte for byte with tests/expect/<name>.
+#              QCC_LIBDIR points qcc at the repository build, also when Q9SDK is set.
 #              With --update the expected files are regenerated from the current build.
 # Owner:       afoe / cla
-# Version:     0.11
+# Version:     0.13
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -20,6 +21,9 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-11-30| 0.10| Initial version (replaces the runs on the emulated target)               | cla
 # 26-12-02| 0.11| The library copy also takes ../common                                    | cla
+# 26-12-06| 0.12| QCC_LIBDIR = repository build; link check of every test with --regabi   | ada
+# 26-12-06| 0.13| Second link pass with --regabi removed: the register convention is the  | cla
+#         |     | only mode, the golden modules of step 2 are built with it               |
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -71,6 +75,8 @@ done
 
 # 2. Test programs through the whole chain (qcc -o with the repository build of qclib).
 make -s all > "$TMP/make2.log" 2>&1 || { echo "  repository qclib build failed"; exit 1; }
+# with Q9SDK set, qcc would otherwise link against the staged library of the SDK
+export QCC_LIBDIR="$LIB/build"
 for c in tests/*.c; do
 	name="$(basename "$c" .c)"
 	case "$name" in ctime_ours|ctime_ref) continue ;; esac   # host-only tests (ctime_host.sh)

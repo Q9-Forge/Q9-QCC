@@ -11,7 +11,7 @@
  *              Output format matches test_struct_68k.c: one "<id>:<value>" line per case. The
  *              last line "short done" tells the emulator script that the program has finished.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.21
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,6 +21,8 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-09-10| 0.10| Initial version                                                          | afoe
  * 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+ * 26-12-06| 0.21| Cases 16-20 from the review of Q9-QCC #67: arrays of unsigned short and  | cla
+ *         |     | signed char (tags H and C), value of an element assignment               |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 
@@ -91,6 +93,10 @@ static void say(char *s)
 int main(void) {
 	short a;
 	short arr[3];
+	unsigned short uarr[2];
+	signed char carr[2];
+	unsigned char ucarr[2];
+	int k;
 	short x;
 	short *p;
 	struct M m;
@@ -141,6 +147,19 @@ int main(void) {
 	   two return narrowing sites (case 13 above), which hit a DIFFERENT branch. Keeping both
 	   distinguishable was the purpose of this separate case. */
 	mark(15); val((short)100000);
+
+	/* Arrays with the tags H and C: the backend admits them in LOADIDX/STOREIDX */
+	uarr[0] = 65535;
+	mark(16); val(uarr[0]);
+	carr[1] = -3;
+	mark(17); val(carr[1]);
+	/* the value of an element assignment is the stored element */
+	k = (carr[0] = -2);
+	mark(18); val(k);
+	k = (arr[0] = -5);
+	mark(19); val(k);
+	k = (ucarr[0] = 300);
+	mark(20); val(k);
 
 	/* ONE end marker, so the emulator script knows the program has finished. */
 	say("short done");
