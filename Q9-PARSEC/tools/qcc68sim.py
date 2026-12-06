@@ -6,7 +6,7 @@
 #              delivered tool chain: it checks the fixed backend templates against
 #              tools/qccvm.py.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.30
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -18,12 +18,33 @@
 # 26-07-25| 0.11| -largedata tables, generic address registers                             | afoe
 # 26-11-29| 0.20| Header layout as in all files, function headers, comments and messages   | cla
 #         |     | in English                                                               |
+# 26-12-06| 0.30| movem.l with a register list (entry and return of the register           | cla
+#         |     | convention, the only mode of qir68k since PLAN_REGISTER_ABI step 8); a1  |
 #---------+-----+--------------------------------------------------------------------------+------
 import re
 import sys
 
 MAX_STEPS = 2_000_000
 MASK = 0xFFFFFFFF
+
+
+#-------------------------------------------------------------------------------------------------
+# Function:    register_list
+# Description: Expand a movem register list such as "d1-d7/a0-a4" into its registers in memory
+#              order (data registers first, each group ascending), as movem stores them.
+# Parameter:   text                                  register list
+# Return:      list                                  ("d" or "a", number) pairs
+#-------------------------------------------------------------------------------------------------
+def register_list(text):
+    regs = []
+    for part in text.split("/"):
+        match = re.match(r"([da])([0-7])(?:-([da])([0-7]))?$", part)
+        if not match or (match.group(3) and match.group(3) != match.group(1)):
+            raise SimError("unknown register list: " + text)
+        first = int(match.group(2))
+        last = int(match.group(4)) if match.group(4) else first
+        regs += [(match.group(1), n) for n in range(first, last + 1)]
+    return sorted(regs)
 
 
 #-------------------------------------------------------------------------------------------------
@@ -162,7 +183,7 @@ def run(instructions, labels, global_initials=None):
     # address registers a0/a2/a3/a4 as a generic dict: a2 for the -largedata call
     # indirection, a4 as base of the function table (see emitCall() in qcc_backend_c.cpp),
     # a3 as base of the -largedata DATA indirection table tc_gadata (see emitLeaGlobal()).
-    areg = {0: None, 2: None, 3: None, 4: None}
+    areg = {0: None, 1: None, 2: None, 3: None, 4: None}
     output = []
     flags = {"z": False, "n": False, "v": False, "c": False, "x": False}
 
@@ -418,6 +439,33 @@ def run(instructions, labels, global_initials=None):
         if ins == "unlk a6":
             a7 = a6
             a6 = pop()
+            continue
+        # movem.l: the register entry saves d1-d7/a0-a4 below the frame and the return restores
+        # them frame-relative (emitRegAbiEntry()/emitRegAbiReturn() in qcc_backend_c.cpp). The
+        # lowest register lies at the lowest address; an unset address register is kept as None.
+        match = re.match(r"movem\.l ([da0-7/-]+),-\(a7\)$", ins)
+        if match:
+            regs = register_list(match.group(1))
+            a7 -= 4 * len(regs)
+            for i, (kind, n) in enumerate(regs):
+                if kind == "d":
+                    memory[a7 + 4 * i] = d[n]
+                elif n in (6, 7):
+                    memory[a7 + 4 * i] = a6 if n == 6 else a7
+                else:
+                    memory[a7 + 4 * i] = areg.get(n)
+            continue
+        match = re.match(r"movem\.l (-?\d+)\(a6\),([da0-7/-]+)$", ins)
+        if match:
+            base = a6 + int(match.group(1))
+            for i, (kind, n) in enumerate(register_list(match.group(2))):
+                value = memory.get(base + 4 * i, 0)
+                if kind == "d":
+                    d[n] = u32(value or 0)
+                elif n in (6, 7):
+                    raise SimError("movem.l restores a6/a7: " + ins)
+                else:
+                    areg[n] = value
             continue
         match = re.match(r"move\.l #(-?\d+),-\(a7\)$", ins)
         if match:

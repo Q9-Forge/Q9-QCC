@@ -3,14 +3,19 @@
  * Description: Process environment for qclib: environ from the argv block
  *              of the parent, getenv, and system() through the q9sh shell.
  * Owner:       afoe, cla
- * Version:     1.0
- * Date:        2026-11-18
+ * Version:     1.2
+ * Date:        2026-12-06
  *
  * Edition History:
  *   Ed  Date        By    Comment
  *   1   2026-11-18  cla   Created (plan K, environment group); before,
  *                         getenv always reported "unset" and system()
  *                         failed.
+ *   2   2026-12-06  ada   Built with -regabi: getenv and system with
+ *                         ordinary prototypes; their adapters in
+ *                         extra_env.a and extra_system.a removed.
+ *   3   2026-12-06  cla   Note on the convention updated: -regabi is gone,
+ *                         the register convention is the only mode.
  *
  * Notes:
  *   - The argv block is the F$Fork parameter form used by the bash 1.12
@@ -24,8 +29,8 @@
  *   - system() forks q9sh with the command as its parameter, passes the
  *     environment on and returns the exit status (system error code). The
  *     shell must be in memory or in the execution directory.
- *   - Entry points with the register ABI are in extra_env.a and
- *     extra_system.a; they pass a pointer to the argument frame (int *a).
+ *   - Register convention: getenv and system are called directly; _initarg
+ *     in extra_env.a calls qe_init.
  *   - No C globals here: qclib C globals live in the module and are shared
  *     by all processes of a program. The environment vector and the
  *     parameter buffer are per-process vsect storage of the adapters
@@ -113,19 +118,19 @@ void qe_init(void)
 	_q9_setenvp(v);
 }
 
-/* Function: qe_getenv
- * getenv(name).
- * Parameters: a[0] name.
- * Returns: The value, or 0 if the variable is not set. */
-char *qe_getenv(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    getenv
+ * Description: Value of an environment variable.
+ * Parameter:   char *name                            variable name
+ * Return:      char *                                the value, or 0 if the variable is not set
+ *-------------------------------------------------------------------------------------------------*/
+char *getenv(char *name)
 {
-	char *name;
 	char *e;
 	char **v;
 	long i;
 	long k;
 
-	name = (char *)a[0];
 	if (name == 0)
 		return 0;
 	v = _q9_envvec();
@@ -264,21 +269,20 @@ long qe_mkparam(char *prog, char *args, char *qe_par)
 	return n;
 }
 
-/* Function: qe_system
- * system(cmd): runs the command line through q9sh and waits for it.
- * Parameters: a[0] command line, or 0 to ask whether a shell exists.
- * Returns: Exit status of the shell, 1 for a null command, -1 if the
- *          shell could not be started. */
-int qe_system(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    system
+ * Description: Run a command line through q9sh and wait for it.
+ * Parameter:   char *cmd                             command line, or 0 to ask whether a shell exists
+ * Return:      int                                   exit status of the shell, 1 for a null command, -1 if the shell could not be started
+ *-------------------------------------------------------------------------------------------------*/
+int system(char *cmd)
 {
-	char *cmd;
 	char *par;
 	long n;
 	int pid;
 	int got;
 	int st;
 
-	cmd = (char *)a[0];
 	if (cmd == 0)
 		return 1;
 	par = _q9_parbuf();

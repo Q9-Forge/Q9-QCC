@@ -15,7 +15,7 @@
 #              Exit code: 0 all six right, 1 wrong results or run error, 2 setup error,
 #              77 skipped.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -25,6 +25,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-09-16| 0.10| Initial version                                                          | afoe
 # 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+# 26-12-06| 0.21| QCC_LIBDIR = repository build (qcc linked the staged SDK library)        | ada
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -34,6 +35,8 @@ REPO="$(cd ../.. && pwd)"
 # shellcheck disable=SC1091
 . "$REPO/tools/target_env.sh"
 QCC="$REPO/Q9-QCC/build/qcc"
+# qcc links the repository build of qclib, also when Q9SDK selects an installed SDK
+export QCC_LIBDIR="$PWD/build"
 QR68K="$REPO/Q9-BACKEND-68K/q9-qr68k/build/qr68k"
 QL68K="$REPO/Q9-BACKEND-68K/q9-ql68k/build/ql68k"
 for t in "$QCC" "$QR68K" "$QL68K"; do

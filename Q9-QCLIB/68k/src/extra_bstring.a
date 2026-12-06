@@ -1,10 +1,10 @@
 *-------------------------------------------------------------------------------------------------
 * File:        extra_bstring.a
 *
-* Description: The BSD byte string functions bzero, bcopy and bcmp. bcopy and bcmp jump to
+* Description: The BSD byte string functions bzero, bcopy and bcmp. bcopy and bcmp call
 *              memmove and memcmp, whose arguments are in the same places.
 * Owner:       afoe / cla
-* Version:     0.10
+* Version:     0.11
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -13,6 +13,9 @@
 * Date    | Ver.| Description                                                              | By
 *---------+-----+--------------------------------------------------------------------------+------
 * 26-12-02| 0.10| Initial version                                                          | cla
+* 26-12-06| 0.11| bcopy/bcmp call memmove/memcmp with bsr instead of jumping with bra: a   | ada
+*         |     | bra to another psect cannot go through the jump table of ql68 -a, and    |
+*         |     | the demand-driven member order can put memcmp more than 32 KiB away      |
 *---------+-----+--------------------------------------------------------------------------+------
          psect qbstring,0,0,0,0,0
 *-------------------------------------------------------------------------------------------------
@@ -40,7 +43,10 @@ bz_done
 *-------------------------------------------------------------------------------------------------
 bcopy:
          exg     d0,d1                          * memmove takes the destination first
-         bra     memmove
+         move.l  4(a7),-(a7)                    * byte count as the third argument
+         bsr     memmove
+         addq.l  #4,a7
+         rts
 
 *-------------------------------------------------------------------------------------------------
 * Function:    bcmp
@@ -49,5 +55,8 @@ bcopy:
 * Return:      d0: 0 if equal, otherwise not 0
 *-------------------------------------------------------------------------------------------------
 bcmp:
-         bra     memcmp
+         move.l  4(a7),-(a7)                    * byte count as the third argument
+         bsr     memcmp
+         addq.l  #4,a7
+         rts
          ends

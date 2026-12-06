@@ -5,7 +5,7 @@
  *              optimizer, the assembler and the linker as one configurable pipeline, either on a
  *              development host or natively on Q9.
  * Owner:       afoe / cla
- * Version:     0.35
+ * Version:     0.37
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -33,6 +33,10 @@
  *         |     | tmpdir on the host, the current directory on Q9); -o=FILE as -o FILE    |
  * 26-12-05| 0.35| Configuration key datamodel; with datamodel=LP64 qcc puts #defmodel LP64 | cla
  *         |     | in front of the preprocessed source                                      |
+ * 26-12-06| 0.36| --regabi passes -regabi to qir68k (68k register convention, step 2 of    | ada
+ *         |     | docs/PLAN_REGISTER_ABI.md); without it the backend call is unchanged     |
+ * 26-12-06| 0.37| --regabi removed: the register convention is the only 68k mode of qir68k | cla
+ *         |     | (step 8 of docs/PLAN_REGISTER_ABI.md)                                    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -921,7 +925,7 @@ preprocess:
 		if (assembly_only || object_only) {
 			#if defined(QCC_NATIVE)
 			{
-				char *stage_argv[7];
+				char *stage_argv[8];
 				char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
 				int sa;
 				sprintf(stage_in, "%s/output.ir", tmpdir);
@@ -934,9 +938,11 @@ preprocess:
 					stage_argv[3] = "-target=q9";
 					stage_argv[sa++] = cpu_arg;
 					stage_argv[sa++] = "-part";
-				} else if (large_data) {
-					stage_argv[sa++] = "-largedata";
-					stage_argv[sa++] = "-remotedata";
+				} else {
+					if (large_data) {
+						stage_argv[sa++] = "-largedata";
+						stage_argv[sa++] = "-remotedata";
+					}
 				}
 				stage_argv[sa] = NULL;
 				if (q9_exec_argv(backend, stage_argv) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
@@ -945,7 +951,8 @@ preprocess:
 			if (strcmp(target, "Q9-ARM64") == 0)
 				sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s -part", backend, tmpdir, tmpdir, cpu);
 			else
-				sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir, large_data ? " -largedata -remotedata" : "");
+				sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir,
+					large_data ? " -largedata -remotedata" : "");
 			if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 			#endif
 			if (optimizer[0] != '\0') {
@@ -1026,7 +1033,7 @@ preprocess:
 		/*--- stage 3: backend ---------------------------------------------------------------*/
 		#if defined(QCC_NATIVE)
 		{
-			char *stage_argv[7]; char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
+			char *stage_argv[8]; char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
 			int sa;
 			sprintf(stage_in, "%s/output.ir", tmpdir); sprintf(stage_out, "%s/output.s68k", tmpdir);
 			stage_argv[0] = (char *)backend; stage_argv[1] = stage_in; stage_argv[2] = stage_out; stage_argv[3] = "-native";
@@ -1035,9 +1042,11 @@ preprocess:
 				sprintf(cpu_arg, "-mcpu=%s", cpu);
 				stage_argv[3] = "-target=q9";
 				stage_argv[sa++] = cpu_arg;
-			} else if (large_data) {
-				stage_argv[sa++] = "-largedata";
-				stage_argv[sa++] = "-remotedata";
+			} else {
+				if (large_data) {
+					stage_argv[sa++] = "-largedata";
+					stage_argv[sa++] = "-remotedata";
+				}
 			}
 			stage_argv[sa] = NULL;
 			if (q9_exec_argv(backend, stage_argv) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
@@ -1046,7 +1055,8 @@ preprocess:
 		if (strcmp(target, "Q9-ARM64") == 0)
 			sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s", backend, tmpdir, tmpdir, cpu);
 		else
-			sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir, large_data ? " -largedata -remotedata" : "");
+			sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir,
+				large_data ? " -largedata -remotedata" : "");
 		if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 		#endif
 		/*--- stage 4: optimizer (optional) --------------------------------------------------*/

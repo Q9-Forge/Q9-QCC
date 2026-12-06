@@ -2,9 +2,9 @@
  * File:        extra_dir.c
  *
  * Description: Directory stream of dir.h: opendir, readdir and closedir read the 32-byte entries
- *              of a directory file. The entry points with the register ABI are in extra_dir.a.
+ *              of a directory file.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.20
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -13,6 +13,8 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-02| 0.10| Initial version                                                          | cla
+ * 26-12-06| 0.20| Built with -regabi: opendir/readdir/closedir with the prototypes of     | ada
+ *         |     | dir.h, extra_dir.a removed                                               |
  *---------+-----+--------------------------------------------------------------------------+------
  *
  * Notes:
@@ -39,19 +41,17 @@ struct q9_dir_stream {
 };
 
 /*-------------------------------------------------------------------------------------------------
- * Function:    qd_opendir
+ * Function:    opendir
  * Description: Open a directory for reading.
- * Parameter:   int *a                                argument frame (extra_dir.a): path name
- * Return:      int                                   directory stream, 0 on error
+ * Parameter:   char *name                            path name of the directory
+ * Return:      DIR *                                 directory stream, 0 on error
  *-------------------------------------------------------------------------------------------------*/
-int qd_opendir(int *a)
+DIR *opendir(char *name)
 {
-	char *name;
 	path_id p;
 	struct q9_dir_stream *d;
 	struct direct *e;
 
-	name = (char *) a[0];
 	if (name == 0)
 		return 0;
 	if (_os_open(name, FAM_READ | FAM_DIR, &p) != 0)
@@ -68,18 +68,17 @@ int qd_opendir(int *a)
 	}
 	d->path = p;
 	d->entry = e;
-	return (int) d;
+	return d;
 }
 
 /*-------------------------------------------------------------------------------------------------
- * Function:    qd_readdir
+ * Function:    readdir
  * Description: Read the next used directory entry.
- * Parameter:   int *a                                argument frame (extra_dir.a): stream
- * Return:      int                                   struct direct of the stream, 0 at the end
+ * Parameter:   DIR *d                                directory stream
+ * Return:      struct direct *                       entry of the stream, 0 at the end
  *-------------------------------------------------------------------------------------------------*/
-int qd_readdir(int *a)
+struct direct *readdir(DIR *d)
 {
-	struct q9_dir_stream *d;
 	struct direct *e;
 	unsigned char raw[QD_ENTRY];
 	u_int32 cnt;
@@ -87,7 +86,6 @@ int qd_readdir(int *a)
 	int c;
 	long addr;
 
-	d = (struct q9_dir_stream *) a[0];
 	if (d == 0)
 		return 0;
 	e = d->entry;
@@ -113,24 +111,20 @@ int qd_readdir(int *a)
 	e->d_addr = addr;
 	e->d_namlen = i;
 	e->d_reclen = sizeof(struct direct);
-	return (int) e;
+	return e;
 }
 
 /*-------------------------------------------------------------------------------------------------
- * Function:    qd_closedir
+ * Function:    closedir
  * Description: Close a directory stream and release it.
- * Parameter:   int *a                                argument frame (extra_dir.a): stream
- * Return:      int                                   0
+ * Parameter:   DIR *d                                directory stream, or 0
+ * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-int qd_closedir(int *a)
+void closedir(DIR *d)
 {
-	struct q9_dir_stream *d;
-
-	d = (struct q9_dir_stream *) a[0];
 	if (d != 0) {
 		_os_close(d->path);
 		free((char *) d->entry);
 		free((char *) d);
 	}
-	return 0;
 }

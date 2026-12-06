@@ -4,7 +4,7 @@
  * Description: Formatted output (printf, fprintf, sprintf) for the Q9 68k runtime without relying on
  *              compiler varargs support.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.41
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,16 +16,19 @@
  * 26-11-15| 0.20| Flags, field width and number precision; output through qf_out           | cla
  * 26-11-18| 0.25| %f with precision and field width, rounding half to even                 | cla
  * 26-12-02| 0.30| Port into the cleaned tree: English comments, neutral wording            | cla
+ * 26-12-06| 0.40| Built with -regabi: printf, fprintf and sprintf are variadic functions   | ada
+ *         |     | of their own, printf.a removed; the "..." arguments are always on the    |
+ *         |     | stack, so the special case of a double as first argument is gone        |
+ * 26-12-06| 0.41| Comments: -regabi is gone, the register convention is the only mode      | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* printf, fprintf, and sprintf implementation for qclib.
  *
- * The printf.a adapter packs arguments into one contiguous field:
- *
- *     args[0] = first argument, args[1] = second, ...
- *
- * This avoids varargs and parameter-address handling in the bootstrap subset.
- * The format string is args[0] for printf and args[1] for fprintf/sprintf.
+ * The file is built with the register convention (docs/ABI_68K.md section 5): the named
+ * parameters of a variadic function come in d0/d1, every "..." argument lies on the stack,
+ * ascending from 8(a5), a double as 8 bytes (high long first). The formatter does not use va_arg: QCC's va_arg expects a double
+ * in its boxed form, while callers through CALLEXT pass the real 8 bytes. It walks the stack
+ * area as an int array instead, which QP_VA_FIRST locates (see there).
  *
  * The output sink is global state: qp_sink selects buffered system output via
  * _os_write or direct output to a string buffer. This keeps the call surface
@@ -41,9 +44,16 @@
  * indexing through pointer fields, or function-local static storage. */
 
 /* Output and FILE resolution live in file.c (terminal LF handling). */
-int qf_out(int p, char *buf, int n);
-int qf_pathof(int fp);
-int *qf_std(int n);
+extern int qf_out(int p, char *buf, int n);
+extern int qf_pathof(int fp);
+extern int *q9_standard_stream(int n);
+
+/* Address of the first "..." argument of a variadic function (register convention) whose named
+ * parameters all came in registers (at most two 4-byte parameters). The backend stores the
+ * first named parameter at -4(a5), and the "..." arguments start at 8(a5), behind the saved a5
+ * and the return address: 12 bytes, three ints, above the address of the first parameter.
+ * "first" must be the FIRST named parameter of the function. */
+#define QP_VA_FIRST(first) ((int *) &first + 3)
 
 #define QP_BUF 128
 
@@ -650,8 +660,7 @@ static void qp_conv(int v, int c, int fl, int width, int prec)
 		qp_pad(32, width - total);
 }
 
-/* Shared formatter. fi is the format-string index; variadic arguments start
- * at fi+1.
+/* Shared formatter.
  *
  * Supported: %d %i %u %x %X %o %p %c %s %f %%, flags - 0 + space #, a
  * field width (number or *), a precision (.number or .*; for numbers the
@@ -663,13 +672,15 @@ static void qp_conv(int v, int c, int fl, int width, int prec)
  *
  * Anything else is passed through unchanged instead of being dropped.
  */
-/* Function: qp_run
- * Interprets one format string and its argument frame.
- * Parameters: args Runtime arguments; fi Format-string index.
- * Returns: Number of emitted characters, or a negative format error. */
-int qp_run(int *args, int fi)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    qp_run
+ * Description: Interpret one format string and its arguments.
+ * Parameter:   char *f                               format string
+ *              int *args                             the "..." arguments as ints; a double takes two (high, low)
+ * Return:      int                                   number of characters written
+ *-------------------------------------------------------------------------------------------------*/
+int qp_run(char *f, int *args)
 {
-	char *f;
 	char *spec;
 	int ai;
 	int c;
@@ -678,22 +689,10 @@ int qp_run(int *args, int fi)
 	int fl;
 	int n;
 	char *str;
-	int firstArg;
 
-	f = (char *) args[fi];
-	ai = fi + 1;
-	/* SWITCH FOR double ARGUMENTS (2026-09-17): printf.a copies d0/d1/stack MECHANICALLY into
-	   this array -- it knows nothing about types. For ALL arguments except the FIRST this is
-	   enough: as soon as one argument no longer fits into a register (whatever its type), all
-	   following ones spill as well, following the measured byte-offset model
-	   (docs/FLOAT_PLAN_de.md) -- from then on everything simply lies one after the other on the
-	   stack, and a double occupies two consecutive args[] cells (hi, lo) instead of one. Only the
-	   FIRST variadic argument is a special case: a "normal" (4-byte) value lies in d1
-	   (args[fi+1], the previous assumption), but a double no longer fits next to the format
-	   string in d0 -- it goes COMPLETELY onto the stack, and d1 stays an unused garbage cell. The
-	   two halves then lie where the stack part lands mechanically anyway: args[fi+2]/args[fi+3]
-	   (fi+1 remains the unused d1 cell and is simply skipped). */
-	firstArg = 1;
+	ai = 0;
+	/* Every "..." argument lies on the stack (fixedCount window of CALLEXT, docs/ABI_68K.md
+	   section 5), so a double always takes two consecutive cells (high, low), wherever it stands. */
 	qp_cnt = 0;
 	qp_len = 0;
 	if (f == 0)
@@ -727,7 +726,6 @@ int qp_run(int *args, int fi)
 		if (*f == 42) {                 /* * */
 			width = args[ai];
 			ai = ai + 1;
-			firstArg = 0;
 			if (width < 0) {
 				fl = fl | 1;
 				width = -width;
@@ -746,7 +744,6 @@ int qp_run(int *args, int fi)
 			if (*f == 42) {                 /* * */
 				prec = args[ai];
 				ai = ai + 1;
-				firstArg = 0;
 				f++;
 			} else {
 				prec = 0;
@@ -769,7 +766,6 @@ int qp_run(int *args, int fi)
 		           c == 88 || c == 111 || c == 112) {   /* d i u x X o p */
 			qp_conv(args[ai], c, fl, width, prec);
 			ai = ai + 1;
-			firstArg = 0;
 		} else if (c == 99) {                   /* c */
 			if ((fl & 1) == 0)
 				qp_pad(32, width - 1);
@@ -777,7 +773,6 @@ int qp_run(int *args, int fi)
 			if (fl & 1)
 				qp_pad(32, width - 1);
 			ai = ai + 1;
-			firstArg = 0;
 		} else if (c == 115) {                  /* s */
 			str = (char *) args[ai];
 			if (str == 0)
@@ -791,18 +786,10 @@ int qp_run(int *args, int fi)
 			if (fl & 1)
 				qp_pad(32, width - n);
 			ai = ai + 1;
-			firstArg = 0;
-		} else if (c == 102 || c == 70) {       /* f F -- s.o., 2026-09-17 */
-			if (firstArg) {
-				qp_fdouble((unsigned long) args[ai + 1], (unsigned long) args[ai + 2],
-				           fl, width, prec);
-				ai = ai + 3;
-			} else {
-				qp_fdouble((unsigned long) args[ai], (unsigned long) args[ai + 1],
-				           fl, width, prec);
-				ai = ai + 2;
-			}
-			firstArg = 0;
+		} else if (c == 102 || c == 70) {       /* f F */
+			qp_fdouble((unsigned long) args[ai], (unsigned long) args[ai + 1],
+			           fl, width, prec);
+			ai = ai + 2;
 		} else {
 			/* Pass unknown specifications through unchanged instead of
 			   silently dropping them. */
@@ -842,51 +829,62 @@ int qp_pathof(int fp)
 	return qf_pathof(fp);
 }
 
-/* Function: printf_a
- * Formats output to the standard output stream.
- * Parameters: args Runtime argument frame.
- * Returns: Formatted character count. */
-int printf_a(int *args)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    printf
+ * Description: Formatted output to stdout.
+ * Parameter:   char *fmt                             format string
+ *              ...                                   arguments of the conversions
+ * Return:      int                                   number of characters written
+ *-------------------------------------------------------------------------------------------------*/
+int printf(char *fmt, ...)
 {
 	qp_sink = 0;
-	qp_path = qf_pathof((int) qf_std(1));
-	return qp_run(args, 0);
+	qp_path = qf_pathof((int) q9_standard_stream(1));
+	return qp_run(fmt, QP_VA_FIRST(fmt));
 }
 
 /* Never write to a closed file, and report the failure: C89 requires a
    negative return value on error. Without this check fprintf would report
    a character count while qp_flush discarded the bytes. */
-/* Function: fprintf_a
- * Formats output to a selected FILE stream.
- * Parameters: args Runtime argument frame.
- * Returns: Formatted character count. */
-int fprintf_a(int *args)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fprintf
+ * Description: Formatted output to a stream; a null stream writes to path 2.
+ * Parameter:   char *fp                              stream
+ *              char *fmt                             format string
+ *              ...                                   arguments of the conversions
+ * Return:      int                                   number of characters written, or -1 for a closed stream
+ *-------------------------------------------------------------------------------------------------*/
+int fprintf(char *fp, char *fmt, ...)
 {
 	int p;
 
-	p = qp_pathof(args[0]);
+	p = qp_pathof((int) fp);
 	if (p < 0)
 		return -1;
 	qp_sink = 0;
 	qp_path = p;
-	return qp_run(args, 1);
+	return qp_run(fmt, QP_VA_FIRST(fp));
 }
 
 /* sprintf appends the terminating NUL, which is excluded from the return
    value as required by C89. */
-/* Function: sprintf_a
- * Formats output into a caller-provided character buffer.
- * Parameters: args Runtime argument frame.
- * Returns: Formatted character count. */
-int sprintf_a(int *args)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    sprintf
+ * Description: Formatted output into a caller buffer, terminated with a NUL.
+ * Parameter:   char *dst                             buffer
+ *              char *fmt                             format string
+ *              ...                                   arguments of the conversions
+ * Return:      int                                   number of characters stored, excluding the NUL
+ *-------------------------------------------------------------------------------------------------*/
+int sprintf(char *dst, char *fmt, ...)
 {
 	int n;
 
-	qp_dst = (char *) args[0];
+	qp_dst = dst;
 	if (qp_dst == 0)
 		return 0;
 	qp_sink = 1;
-	n = qp_run(args, 1);
+	n = qp_run(fmt, QP_VA_FIRST(dst));
 	*qp_dst = 0;
 	qp_sink = 0;
 	return n;

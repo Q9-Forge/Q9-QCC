@@ -1,11 +1,10 @@
 *****************************************************************************
 * File:        extra_env.a
-* Description: register-ABI entry points of the environment (getenv) and
-*              the startup hook _initarg, which builds environ; adapters to
-*              extra_env.c.
+* Description: the startup hook _initarg, which builds environ (qe_init in
+*              extra_env.c), and the per-process environment storage.
 * Owner:       afoe, cla
-* Version:     1.1
-* Date:        2026-11-18
+* Version:     2.0
+* Date:        2026-12-06
 *
 * Edition History:
 *   Ed  Date        By    Comment
@@ -16,6 +15,8 @@
 *   2   2026-12-02  cla   _q9_environp: address of _environ for the
 *                         _environ macro of stdlib.h (QCC programs cannot
 *                         address the vsect variable of another file).
+*   3   2026-12-06  ada   getenv adapter removed (extra_env.c is built with
+*                         -regabi); _initarg calls qe_init by its own name.
 *****************************************************************************
          psect qenv,0,0,0,0,0
 * per-process storage (C globals would be shared by all processes)
@@ -26,15 +27,7 @@ qe_vec:    ds.l 65               * environ: up to 64 strings, then 0
 * Startup hook (called by q9_start before main): builds environ.
 * Returns: Nothing; d0/d1/a0/a1 are used.
 _initarg:
-         bsr     tc_qe_init
-         rts
-* Function: getenv
-* One argument (d0): frame of one long, calls qe_getenv.
-getenv:
-         move.l  d0,-(a7)
-         pea     (a7)
-         bsr     tc_qe_getenv
-         addq.l  #8,a7
+         bsr     qe_init
          rts
 * Function: _q9_parblk
 * Raw parameter area kept by q9_start.

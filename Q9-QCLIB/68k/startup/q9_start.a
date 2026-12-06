@@ -7,6 +7,8 @@
 *   2   2026-11-18  cla   _q9par/_q9parsz keep the raw parameter area for
 *                         the environment (extra_env.c, plan K: getenv,
 *                         environ, system).
+*   3   2026-12-06  cla   MAIN CALL note: main is entered with the register
+*                         convention, no compiler wrapper "main:" any more.
 *
 * ORIGIN
 *   Written from SPEC.md and from the qclib
@@ -19,7 +21,7 @@
 *   never needed them.
 *   Two facts were measured with our own tools (qr68 + ql68):
 *     - data layout produced by ql68 (see "DATA AREA" below)
-*     - the "main" wrapper that QCC emits (see "MAIN CALL" below)
+*     - how QCC enters "main" (see "MAIN CALL" below)
 *
 * ENTRY (kernel state after the fork call, SPEC section 1)
 *   a3 = primary module     a5 = a7 = parameter area, d5.l = its length
@@ -62,11 +64,11 @@
 *     _q9par/_q9parsz; qclib's _initarg builds environ from it when the parent
 *     passed an argv block (extra_env.c)
 *
-* MAIN CALL  (measured: what QCC's "main" wrapper reads)
-*   d0 = argc, d1 = argv (register convention of the reference C ABI); the compiler's
-*   wrapper "main:" pushes them itself and supplies envp = 0 to tc_main,
-*   so the envp pushed here (4(a7) at entry, caller cleans up) is only
-*   for hand-written mains.  main's result arrives in d0.
+* MAIN CALL
+*   d0 = argc, d1 = argv (register convention of the reference C ABI);
+*   QCC enters main with this convention like every other function, so a
+*   main with a third parameter finds the envp pushed here (4(a7) at
+*   entry, caller cleans up).  main's result arrives in d0.
 *
 * END
 *   After main: bsr exit (qclib: atexit handlers, then _os_exit).  If that

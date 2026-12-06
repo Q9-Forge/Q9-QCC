@@ -1,26 +1,31 @@
-/*
- * q9-qclib file I/O
+/*-------------------------------------------------------------------------------------------------
+ * File:        file.c
  *
- * Purpose:
- *   Provides the Q9 FILE abstraction and unbuffered Q9 file operations.
- *   A FILE handle identifies an entry in the Q9 path table rather than a
- *   native FILE layout.
+ * Description: The Q9 FILE abstraction and the unbuffered stdio file functions of qclib. A FILE
+ *              handle is the address of an entry in the path table of this file, not a native
+ *              FILE layout.
+ * Owner:       afoe / cla
+ * Version:     0.51
  *
- * Edition history:
- *   2026-09-11  Introduced the English source-header format.
- *   2026-11-15  cla  Real stdin/stdout/stderr streams (table entries for
- *                    paths 0-2), qf_init, freopen, getc/ungetc on streams,
- *                    line input via I$ReadLn and LF -> CR LF on terminals.
- *   2026-11-16  cla  _os_delete with access mode (write = data directory).
- *   2026-11-15  cla  qf_std instead of stdin/stdout/stderr globals, so
- *                    -largedata -remotedata programs can use the streams.
- *   2026-11-18  cla  fopen modes "a", "r+", "w+", "a+" ("b" ignored);
- *                    fseek, ftell, rewind, fgetpos, fsetpos (read buffer
- *                    and pushback are dropped on a seek); tmpnam, tmpfile
- *                    (removed on fclose). Built with -remotedata, so the
- *                    tables are per process.
- *   2026-12-02  cla  qf_open receives the path number as a 16-bit value, as
- *                    _os_open/_os_create now store it (path_id).
+ * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+ *
+ * Edition History
+ *---------+-----+--------------------------------------------------------------------------+------
+ * Date    | Ver.| Description                                                              | By
+ *---------+-----+--------------------------------------------------------------------------+------
+ * 26-09-11| 0.10| English source header                                                    | afoe
+ * 26-11-15| 0.20| Real stdin/stdout/stderr streams (table entries for paths 0-2), qf_init, | cla
+ *         |     | freopen, getc/ungetc, line input via I$ReadLn, LF -> CR LF on terminals  |
+ * 26-11-15| 0.21| qf_std instead of stdin/stdout/stderr globals (-largedata -remotedata)   | cla
+ * 26-11-16| 0.22| _os_delete with access mode (write = data directory)                     | cla
+ * 26-11-18| 0.30| fopen modes "a", "r+", "w+", "a+"; fseek, ftell, rewind, fgetpos,        | cla
+ *         |     | fsetpos; tmpnam, tmpfile; built with -remotedata (tables per process)    |
+ * 26-12-02| 0.40| qf_open receives the path number as a 16-bit value (path_id)             | cla
+ * 26-12-06| 0.50| Built with -regabi: the frame functions (int *a) became the public stdio | ada
+ *         |     | functions with ordinary prototypes; the adapters of file.a,              |
+ *         |     | extra_file.a, extra_getc.a and extra_stdio.a are gone                    |
+ * 26-12-06| 0.51| Comment: -regabi is gone, the register convention is the only mode       | cla
+ *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
  * The public FILE handle is the address of a Q9 path-table entry. The entry
@@ -64,7 +69,7 @@ int qf_path[QF_TAB];
 int qf_live[QF_TAB];
 
 /* The standard streams are the fixed entries QF_STD..QF_STD+2; programs
- * reach them through qf_std (stdio.h macros), never through a shared global:
+ * reach them through q9_standard_stream (stdio.h macros), never through a shared global:
  * -remotedata forbids cross-file globals. */
 
 /* Terminal cache per path: 0 unknown, 1 SCF device, 2 anything else. */
@@ -100,6 +105,11 @@ char qf_tnbuf[QF_TNAME];        /* tmpnam(0) result */
 int qf_tcount;                  /* tmpnam serial number */
 
 extern char *realloc(char *p, int n);
+
+/* The functions below are entered with the register convention of the library (the only mode
+ * of qir68k, docs/ABI_68K.md): arguments 1 and 2 in d0/d1, the rest on the stack. Programs call them under
+ * their stdio.h names directly, there are no adapters. A FILE * is written as char * here because
+ * the source does not include stdio.h. */
 
 /* A FILE handle is the address of qf_path[i]. Compare addresses directly
  * instead of assuming a particular array element size. */
@@ -152,11 +162,13 @@ int qf_init(void)
 	return 0;
 }
 
-/* Function: qf_std
- * Handle of a standard stream (stdio.h: stdin, stdout, stderr).
- * Parameters: n 0 stdin, 1 stdout, 2 stderr.
- * Returns: FILE handle, or 0 for any other n. */
-int *qf_std(int n)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9_standard_stream
+ * Description: Handle of a standard stream; stdio.h defines stdin, stdout and stderr with it.
+ * Parameter:   int n                                 0 stdin, 1 stdout, 2 stderr
+ * Return:      int *                                 FILE handle, or 0 for any other n
+ *-------------------------------------------------------------------------------------------------*/
+int *q9_standard_stream(int n)
 {
 	if (n < 0 || n > 2)
 		return 0;
@@ -251,18 +263,21 @@ void qf_forget(int p)
 		qf_tty[p] = 0;
 }
 
-/* Function: qf_clearerr
- * Clears the per-stream error and end-of-file indicators. */
-int qf_clearerr(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    clearerr
+ * Description: Clear the error and end-of-file indicators of a stream.
+ * Parameter:   char *fp                              stream
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void clearerr(char *fp)
 {
 	int i;
 
-	i = qf_index((char *) a[0]);
+	i = qf_index(fp);
 	if (i >= 0) {
 		qf_err[i] = 0;
 		qf_eof[i] = 0;
 	}
-	return 0;
 }
 
 /* Refills one per-file read buffer. */
@@ -313,14 +328,16 @@ int qf_fill(int i)
 	return 1;
 }
 
-/* Function: qf_open
- * Opens or creates a file using the requested mode.
- * Parameters: a IR argument frame containing path and mode.
- * Returns: FILE handle, or null on failure. */
-char *qf_open(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fopen
+ * Description: Open or create a file. Modes "r", "w", "a", each optionally with "+" ("b" is
+ *              ignored).
+ * Parameter:   char *name                            path name
+ *              char *mode                            mode string
+ * Return:      char *                                FILE handle, or 0 on failure
+ *-------------------------------------------------------------------------------------------------*/
+char *fopen(char *name, char *mode)
 {
-	char *name;
-	char *mode;
 	int i;
 	int frei;
 	int p;
@@ -333,8 +350,6 @@ char *qf_open(int *a)
 	int am;
 	long size;
 
-	name = (char *) a[0];
-	mode = (char *) a[1];
 	frei = -1;
 	for (i = 0; i < QF_MAX; i++) {
 		if (qf_live[i] == 0)
@@ -412,16 +427,18 @@ char *qf_open(int *a)
 	return (char *) &qf_path[frei];
 }
 
-/* Function: qf_close
- * Closes a Q9 file handle and releases its table entry.
- * Parameters: a IR argument frame containing the handle.
- * Returns: Zero on success, or an system error code. */
-int qf_close(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fclose
+ * Description: Close a stream and release its table entry; a tmpfile is removed.
+ * Parameter:   char *fp                              stream
+ * Return:      int                                   0 on success, -1 on error
+ *-------------------------------------------------------------------------------------------------*/
+int fclose(char *fp)
 {
 	int i;
 	int rc;
 
-	i = qf_index((char *) a[0]);
+	i = qf_index(fp);
 	if (i < 0 || qf_live[i] == 0)
 		return -1;
 	rc = _os_close(qf_path[i]);
@@ -440,20 +457,23 @@ int qf_close(int *a)
 	return 0;
 }
 
-/* Function: qf_reopen
- * freopen: closes the stream and opens a new file in the same entry. For a
- * standard stream the new file gets the same path number, because Q9
- * hands out the lowest free number and the old one was just closed.
- * Parameters: a IR argument frame: name, mode, handle.
- * Returns: The handle, or null on failure. */
-char *qf_reopen(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    freopen
+ * Description: Close the stream and open a new file in the same table entry. For a standard
+ *              stream the new file gets the same path number, because Q9 hands out the lowest
+ *              free number and the old one was just closed.
+ * Parameter:   char *name                            path name
+ *              char *mode                            mode string as for fopen
+ *              char *stream                          stream to reuse
+ * Return:      char *                                the stream, or 0 on failure
+ *-------------------------------------------------------------------------------------------------*/
+char *freopen(char *name, char *mode, char *stream)
 {
-	int args[2];
 	char *fp;
 	int i;
 	int j;
 
-	i = qf_index((char *) a[2]);
+	i = qf_index(stream);
 	if (i < 0)
 		return 0;
 	if (qf_live[i] != 0) {
@@ -461,9 +481,7 @@ char *qf_reopen(int *a)
 		qf_forget(qf_path[i]);
 		qf_live[i] = 0;
 	}
-	args[0] = a[0];
-	args[1] = a[1];
-	fp = qf_open(args);
+	fp = fopen(name, mode);
 	if (fp == 0)
 		return 0;
 	j = qf_index(fp);
@@ -478,17 +496,19 @@ char *qf_reopen(int *a)
 	return (char *) &qf_path[i];
 }
 
-/* Function: qf_getc
- * Reads one character from a stream (buffered like fgets).
- * Parameters: a IR argument frame containing the handle.
- * Returns: Character 0..255, or -1 at end of file or on error. */
-int qf_getc(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fgetc
+ * Description: Read one character from a stream (buffered like fgets); CR is returned as LF.
+ * Parameter:   char *fp                              stream
+ * Return:      int                                   character 0..255, or -1 at end of file or on error
+ *-------------------------------------------------------------------------------------------------*/
+int fgetc(char *fp)
 {
 	int i;
 	int c;
 	char *buf;
 
-	i = qf_index((char *) a[0]);
+	i = qf_index(fp);
 	if (i < 0 || qf_live[i] == 0)
 		return -1;
 	if (qf_back[i] >= 0) {
@@ -508,53 +528,64 @@ int qf_getc(int *a)
 	return c;
 }
 
-/* Function: qf_getchar
- * Reads one character from stdin.
- * Returns: Character 0..255, or -1. */
-int qf_getchar(void)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    getc
+ * Description: Read one character from a stream; the same as fgetc.
+ * Parameter:   char *fp                              stream
+ * Return:      int                                   character 0..255, or -1
+ *-------------------------------------------------------------------------------------------------*/
+int getc(char *fp)
 {
-	int args[1];
-
-	args[0] = (int) &qf_path[QF_STD];
-	return qf_getc(args);
+	return fgetc(fp);
 }
 
-/* Function: qf_ungetc
- * Pushes one character back onto a stream.
- * Parameters: a IR argument frame: character, handle.
- * Returns: The character, or -1. */
-int qf_ungetc(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    getchar
+ * Description: Read one character from stdin (which may have been reopened).
+ * Parameter:   void
+ * Return:      int                                   character 0..255, or -1
+ *-------------------------------------------------------------------------------------------------*/
+int getchar(void)
+{
+	return fgetc((char *) &qf_path[QF_STD]);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    ungetc
+ * Description: Push one character back onto a stream (one character per stream).
+ * Parameter:   int c                                 character; -1 (EOF) is rejected
+ *              char *fp                              stream
+ * Return:      int                                   the character as unsigned char, or -1
+ *-------------------------------------------------------------------------------------------------*/
+int ungetc(int c, char *fp)
 {
 	int i;
 
-	i = qf_index((char *) a[1]);
-	if (i < 0 || a[0] < 0)
+	i = qf_index(fp);
+	if (i < 0 || c < 0)
 		return -1;
-	qf_back[i] = a[0] & 255;
+	qf_back[i] = c & 255;
 	qf_eof[i] = 0;
-	return a[0] & 255;
+	return c & 255;
 }
 
 /* Return the number of complete items read, as required by C89. */
-/* Function: qf_read
- * Reads complete items from a Q9 file.
- * Parameters: a IR argument frame containing buffer, size, count and handle.
- * Returns: Number of items read. */
-int qf_read(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fread
+ * Description: Read complete items from a stream, unbuffered.
+ * Parameter:   char *buf                             destination
+ *              int size                              item size in bytes
+ *              int n                                 item count
+ *              char *fp                              stream
+ * Return:      int                                   number of complete items read
+ *-------------------------------------------------------------------------------------------------*/
+int fread(char *buf, int size, int n, char *fp)
 {
-	char *buf;
-	int size;
-	int n;
-	char *fp;
 	int want;
 	int got;
 	int rc;
 	int i;
 
-	buf = (char *) a[0];
-	size = a[1];
-	n = a[2];
-	fp = (char *) a[3];
 	if (fp == 0 || buf == 0 || size <= 0 || n <= 0)
 		return 0;
 	i = qf_index(fp);
@@ -578,24 +609,21 @@ int qf_read(int *a)
 	return got / size;
 }
 
-/* Function: qf_write
- * Writes complete items to a Q9 file.
- * Parameters: a IR argument frame containing buffer, size, count and handle.
- * Returns: Number of items written. */
-int qf_write(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fwrite
+ * Description: Write complete items to a stream; on a terminal line ends become CR LF.
+ * Parameter:   char *buf                             source
+ *              int size                              item size in bytes
+ *              int n                                 item count
+ *              char *fp                              stream
+ * Return:      int                                   number of complete items written
+ *-------------------------------------------------------------------------------------------------*/
+int fwrite(char *buf, int size, int n, char *fp)
 {
-	char *buf;
-	int size;
-	int n;
-	char *fp;
 	int want;
 	int done;
 	int i;
 
-	buf = (char *) a[0];
-	size = a[1];
-	n = a[2];
-	fp = (char *) a[3];
 	if (fp == 0 || buf == 0 || size <= 0 || n <= 0)
 		return 0;
 	i = qf_index(fp);
@@ -618,23 +646,21 @@ int qf_write(int *a)
    terminates the result with NUL. Q9 uses LF ($0a), while the reference clib
    uses CR ($0d); the difference follows from the compiler's newline
    representation. */
-/* Function: qf_gets
- * Reads one line into the caller's buffer.
- * Parameters: a IR argument frame containing buffer, limit and handle.
- * Returns: Buffer on success, or null at EOF/error. */
-char *qf_gets(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fgets
+ * Description: Read one line, including its line end, into the caller's buffer.
+ * Parameter:   char *dst                             buffer
+ *              int n                                 buffer size; at most n-1 bytes are read
+ *              char *fp                              stream
+ * Return:      char *                                dst, or 0 at end of file or on error
+ *-------------------------------------------------------------------------------------------------*/
+char *fgets(char *dst, int n, char *fp)
 {
-	char *dst;
-	int n;
-	char *fp;
 	int i;
 	int k;
 	char *buf;
 	int c;
 
-	dst = (char *) a[0];
-	n = a[1];
-	fp = (char *) a[2];
 	i = qf_index(fp);
 	if (dst == 0 || n <= 1 || i < 0 || qf_live[i] == 0)
 		return 0;
@@ -675,29 +701,33 @@ char *qf_gets(int *a)
 }
 
 /* Return the stored stream error state. */
-/* Function: qf_error
- * Returns the pending error state of a Q9 file handle.
- * Parameters: a IR argument frame containing the handle.
- * Returns: Non-zero when an I/O error occurred. */
-int qf_error(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    ferror
+ * Description: Return the error indicator of a stream.
+ * Parameter:   char *fp                              stream
+ * Return:      int                                   non-zero after an I/O error or for an invalid stream
+ *-------------------------------------------------------------------------------------------------*/
+int ferror(char *fp)
 {
 	int i;
 
-	i = qf_index((char *) a[0]);
+	i = qf_index(fp);
 	if (i < 0)
 		return 1;               /* An invalid stream is itself an error. */
 	return qf_err[i];
 }
 
-/* Function: qf_eof_state
- * Returns the pending end-of-file state of a Q9 file handle.
- * Parameters: a IR argument frame containing the handle.
- * Returns: Non-zero after a read reached end of file. */
-int qf_eof_state(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    feof
+ * Description: Return the end-of-file indicator of a stream.
+ * Parameter:   char *fp                              stream
+ * Return:      int                                   non-zero after a read reached the end of the file
+ *-------------------------------------------------------------------------------------------------*/
+int feof(char *fp)
 {
 	int i;
 
-	i = qf_index((char *) a[0]);
+	i = qf_index(fp);
 	if (i < 0)
 		return 1;
 	return qf_eof[i];
@@ -724,44 +754,57 @@ int qf_pathof(int fp)
 }
 
 /* C89 requires fputc to return the written character, not zero. */
-/* Function: qf_putc
- * Writes one character to a Q9 stream.
- * Parameters: a IR argument frame containing character and handle.
- * Returns: Character on success, or EOF-style failure. */
-int qf_putc(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fputc
+ * Description: Write one character to a stream.
+ * Parameter:   int c                                 character
+ *              char *fp                              stream
+ * Return:      int                                   the character as unsigned char, or -1 on error
+ *-------------------------------------------------------------------------------------------------*/
+int fputc(int c, char *fp)
 {
 	char eins[4];
 
-	eins[0] = a[0];
-	if (qf_out(qf_pathof(a[1]), eins, 1) < 0)
+	eins[0] = c;
+	if (qf_out(qf_pathof((int) fp), eins, 1) < 0)
 		return -1;
-	return a[0] & 255;
+	return c & 255;
 }
 
-/* Function: putchar
- * Writes one character to stdout (which may have been reopened).
- * Parameters: a IR argument frame containing the character.
- * Returns: Character on success, or EOF-style failure. */
-int putchar(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    putc
+ * Description: Write one character to a stream; the same as fputc.
+ * Parameter:   int c                                 character
+ *              char *fp                              stream
+ * Return:      int                                   the character as unsigned char, or -1 on error
+ *-------------------------------------------------------------------------------------------------*/
+int putc(int c, char *fp)
 {
-	char eins[4];
-
-	eins[0] = a[0];
-	if (qf_out(qf_pathof((int) &qf_path[QF_STD + 1]), eins, 1) < 0)
-		return -1;
-	return a[0] & 255;
+	return fputc(c, fp);
 }
 
-/* Function: qf_puts_f
- * Writes a string without appending a newline (fputs).
- * Parameters: a IR argument frame containing string and handle.
- * Returns: Non-negative success status, or failure. */
-int qf_puts_f(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    putchar
+ * Description: Write one character to stdout (which may have been reopened).
+ * Parameter:   int c                                 character
+ * Return:      int                                   the character as unsigned char, or -1 on error
+ *-------------------------------------------------------------------------------------------------*/
+int putchar(int c)
 {
-	char *s;
+	return fputc(c, (char *) &qf_path[QF_STD + 1]);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fputs
+ * Description: Write a string to a stream without a line end.
+ * Parameter:   char *s                               string
+ *              char *fp                              stream
+ * Return:      int                                   0 on success, -1 on error
+ *-------------------------------------------------------------------------------------------------*/
+int fputs(char *s, char *fp)
+{
 	int n;
 
-	s = (char *) a[0];
 	if (s == 0)
 		return -1;
 	n = 0;
@@ -769,24 +812,24 @@ int qf_puts_f(int *a)
 		n++;
 	if (n == 0)
 		return 0;
-	if (qf_out(qf_pathof(a[1]), s, n) < 0)
+	if (qf_out(qf_pathof((int) fp), s, n) < 0)
 		return -1;
 	return 0;
 }
 
 /* puts appends LF ($0a), matching qclib printf output and Q9 text files. */
-/* Function: qf_puts
- * Writes a string followed by a newline to stdout.
- * Parameters: a IR argument frame containing the string.
- * Returns: Non-negative success status, or failure. */
-int qf_puts(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    puts
+ * Description: Write a string and a line end (LF) to stdout.
+ * Parameter:   char *s                               string
+ * Return:      int                                   0 on success, -1 on error
+ *-------------------------------------------------------------------------------------------------*/
+int puts(char *s)
 {
-	char *s;
 	char nl[2];
 	int n;
 	int p;
 
-	s = (char *) a[0];
 	if (s == 0)
 		return -1;
 	p = qf_pathof((int) &qf_path[QF_STD + 1]);
@@ -836,33 +879,38 @@ long qf_tellpos(int i)
 	return pos;
 }
 
-/* Function: qf_seek
- * fseek(fp, offset, whence): SEEK_SET 0, SEEK_CUR 1, SEEK_END 2.
- * Parameters: a frame: handle, offset, whence.
- * Returns: 0, or -1 on error. */
-int qf_seek(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fseek
+ * Description: Set the position of a stream; buffered input and a pushed-back character are
+ *              dropped.
+ * Parameter:   char *fp                              stream
+ *              long offset                           offset from the origin
+ *              int whence                            origin: SEEK_SET 0, SEEK_CUR 1, SEEK_END 2
+ * Return:      int                                   0, or -1 on error
+ *-------------------------------------------------------------------------------------------------*/
+int fseek(char *fp, long offset, int whence)
 {
 	int i;
 	long base;
 	long size;
 
-	i = qf_index((char *) a[0]);
+	i = qf_index(fp);
 	if (i < 0 || qf_live[i] == 0)
 		return -1;
 	base = 0;
-	if (a[2] == 1) {
+	if (whence == 1) {
 		base = qf_tellpos(i);
 		if (base < 0)
 			return -1;
-	} else if (a[2] == 2) {
+	} else if (whence == 2) {
 		size = 0;
 		if (_os_gs_size(qf_path[i], &size) != 0)
 			return -1;
 		base = size;
-	} else if (a[2] != 0) {
+	} else if (whence != 0) {
 		return -1;
 	}
-	base = base + (long)a[1];
+	base = base + offset;
 	if (base < 0)
 		return -1;
 	qf_drop(i);
@@ -871,49 +919,53 @@ int qf_seek(int *a)
 	return 0;
 }
 
-/* Function: qf_tell
- * ftell(fp).
- * Parameters: a frame: handle.
- * Returns: Position, or -1. */
-long qf_tell(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    ftell
+ * Description: Return the logical position of a stream.
+ * Parameter:   char *fp                              stream
+ * Return:      long                                  position, or -1 (for example on a terminal)
+ *-------------------------------------------------------------------------------------------------*/
+long ftell(char *fp)
 {
 	int i;
 
-	i = qf_index((char *) a[0]);
+	i = qf_index(fp);
 	if (i < 0 || qf_live[i] == 0)
 		return -1;
 	return qf_tellpos(i);
 }
 
-/* Function: qf_rewind
- * rewind(fp): to the start, error indicator cleared.
- * Parameters: a frame: handle.
- * Returns: 0. */
-int qf_rewind(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    rewind
+ * Description: Set a stream to its start and clear its error indicator.
+ * Parameter:   char *fp                              stream
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void rewind(char *fp)
 {
 	int i;
 
-	i = qf_index((char *) a[0]);
+	i = qf_index(fp);
 	if (i < 0 || qf_live[i] == 0)
-		return 0;
+		return;
 	qf_drop(i);
 	qf_err[i] = 0;
 	_os_seek(qf_path[i], 0L);
-	return 0;
 }
 
-/* Function: qf_getpos
- * fgetpos(fp, pos): fpos_t is a long.
- * Parameters: a frame: handle, position pointer.
- * Returns: 0, or -1. */
-int qf_getpos(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fgetpos
+ * Description: Store the position of a stream; fpos_t is a long.
+ * Parameter:   char *fp                              stream
+ *              long *pp                              receives the position
+ * Return:      int                                   0, or -1 on error
+ *-------------------------------------------------------------------------------------------------*/
+int fgetpos(char *fp, long *pp)
 {
 	int i;
-	long *pp;
 	long pos;
 
-	i = qf_index((char *) a[0]);
-	pp = (long *) a[1];
+	i = qf_index(fp);
 	if (i < 0 || qf_live[i] == 0 || pp == 0)
 		return -1;
 	pos = qf_tellpos(i);
@@ -923,17 +975,18 @@ int qf_getpos(int *a)
 	return 0;
 }
 
-/* Function: qf_setpos
- * fsetpos(fp, pos).
- * Parameters: a frame: handle, position pointer.
- * Returns: 0, or -1. */
-int qf_setpos(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fsetpos
+ * Description: Set the position of a stream to a value stored by fgetpos.
+ * Parameter:   char *fp                              stream
+ *              long *pp                              position
+ * Return:      int                                   0, or -1 on error
+ *-------------------------------------------------------------------------------------------------*/
+int fsetpos(char *fp, long *pp)
 {
 	int i;
-	long *pp;
 
-	i = qf_index((char *) a[0]);
-	pp = (long *) a[1];
+	i = qf_index(fp);
 	if (i < 0 || qf_live[i] == 0 || pp == 0)
 		return -1;
 	qf_drop(i);
@@ -970,16 +1023,16 @@ int qf_putnum(char *d, int n, long v)
 	return n;
 }
 
-/* Function: qf_tmpnam
- * tmpnam(s): "/dd/TMP/t<pid>_<n>", different on every call.
- * Parameters: a frame: buffer (at least L_tmpnam bytes) or 0.
- * Returns: The name (own buffer when a[0] is 0). */
-char *qf_tmpnam(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tmpnam
+ * Description: Make a file name "/dd/TMP/t<pid>_<n>" that differs on every call.
+ * Parameter:   char *d                               buffer of at least L_tmpnam bytes, or 0
+ * Return:      char *                                the name (in an own buffer when d is 0)
+ *-------------------------------------------------------------------------------------------------*/
+char *tmpnam(char *d)
 {
-	char *d;
 	int n;
 
-	d = (char *) a[0];
 	if (d == 0)
 		d = qf_tnbuf;
 	d[0] = '/';
@@ -998,22 +1051,21 @@ char *qf_tmpnam(int *a)
 	return d;
 }
 
-/* Function: qf_tmpfile
- * tmpfile(): a new file opened "w+", removed again by fclose.
- * Returns: FILE handle, or null. */
-char *qf_tmpfile(void)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tmpfile
+ * Description: Open a new temporary file with mode "w+"; fclose removes it again.
+ * Parameter:   void
+ * Return:      char *                                FILE handle, or 0 on failure
+ *-------------------------------------------------------------------------------------------------*/
+char *tmpfile(void)
 {
 	char name[QF_TNAME];
-	int args[2];
 	char *fp;
 	int i;
 	int k;
 
-	args[0] = (int) name;
-	qf_tmpnam(args);
-	args[0] = (int) name;
-	args[1] = (int) "w+";
-	fp = qf_open(args);
+	tmpnam(name);
+	fp = fopen(name, "w+");
 	if (fp == 0)
 		return 0;
 	i = qf_index(fp);
