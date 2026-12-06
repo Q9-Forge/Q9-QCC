@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.68
+ * Version:     0.69
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -34,6 +34,8 @@
  *         |     | LOADCS/LOADLHU/LOADGCS/LOADGHU, NARROWCS/NARROWHU                        |
  * 26-12-05| 0.68| float as a 4-byte type: tag f (fmove.s), LOADF/STOREF, LOADGF/STOREGF,   | cla
  *         |     | GINITF, FROUND                                                           |
+ * 26-12-06| 0.69| LOADIDX/STOREIDX admit the tags C and H; the kept value of a signed      | cla
+ *         |     | narrow store is sign-extended                                            |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -2048,8 +2050,10 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		int isQ = strcmp(insP->args[2], "q") == 0;
 		/* 'f' float (2026-12-05): four bytes in memory (fmove.s), a double on the stack */
 		int isF = strcmp(insP->args[2], "f") == 0;
+		/* 'C' signed char and 'H' unsigned short (KNOWN_BUGS 15) are admitted like 'c'/'h'. */
 		if (strcmp(insP->args[2], "i") != 0 && strcmp(insP->args[2], "p") != 0 && !isF &&
 		    strcmp(insP->args[2], "h") != 0 && strcmp(insP->args[2], "c") != 0 &&
+		    strcmp(insP->args[2], "H") != 0 && strcmp(insP->args[2], "C") != 0 &&
 		    strcmp(insP->args[2], "b") != 0 && !isD && !isQ) fatal("unknown array type");
 		if (strcmp(op, "STOREIDX") == 0 || keepValue) {
 			if (isD || isF) fputs("\tfmove.d\t(a7)+,fp0\n", out);
@@ -2091,6 +2095,8 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		} else {
 			if (elemSize == 1 && keepValue) fputs("\tand.l\t#$ff,d0\n", out);
 			else if (elemSize == 2 && keepValue) fputs("\tand.l\t#$ffff,d0\n", out);
+			/* The kept value is the stored element: signed tags extend again. */
+			if (elemSize < 4 && keepValue) emitLoadSignExt(out, insP->args[2]);
 			fprintf(out, "\tmove.%c\td0,(a0)\n", tagSuffix(elemSize));
 			if (keepValue) fputs("\tmove.l\td0,-(a7)\n", out);
 		}
@@ -2207,6 +2213,7 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 			fprintf(out, "\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,a0\n\tmove.%c\td0,(a0)\n", tagSuffix(elemSize));
 			if (elemSize == 1 && keepValue) fputs("\tand.l\t#$ff,d0\n", out);
 			else if (elemSize == 2 && keepValue) fputs("\tand.l\t#$ffff,d0\n", out);
+			if (elemSize < 4 && keepValue) emitLoadSignExt(out, insP->args[0]);
 			if (keepValue) fputs("\tmove.l\td0,-(a7)\n", out);
 		}
 	} else if ((strcmp(op, "PADD") == 0 || strcmp(op, "PSUB") == 0) && insP->argc == 1) {
