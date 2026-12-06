@@ -4,15 +4,16 @@
 #
 # Description:  Run C test programs through qir68k -regabi (step 2 of docs/PLAN_REGISTER_ABI.md)
 #               on an emulated 68040: 1 to 6 arguments, int and double mixed, results, indirect
-#               calls, recursion, narrow parameters, a variadic function, and a hand-written
-#               caller that checks that a QCC function keeps every register except d0/d1, as a
-#               caller compiled by the reference compiler expects. Every program also runs in
+#               calls, recursion, narrow parameters, variadic functions with one to three named
+#               parameters (step 3), and hand-written callers that check that a QCC function
+#               keeps every register except d0/d1 and finds its "..." arguments on the stack, as
+#               a caller compiled by the reference compiler expects. Every program also runs in
 #               the old mode as a control with the same expected output.
 #               Needs the frontend (Q9-PARSEC/build/qcc_p, built by Q9-PARSEC/runtests.sh), vasm
 #               and the Musashi sources of Q9-Flux; without them the test reports SKIP (77).
 #               Overrides: QCC_P, VASM, MUSASHI_DIR.
 # Owner:        cla / afoe
-# Version:      0.10
+# Version:      0.20
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -21,6 +22,8 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-06| 0.10| Initial version                                                          | ada
+# 26-12-06| 0.20| Variadic functions (step 3): one to three named parameters, mixed and    | ada
+#         |     | nested "..." arguments, hand-written variadic callers                    |
 #---------+-----+--------------------------------------------------------------------------+------
 set -u
 here=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -148,10 +151,37 @@ static int sw(int x){ switch (x) { case 1: return 10; case 2: return 20; default
 int main(){ int i; int s; putint(ch(65, 300, 7, 2)); putint(arr(2, 1)); s = 0; for (i = 0; i < 1000; i = i + 1) s = s + sw(i % 3); putint(s); return 0; }' \
 	'68009\n16\n20010'
 
-# an own variadic function keeps its stack layout (step 3 changes it)
-run_modes variadic 'int sum(int n, ...) { va_list ap; int i; int t; va_start(ap,n); t=0; i=0; while(i<n){ t=t+va_arg(ap,int); i=i+1; } va_end(ap); return t; }
-int main(){ putint(sum(3, 10, 20, 30)); putint(sum(5, 1, 2, 3, 4, 5)); return 0; }' \
-	'60\n15'
+# Variadic functions (step 3): the named parameters use the d0:d1 window, every "..." argument
+# lies on the stack, ascending behind the named stack parameters. One, two and three named
+# parameters, calls without any "..." argument, and a three-step accumulation that would show a
+# "..." argument taken from d1 instead of the stack.
+run_modes variadic 'int sum(int n, ...) { va_list ap; int i; int t; va_start(ap,n); t=0; i=0; while(i<n){ t=t*10+va_arg(ap,int); i=i+1; } va_end(ap); return t; }
+int two(int a, int b, ...) { va_list ap; int t; va_start(ap,b); t = a*10+b; if (a > 0) t = t*100 + va_arg(ap,int); if (a > 1) t = t*100 + va_arg(ap,int); va_end(ap); return t; }
+int three(int a, int b, int c, ...) { va_list ap; int t; va_start(ap,c); t = a*100+b*10+c; while (c > 0) { t = t*10 + va_arg(ap,int); c = c - 1; } va_end(ap); return t; }
+int main(){ putint(sum(3, 1, 2, 3)); putint(sum(5, 1, 2, 3, 4, 5)); putint(sum(0)); putint(sum(1, 7));
+putint(two(0, 5)); putint(two(1, 2, 34)); putint(two(2, 3, 45, 67));
+putint(three(1, 2, 0)); putint(three(1, 2, 1, 9)); putint(three(1, 2, 3, 4, 5, 6)); return 0; }' \
+	'123\n12345\n0\n7\n5\n1234\n234567\n120\n1219\n123456'
+
+# mixed "..." arguments: int, pointer and double read by a format string, the format itself the
+# only named parameter (printf style); a double travels boxed inside QCC (step 2 report).
+run_modes varmix 'int mix(char *fmt, ...) { va_list ap; int t; char *s; double d; va_start(ap, fmt); t = 0;
+while (*fmt) { if (*fmt == 105) t = t + va_arg(ap, int); else if (*fmt == 112) { s = va_arg(ap, char *); while (*s) { t = t + *s - 48; s = s + 1; } } else if (*fmt == 100) { d = va_arg(ap, double); t = t + (int)(d * 10.0); } fmt = fmt + 1; }
+va_end(ap); return t; }
+double dmean(int n, ...) { va_list ap; double s; int i; va_start(ap, n); s = 0.0; for (i = 0; i < n; i = i + 1) s = s + va_arg(ap, double); va_end(ap); return s / n; }
+int main(){ putint(mix("i", 5)); putint(mix("pid", "123", 40, 2.5)); putint(mix("dpd", 0.5, "99", 1.25)); putint((int)(dmean(4, 1.0, 2.0, 3.0, 6.0) * 100.0)); return 0; }' \
+	'5\n71\n35\n300'
+
+# several passes over the same arguments (va_start twice, two va_lists at once) and nested
+# variadic calls: a variadic call as an argument of another, a variadic function calling a
+# variadic function with values read from its own "..." part.
+run_modes varnest 'int sum(int n, ...) { va_list ap; int i; int t; va_start(ap,n); t=0; for(i=0;i<n;i=i+1) t=t+va_arg(ap,int); va_end(ap); return t; }
+int twice(int n, ...) { va_list a; va_list b; int i; int s; int p; va_start(a,n); s=0; for(i=0;i<n;i=i+1) s=s+va_arg(a,int); va_end(a);
+va_start(a,n); va_start(b,n); p=0; for(i=0;i<n;i=i+1) { p = p + va_arg(a,int) * va_arg(b,int); } va_end(b); va_end(a); return s * 1000 + p; }
+int fwd(int k, int n, ...) { va_list ap; int x; int y; int z; va_start(ap,n); x=va_arg(ap,int); y=va_arg(ap,int); z=va_arg(ap,int); va_end(ap); return k * sum(n, x, y, z); }
+int main(){ putint(twice(3, 1, 2, 3)); putint(sum(3, sum(2, 1, 2), sum(1, 10), sum(4, 100, 200, 300, 400)));
+putint(fwd(2, 3, 4, 5, 6)); putint(sum(2, fwd(1, 3, 1, 1, 1), twice(2, 2, 2))); return 0; }' \
+	'6014\n1013\n30\n4011'
 
 # A hand-written caller in the style of reference-compiled code: it calls the QCC function
 # work5 with d0/d1 and three stack arguments, with marker values in d2-d7 and a0-a6, and checks
@@ -247,6 +277,99 @@ int main(){ putint(fprobe(2)); return 0; }'
 # fwork(2) = 25; result 25 + 700 + 11000 = 11725
 for m in "-regabi" "-regabi -largedata"; do
 	run_case fpsave "$m" "$fprobesrc" '11725' "$fprobe"
+done
+
+# Hand-written callers of variadic QCC functions in the reference style (step 3).
+# vprobe(x) = vsum(3, x, x+1, x+2): the named n in d0, all three "..." arguments on the stack,
+# d1 holds only a marker. vsum reads each value as t = t*10 + v, so a "..." argument taken from
+# d1 shows in the result; afterwards every register except d0 must be kept, d1 included.
+# vprobe3(x) = vthree(x, x+1, x+2, x+3, x+4): a, b in d0/d1, c and the "..." part on the stack.
+markers='	move.l	#$D2D2D2D2,d2
+	move.l	#$D3D3D3D3,d3
+	move.l	#$D4D4D4D4,d4
+	move.l	#$D5D5D5D5,d5
+	move.l	#$D6D6D6D6,d6
+	move.l	#$D7D7D7D7,d7
+	movea.l	#$A0A0A0A0,a0
+	movea.l	#$A1A1A1A1,a1
+	movea.l	#$A2A2A2A2,a2
+	movea.l	#$A3A3A3A3,a3
+	movea.l	#$A4A4A4A4,a4
+	movea.l	#$A5A5A5A5,a5
+	movea.l	#$A6A6A6A6,a6'
+checks='	cmp.l	#$D2D2D2D2,d2
+	bne	vp_bad
+	cmp.l	#$D3D3D3D3,d3
+	bne	vp_bad
+	cmp.l	#$D4D4D4D4,d4
+	bne	vp_bad
+	cmp.l	#$D5D5D5D5,d5
+	bne	vp_bad
+	cmp.l	#$D6D6D6D6,d6
+	bne	vp_bad
+	cmp.l	#$D7D7D7D7,d7
+	bne	vp_bad
+	cmpa.l	#$A0A0A0A0,a0
+	bne	vp_bad
+	cmpa.l	#$A1A1A1A1,a1
+	bne	vp_bad
+	cmpa.l	#$A2A2A2A2,a2
+	bne	vp_bad
+	cmpa.l	#$A3A3A3A3,a3
+	bne	vp_bad
+	cmpa.l	#$A4A4A4A4,a4
+	bne	vp_bad
+	cmpa.l	#$A5A5A5A5,a5
+	bne	vp_bad
+	cmpa.l	#$A6A6A6A6,a6
+	bne	vp_bad'
+vprobe="
+; vprobe(x): vsum(3, x, x+1, x+2) with n in d0, the three \"...\" arguments on the stack
+vprobe:	movem.l	d2-d7/a2-a6,-(a7)
+	move.l	d0,d2
+	addq.l	#2,d2
+	move.l	d2,-(a7)
+	subq.l	#1,d2
+	move.l	d2,-(a7)
+	move.l	d0,-(a7)
+	moveq	#3,d0
+	move.l	#\$D1D1D1D1,d1
+$markers
+	bsr	vsum
+	lea	12(a7),a7
+	cmp.l	#\$D1D1D1D1,d1
+	bne	vp_bad
+$checks
+	movem.l	(a7)+,d2-d7/a2-a6
+	rts
+; vprobe3(x): vthree(x, x+1, x+2, x+3, x+4) with a, b in d0/d1, c and the rest on the stack
+vprobe3:	movem.l	d2-d7/a2-a6,-(a7)
+	move.l	d0,d2
+	addq.l	#4,d2
+	move.l	d2,-(a7)
+	subq.l	#1,d2
+	move.l	d2,-(a7)
+	subq.l	#1,d2
+	move.l	d2,-(a7)
+	move.l	d0,d1
+	addq.l	#1,d1
+$markers
+	bsr	vthree
+	lea	12(a7),a7
+$checks
+	movem.l	(a7)+,d2-d7/a2-a6
+	rts
+vp_bad:	moveq	#-1,d0
+	movem.l	(a7)+,d2-d7/a2-a6
+	rts"
+vprobesrc='extern int vprobe(int x);
+extern int vprobe3(int x);
+int vsum(int n, ...) { va_list ap; int i; int t; va_start(ap,n); t=0; for(i=0;i<n;i=i+1) t=t*10+va_arg(ap,int); va_end(ap); return t; }
+int vthree(int a, int b, int c, ...) { va_list ap; int t; va_start(ap,c); t = a*10000 + b*1000 + c*100; t = t + va_arg(ap,int)*10; t = t + va_arg(ap,int); va_end(ap); return t; }
+int main(){ putint(vprobe(1)); putint(vprobe(4)); putint(vprobe3(1)); putint(vprobe3(5)); return 0; }'
+# vsum(3,1,2,3) = 123, vsum(3,4,5,6) = 456; vthree(1..5) = 12345, vthree(5..9) = 50000+6000+700+80+9
+for m in "-regabi" "-regabi -largedata" "-regabi -peephole"; do
+	run_case varprobe "$m" "$vprobesrc" '123\n456\n12345\n56789' "$vprobe"
 done
 
 if [ $fail -eq 0 ]; then

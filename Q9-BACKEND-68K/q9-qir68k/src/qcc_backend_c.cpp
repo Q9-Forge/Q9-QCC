@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.67
+ * Version:     0.68
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -32,6 +32,9 @@
  * 26-12-06| 0.67| Option -regabi: every function is entered with the register convention  | ada
  *         |     | of CALLEXT (d0/d1 window, rest on the stack, callee keeps d1-d7/a0-a4),  |
  *         |     | names without tc_, no main wrapper; the default output is unchanged      |
+ * 26-12-06| 0.68| -regabi, variadic functions (step 3): named parameters in the d0:d1      | ada
+ *         |     | window, every "..." argument on the stack, VAARG ascends from the first  |
+ *         |     | of them; CALLEXT keeps its window over all arguments until step 5        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -144,8 +147,9 @@ typedef struct {
 	char convention[CONV_LEN];
 	/* -regabi (2026-12-06): regAbi is 1 when the function is entered with the register
 	   convention (default and driver convention only); regArgs is the number of leading
-	   parameters that arrive in d0/d1 and get a frame slot of their own (0 for a variadic
-	   function, whose parameters all stay on the stack until step 3). Both are 0 without
+	   parameters that arrive in d0/d1 and get a frame slot of their own. For a variadic
+	   function only the named parameters count (nargs is their number), so regArgs is at most
+	   2 there as well and every "..." argument stays on the stack (step 3). Both are 0 without
 	   -regabi, so every offset formula below falls back to the old layout. */
 	int regAbi;
 	int regArgs;
@@ -1678,9 +1682,25 @@ static int arrayOffset(const Function* fn, int wanted, int* elemSize, int line) 
  *-------------------------------------------------------------------------------------------------*/
 static int paramOffset(const Function* fn, int slotN) {
 	if (fn->regAbi && slotN < fn->regArgs) return -4 * (slotN + 1);
-	if (fn->isVariadic) return 8 + 4 * slotN;
+	/* -regabi: ascending for every function, a variadic one included (step 3) */
 	if (fn->regAbi) return 8 + 4 * (slotN - fn->regArgs);
+	if (fn->isVariadic) return 8 + 4 * slotN;
 	return 8 + 4 * (fn->nargs - 1 - slotN);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vaArgBase
+ * Description: Return the frame-pointer offset that VAARG adds to 4 * slot index. Old variadic
+ *              layout: every parameter on the stack from 8 up, so the base is 8. -regabi (step
+ *              3): the named parameters that came in d0/d1 have no stack slot, the first stack
+ *              slot (8) belongs to slot index regArgs, so the base moves down by 4 * regArgs.
+ *              The first "..." argument (slot index nargs) then lies right behind the last named
+ *              stack parameter, or at 8 when every named parameter came in a register.
+ * Parameter:   const Function* fn                    variadic function
+ * Return:      int                                   offset relative to the frame pointer
+ *-------------------------------------------------------------------------------------------------*/
+static int vaArgBase(const Function* fn) {
+	return 8 - 4 * fn->regArgs;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -2025,7 +2045,9 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		   a real address via slotAddress(). "last" is the last named parameter
 		   (slot last); thanks to VAREVERSE + the slotAddress() reversal the
 		   first variadic value ALWAYS lies at slot last+1. Both values
-		   (apSlot, lastSlot) are literal constants from the IR. */
+		   (apSlot, lastSlot) are literal constants from the IR. -regabi keeps
+		   the slot index as well; only the base address in VAARG moves (see
+		   vaArgBase()). */
 		int apSlot = number(insP->args[0], insP->line);
 		int lastSlot = number(insP->args[1], insP->line);
 		slotAddress(addrBuf, apSlot, fn, insP->line);
@@ -2044,8 +2066,8 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		const char* argTag = insP->args[1];
 		char tag = argTag[0];
 		slotAddress(addrBuf, apSlot, fn, insP->line);
-		fprintf(out, "\tmove.l\t%s,d0\n\tlea\t8(%s),a0\n\tlsl.l\t#2,d0\n\tadda.l\td0,a0\n",
-			addrBuf, framePtr());
+		fprintf(out, "\tmove.l\t%s,d0\n\tlea\t%d(%s),a0\n\tlsl.l\t#2,d0\n\tadda.l\td0,a0\n",
+			addrBuf, vaArgBase(fn), framePtr());
 		if (tag == 'd') {
 			fprintf(out, "\tmove.l\t(a0),a0\n\tfmove.d\t(a0),fp0\n\tfmove.d\tfp0,-(a7)\n");
 		} else {
@@ -2365,18 +2387,15 @@ static void emitRegAbiReturn(FILE* out, const Function* fn) {
  *              in place, so argument 3 lies on top (at 4(a7) inside the callee) and the rest
  *              ascend behind it; then argument 2 goes to d1 and argument 1 to d0. The slots of
  *              the register arguments stay above the stack arguments as dead space and are
- *              removed with the others after the call. A variadic callee (step 3) keeps the old
- *              ascending stack layout prepared by VAREVERSE, so nothing is moved for it.
+ *              removed with the others after the call.
  * Parameter:   FILE* out                             output file
  *              int nargs                             number of argument slots
- *              int variadic                          1 for a variadic callee
- * Return:      void
+ * Return:      int                                   slots the caller removes after the call
  *-------------------------------------------------------------------------------------------------*/
-static void emitRegAbiArgs(FILE* out, int nargs, int variadic) {
+static int emitRegAbiArgs(FILE* out, int nargs) {
 	int regArgs;
 	int stackArgs;
 	int vi;
-	if (variadic) return;
 	regArgs = nargs < REGABI_WINDOW_ARGS ? nargs : REGABI_WINDOW_ARGS;
 	stackArgs = nargs - regArgs;
 	for (vi = 0; vi < stackArgs / 2; vi++) {
@@ -2386,6 +2405,29 @@ static void emitRegAbiArgs(FILE* out, int nargs, int variadic) {
 	}
 	if (regArgs >= 2) fprintf(out, "\tmove.l\t%d(a7),d1\n", (nargs - 2) * 4);
 	if (regArgs >= 1) fprintf(out, "\tmove.l\t%d(a7),d0\n", (nargs - 1) * 4);
+	return nargs;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitRegAbiVarArgs
+ * Description: -regabi call of a variadic function (step 3, docs/ABI_68K.md section 6). VAREVERSE
+ *              has already turned the nargs slots around: argument 1 lies on top, the others
+ *              ascend behind it. Only the named parameters use the d0:d1 window, at most two of
+ *              them; they are popped into d0 and d1, so the remaining named stack parameters and
+ *              every "..." argument ascend from the top of the stack in call order. A "..."
+ *              argument never goes to a register, even when d1 is still free (one named
+ *              parameter). d1 is not loaded then; the callee keeps it like any other register.
+ * Parameter:   FILE* out                             output file
+ *              int nargs                             number of argument slots of this call
+ *              int fixedCount                        number of named parameters of the callee
+ * Return:      int                                   slots the caller removes after the call
+ *-------------------------------------------------------------------------------------------------*/
+static int emitRegAbiVarArgs(FILE* out, int nargs, int fixedCount) {
+	int regArgs = fixedCount < REGABI_WINDOW_ARGS ? fixedCount : REGABI_WINDOW_ARGS;
+	if (regArgs > nargs) regArgs = nargs;
+	if (regArgs >= 1) fputs("\tmove.l\t(a7)+,d0\n", out);
+	if (regArgs >= 2) fputs("\tmove.l\t(a7)+,d1\n", out);
+	return nargs - regArgs;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -3253,11 +3295,17 @@ static void emitIR(FILE* out) {
 				char asmName[NAME_LEN + 40];
 				if (callee < 0) { sprintf(msg, "IR line %d: unknown function %s", insP->line, insP->args[0]); fatal(msg); }
 				mangledName(asmName, funcPrefix(), insP->args[0], funcs[callee].isStatic);
+				int dropSlots = nargsC;
 				/* an interrupt, trap or naked function keeps its own entry, so its arguments
-				   stay in the old stack order */
-				if (funcs[callee].regAbi) emitRegAbiArgs(out, nargsC, callIsVariadic(k, fn, callee));
+				   stay in the old stack order; a variadic callee gets its named parameters in
+				   the window and every "..." argument on the stack (nargs of a FUNCDECL is the
+				   number of named parameters as well) */
+				if (funcs[callee].regAbi) {
+					if (callIsVariadic(k, fn, callee)) dropSlots = emitRegAbiVarArgs(out, nargsC, funcs[callee].nargs);
+					else dropSlots = emitRegAbiArgs(out, nargsC);
+				}
 				emitCall(out, asmName, 8 * 4 + externCount * 4 + callee * 4, &serial, psectName);
-				if (nargsC) fprintf(out, "\tlea\t%d(a7),a7\n", nargsC * 4);
+				if (dropSlots) fprintf(out, "\tlea\t%d(a7),a7\n", dropSlots * 4);
 				fputs("\tmove.l\td0,-(a7)\n", out);
 			} else if (strcmp(op, "PUSHFN") == 0 && insP->argc == 1) {
 				/* Push the address of a QCC function as a value (function pointer).
@@ -3317,10 +3365,10 @@ static void emitIR(FILE* out) {
 				   has set its OWN table pointers). */
 				int nargsI = number(insP->args[0], insP->line);
 				/* -regabi: the callee takes the register convention; the pointer below the arguments
-				   is not touched by the reordering. A variadic function reached through a pointer is
-				   left for step 3, as it is in the old mode. */
+				   is not touched by the reordering. The frontend rejects variadic function pointers
+				   ("variadic function pointers are not supported"), so no call here is variadic. */
 				if (regAbiMode) {
-					emitRegAbiArgs(out, nargsI, 0);
+					(void)emitRegAbiArgs(out, nargsI);
 				} else {
 					/* The pointer may also name a library function with the register ABI (for
 					   example xdr_int passed to xdr_array, or strcmp passed to qsort): such an
@@ -3376,7 +3424,12 @@ static void emitIR(FILE* out) {
 				/* argKind: 0 = stack, 1 = d0 only, 2 = d1 only, 3 = d0:d1 (double). */
 				int argSize[16], argKind[16], argTmpOff[16];
 				int regBytes = 0, regsOpen = 1, stackBytes = 0, ai;
-				(void)fixedCount; /* no longer needed for the split, only IR validation */
+				/* fixedCount is not used for the split, only for IR validation, in -regabi too
+				   (step 3): the library adapters printf/fprintf/sprintf in Q9-QCLIB (printf.a)
+				   expect argument 2 in d1 even when it is a "..." argument, so the window still
+				   runs over all arguments here. Step 5 replaces printf.a and then limits this
+				   window to the first fixedCount arguments (docs/ABI_68K.md section 11 point 1). */
+				(void)fixedCount;
 				if (nargsC > 16) { sprintf(msg, "IR line %d: too many arguments for an external call (max 16)", insP->line); fatal(msg); }
 				if ((int)strlen(widths) != nargsC) { sprintf(msg, "IR line %d: CALLEXT width list \"%s\" does not match the argument count %d", insP->line, widths, nargsC); fatal(msg); }
 				for (ai = 0; ai < nargsC; ai++) {
@@ -3749,8 +3802,9 @@ int main(int argc, char* argv[]) {
 	collectGlobals();
 	collectFunctions();
 	/* -regabi: only the default and the driver convention take the register entry; interrupt,
-	   trap and naked functions keep their own entry. A variadic function keeps all its
-	   parameters on the stack until step 3. Without -regabi both fields stay 0. */
+	   trap and naked functions keep their own entry. A variadic function takes its named
+	   parameters (nargs) in the window like any other (step 3). Without -regabi both fields
+	   stay 0. */
 	for (i = 0; regAbiMode && i < funcCount; i++) {
 		if (isRegisterName(funcs[i].name)) {
 			sprintf(msg, "-regabi: function name %s is a register name of the 68k", funcs[i].name);
@@ -3758,8 +3812,7 @@ int main(int argc, char* argv[]) {
 		}
 		if (funcs[i].convention[0] != '\0' && strcmp(funcs[i].convention, "driver") != 0) continue;
 		funcs[i].regAbi = 1;
-		if (!funcs[i].isVariadic)
-			funcs[i].regArgs = funcs[i].nargs < REGABI_WINDOW_ARGS ? funcs[i].nargs : REGABI_WINDOW_ARGS;
+		funcs[i].regArgs = funcs[i].nargs < REGABI_WINDOW_ARGS ? funcs[i].nargs : REGABI_WINDOW_ARGS;
 	}
 	for (i = 0; i < functionOffsetCount; i++) {
 		int highest = functionHighest[i];
