@@ -54,7 +54,12 @@ if [ ! -x "$emu/regabi_cpu" ] || [ "$here/tests/regabi_cpu.c" -nt "$emu/regabi_c
 	done
 	$CC -std=c11 -O2 -Wall -Wextra -Werror -I"$MUSASHI_DIR" -I"$emu/gen" -c "$here/tests/regabi_cpu.c" \
 		-o "$emu/regabi_cpu.o" || exit 1
-	$CC -o "$emu/regabi_cpu" "$emu/regabi_cpu.o" "$emu/m68kcpu.o" "$emu/softfloat.o" "$emu/m68kops.o" -lm || exit 1
+	# the large static tables of the CPU core give a harmless alignment note on some linkers;
+	# the link output is shown only when the link fails
+	if ! $CC -o "$emu/regabi_cpu" "$emu/regabi_cpu.o" "$emu/m68kcpu.o" "$emu/softfloat.o" "$emu/m68kops.o" -lm \
+		>"$tmp/link.log" 2>&1; then
+		cat "$tmp/link.log"; exit 1
+	fi
 fi
 
 fail=0

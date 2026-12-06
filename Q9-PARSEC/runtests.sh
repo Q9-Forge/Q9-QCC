@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.47
+# Version:     0.48
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -29,6 +29,7 @@
 # 26-12-03| 0.45| Struct field read as a value (s.a, p->a, g.a, s.t[i]) stays its address  | ada
 # 26-12-03| 0.46| A declared putchar calls the library, only an undeclared one is built in | ada
 # 26-12-05| 0.47| Structure assignment through a pointer or an index (KNOWN_BUGS 22)       | cla
+# 26-12-06| 0.48| qir68k -regabi on an emulated 68040 (tests/test_regabi.sh of the backend) | ada
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -4530,6 +4531,15 @@ if [ $dupfail -eq 0 ]; then
 	echo "ok    duplicate files: all $dupcount pairs identical"
 else
 	fail=1
+fi
+
+# qir68k -regabi (register convention, step 2 of docs/PLAN_REGISTER_ABI.md): C programs on an
+# emulated 68040 in both conventions. The script needs build/qcc_p (built above), vasm and the
+# Musashi sources of Q9-Flux; without them it reports SKIP (exit 77), which is not a failure.
+if [ -x build/qcc_p ]; then
+	QCC_P="$PWD/build/qcc_p" VASM="$PWD/tools/vasmm68k_mot" sh ../Q9-BACKEND-68K/q9-qir68k/tests/test_regabi.sh
+	rarc=$?
+	[ $rarc -ne 0 ] && [ $rarc -ne 77 ] && fail=1
 fi
 
 [ $fail -eq 0 ] && echo "=== ALL TESTS OK ===" || echo "=== FAILURES IN THE SUITE ==="

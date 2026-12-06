@@ -2351,8 +2351,9 @@ static void emitRegAbiEntry(FILE* out, const Function* fn) {
 static void emitRegAbiReturn(FILE* out, const Function* fn) {
 	int saveBase = fn->frameBytes + REGABI_SAVE_BYTES;
 	fputs("\tmove.l\t(a7)+,d0\n", out);
+	/* The own assembler loads fmovem only from (an)+; a0 is restored by the movem below. */
 	if (fn->usesFpu)
-		fprintf(out, "\tfmovem.x\t%d(%s),fp0/fp1\n", -(saveBase + REGABI_FPSAVE_BYTES), framePtr());
+		fprintf(out, "\tlea\t%d(%s),a0\n\tfmovem.x\t(a0)+,fp0/fp1\n", -(saveBase + REGABI_FPSAVE_BYTES), framePtr());
 	fprintf(out, "\tmovem.l\t%d(%s),%s\n", -saveBase, framePtr(), REGABI_SAVE_REGS);
 	fprintf(out, "\tunlk\t%s\n\trts\n", framePtr());
 }
