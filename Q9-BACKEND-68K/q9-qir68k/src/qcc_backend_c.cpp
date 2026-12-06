@@ -3253,7 +3253,9 @@ static void emitIR(FILE* out) {
 				char asmName[NAME_LEN + 40];
 				if (callee < 0) { sprintf(msg, "IR line %d: unknown function %s", insP->line, insP->args[0]); fatal(msg); }
 				mangledName(asmName, funcPrefix(), insP->args[0], funcs[callee].isStatic);
-				if (regAbiMode) emitRegAbiArgs(out, nargsC, callIsVariadic(k, fn, callee));
+				/* an interrupt, trap or naked function keeps its own entry, so its arguments
+				   stay in the old stack order */
+				if (funcs[callee].regAbi) emitRegAbiArgs(out, nargsC, callIsVariadic(k, fn, callee));
 				emitCall(out, asmName, 8 * 4 + externCount * 4 + callee * 4, &serial, psectName);
 				if (nargsC) fprintf(out, "\tlea\t%d(a7),a7\n", nargsC * 4);
 				fputs("\tmove.l\td0,-(a7)\n", out);
