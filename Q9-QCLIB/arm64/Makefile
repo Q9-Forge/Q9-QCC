@@ -4,7 +4,7 @@
 # Description: Build Q9-QCLIB/arm64: q9_start.r (startup trampoline) and qclib.l (ARM64 runtime
 #              + CPU-neutral Q9-QCLIB/common modules), using the Q9-ARM64 toolchain (qcc, qrarm64).
 # Owner:       afoe / cla
-# Version:     0.12
+# Version:     0.13
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -15,6 +15,7 @@
 # 26-12-03| 0.10| Initial Q9-QCLIB/arm64 build                                             | agy
 # 26-12-03| 0.11| scanf_arm64 (sscanf, fscanf, scanf)                                      | ada
 # 26-12-04| 0.12| common_time (gmtime, localtime, mktime, asctime, ctime, strftime)        | ada
+# 26-12-06| 0.13| common_assert (failure handler of the assert macro)                      | cla
 #---------+-----+--------------------------------------------------------------------------+------
 ROOT    := ../..
 QCC     := $(ROOT)/Q9-QCC/build/qcc
@@ -30,6 +31,7 @@ ARM64_C_OBJS := \
 	$(BUILD)/scanf_arm64.r
 
 COMMON_C_OBJS := \
+	$(BUILD)/common_assert.r \
 	$(BUILD)/common_ctype.r \
 	$(BUILD)/common_string.r \
 	$(BUILD)/common_string_more.r \

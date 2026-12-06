@@ -1,0 +1,43 @@
+*-------------------------------------------------------------------------------------------------
+* File:        extra_setcrc.a
+*
+* Description: _os_setcrc: compute the check sum of a module in memory again after its contents
+*              were changed (Q$SetCRC).
+* Owner:       afoe / cla
+* Version:     0.10
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-12-06| 0.10| Initial version                                                          | cla
+*---------+-----+--------------------------------------------------------------------------+------
+
+* System call Q$SetCRC (service code $26): a0 = module header. The system computes the check sum
+* over the module and writes it into the last three bytes. No other register is changed.
+
+Q9F_SetCRC     equ     $26                      * Q$SetCRC, write a valid CRC into a module
+
+         psect   qsetcrc,0,0,0,0,0
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_setcrc
+* Description: Write a valid check sum into a module (for example a data module that was changed).
+* Parameter:   d0: mh_com *mod_head  module header
+* Return:      d0: error code, 0 on success
+*-------------------------------------------------------------------------------------------------
+_os_setcrc:
+         movea.l d0,a0                           * module header
+         trap    #0
+         dc.w    Q9F_SetCRC
+         bcs.s   osc_err
+         moveq   #0,d0
+         rts
+osc_err
+         moveq   #0,d0
+         move.w  d1,d0
+         rts
+
+         ends

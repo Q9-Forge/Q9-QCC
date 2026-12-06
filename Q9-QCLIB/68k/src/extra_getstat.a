@@ -4,9 +4,9 @@
 * Description: _os_getstat and _os_setstat: the general status calls with a parameter block, as
 *              used by the socket layer of the network file manager. Register use of the system
 *              call: d0 path, d1 status code, a0 parameter block. Also _os_gs_ready (bytes
-*              waiting on a path).
+*              waiting on a path) and _os_gs_fdaddr.
 * Owner:       afoe / cla
-* Version:     0.11
+* Version:     0.20
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -16,9 +16,11 @@
 *---------+-----+--------------------------------------------------------------------------+------
 * 26-12-03| 0.10| Initial version                                                          | cla
 * 26-12-03| 0.11| _os_gs_ready                                                             | cla
+* 26-12-06| 0.20| _os_gs_fdaddr (no status code on 68k: QErr$UnkSvc)                      | cla
 *---------+-----+--------------------------------------------------------------------------+------
 Q9I_GetStt     equ     $8d                      * IQ$GetStt, get path/device status
 Q9I_SetStt     equ     $8e                      * IQ$SetStt, set path/device status
+Q9E_UnkSvc     equ     $d0                      * QErr$UnkSvc, unknown service code
 
          psect qgetstat,0,0,0,0,0
 *-------------------------------------------------------------------------------------------------
@@ -76,5 +78,18 @@ _os_gs_ready:
 ogr_err
          moveq   #0,d0
          move.w  d1,d0
+         rts
+
+*-------------------------------------------------------------------------------------------------
+* Function:    _os_gs_fdaddr
+* Description: Byte address of the file descriptor of a path (used as inode number). The 68k file
+*              managers have no status code for it (only the x86 system has one), so the call
+*              returns QErr$UnkSvc, as a file manager does for an unknown code, and leaves the
+*              result unchanged. It exists so that portable programs link on every CPU.
+* Parameter:   d0: path number; d1: u_int32 *address (not written)
+* Return:      d0: QErr$UnkSvc
+*-------------------------------------------------------------------------------------------------
+_os_gs_fdaddr:
+         move.l  #Q9E_UnkSvc,d0
          rts
          ends

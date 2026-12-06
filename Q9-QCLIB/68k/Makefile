@@ -4,7 +4,7 @@
 # Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
 #              q9_start.r.
 # Owner:       afoe / cla
-# Version:     0.34
+# Version:     0.35
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -31,6 +31,8 @@
 # 26-12-06| 0.33| src/*.c built with -regabi too: the frame functions have ordinary       | ada
 #         |     | prototypes, file.a, mem.a, printf.a and ten extra_*.a adapters removed   |
 # 26-12-06| 0.34| No -regabi any more: the register convention is the only mode of qir68k | cla
+# 26-12-06| 0.35| assert failure handler from ../common/assert.c; _os_getime, _os_setcrc,  | cla
+#         |     | _os_gs_fdaddr, sethostname (extra_*.a via the wildcard, net_netdb.c)     |
 #---------+-----+--------------------------------------------------------------------------+------
 #
 #   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
@@ -61,6 +63,7 @@ ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a)
        build/extra_errno_c.r \
        build/extra_scanf_c.r \
        build/extra_dir_c.r \
+       build/common_assert.r \
        build/common_search.r \
        build/common_ctype.r \
        build/common_stdlib.r \
@@ -134,7 +137,7 @@ TARGETTESTS = tests/hello68k.sh tests/fgets68k.sh tests/fprun68k.sh tests/longlo
 	tests/double68k.sh tests/printf_float_68k.sh tests/callext_double_68k.sh tests/dec2ieee68k.sh \
 	tests/ptrtab68k.sh tests/libc68k.sh+tests/memcmp.c tests/libc68k.sh+tests/strpbrk.c tests/libc68k.sh+tests/callback.c \
 	tests/qcpp_68k.sh tests/ql68_68k.sh tests/qccb_68k.sh tests/parsec_68k.sh tests/qr68_68k.sh \
-	tests/kette_68k.sh
+	tests/kette_68k.sh tests/clibgaps68k.sh
 LONGTESTS = tests/qcc_68k.sh
 
 reftest: all

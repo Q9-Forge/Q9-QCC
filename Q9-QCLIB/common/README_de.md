@@ -17,7 +17,9 @@ fallen `atoi`, `atol`, `abs` und `labs` aus `stdlib.c` weg, weil 68k sie in Asse
 Speicherfunktionen), `string_more.c` (die Stringfunktionen, die 68k in Assembler hat; nur x86),
 `inet.c` (Byte-Reihenfolge, `inet_addr`, `inet_ntoa`), `xdr.c` (XDR-Speicherströme), `time.c` (Zeitumrechnung),
 `net_socket.c` (Socket-Aufrufe über den Netzwerk-Dateimanager und `ioctl`), `net_netdb.c`
-(Host-, Dienst- und Protokolldatenbank aus den Netzwerk-Datenmodulen, `gethostname`).
+(Host-, Dienst- und Protokolldatenbank aus den Netzwerk-Datenmodulen, `gethostname`,
+`sethostname`; nur 68k), `assert.c` (Fehlerbehandlung des Makros `assert` aus `assert.h`; 68k
+und ARM64).
 
 ---
 

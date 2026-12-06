@@ -7,7 +7,7 @@
  *              members with a documented C name are named; gaps are unnamed filler so that the
  *              documented offsets hold.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.31
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,7 @@
  * 26-10-02| 0.20| fd_att/fd_own_group/fd_own_user named for chown(3)                       | afoe
  * 26-11-26| 0.21| x86 runtime variant of fd_stats, _os_gs_fdaddr                          | afoe
  * 26-11-30| 0.30| Migration: file and block headers, neutral wording                       | cla
+ * 26-12-06| 0.31| _os_gs_fdaddr also on 68k (there it returns QErr$UnkSvc, see below)      | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef Q9_RBF_H
@@ -83,8 +84,10 @@ typedef struct {
  *              an error code.
  *-------------------------------------------------------------------------------------------------*/
 extern error_code _os_gs_fd(path_id path, u_int32 size, fd_stats *fdbuf);
-#ifdef __Q9_X86__
-extern error_code _os_gs_fdaddr(path_id path,u_int32 *address);
+#ifndef __Q9_ARM64__
+/* Byte address of the file descriptor (used as inode number). The 68k file managers have no
+   status code for it; there the call returns QErr$UnkSvc and leaves *address unchanged. */
+extern error_code _os_gs_fdaddr(path_id path, u_int32 *address);
 #endif
 extern error_code _os_ss_fd(path_id path, fd_stats *fdinfo);
 
