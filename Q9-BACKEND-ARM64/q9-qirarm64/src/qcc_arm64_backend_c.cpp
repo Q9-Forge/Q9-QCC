@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.71
+ * Version:     0.72
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -57,6 +57,8 @@
  *         |     | LOADGF/STOREGF, GINITF, FROUND; signature class f in s registers         |
  * 26-12-05| 0.71| Translatable by QCC again: tags C/H in isNumWord, no chained             | cla
  *         |     | assignments; global unsigned short no longer rejected                    |
+ * 26-12-06| 0.72| Named structure parameters of variadic functions copied into the frame;  | cla
+ *         |     | one va_list block per va_list variable                                   |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -946,6 +948,18 @@ static void emitFpOffsetAddr(FILE* o, const char* xdst, int off) {
 	}
 }
 
+#define AAPCS_ARG_REGS 8
+/* Signature classes of structures (see tcSigClass in qcc.lextab): 'A' up to 8 bytes (one x
+   register), 'B' up to 16 bytes (two), 'E'..'H' HFA of 1..4 doubles (d registers); a return class
+   'M<size>' is a structure returned in memory through x8. The IR holds the structure address. */
+static int sigXRegs(char c) { return c == 'B' ? 2 : (c == 'A' || c == 'i' || c == 'q' || c == 'p') ? 1 : 0; }
+static int sigDRegs(char c) { return (c == 'd' || c == 'f') ? 1 : (c >= 'E' && c <= 'H') ? c - 'E' + 1 : 0; }
+static int sigIsStruct(char c) { return c == 'A' || c == 'B' || (c >= 'E' && c <= 'H'); }
+/* Bytes of a structure class in registers or on the stack (multiple of 8). */
+static int sigStructBytes(char c) { return c == 'A' ? 8 : c == 'B' ? 16 : (c >= 'E' && c <= 'H') ? 8 * (c - 'E' + 1) : 8; }
+/* Frame bytes of a structure copy, rounded to the 16-byte frame granule. */
+#define FRAME_ROUND16(n) (((n) + 15) & ~15)
+
 /*-------------------------------------------------------------------------------------------------
  * Function:    variadicNamedRegs
  * Description: Count the GR and VR registers and the stack bytes used by the first n named
@@ -964,9 +978,56 @@ static void variadicNamedRegs(const Function* f, int n, int* gr, int* vr, int* s
 	*stack = 0;
 	for (i = 0; i < n; i++) {
 		char c = (cls != NULL && cls[i] != '\0') ? cls[i] : 'i';
-		if (c == 'd' || c == 'f') { if (*vr < 8) (*vr)++; else *stack += 8; }
-		else { if (*gr < 8) (*gr)++; else *stack += 8; }
+		if (sigIsStruct(c)) {
+			/* AAPCS64 composite: all of its registers or none; on the stack the register
+			   class is closed for the following arguments (NGRN/NSRN = 8). */
+			int dr = sigDRegs(c);
+			int xr = sigXRegs(c);
+			if (dr > 0 && *vr + dr <= AAPCS_ARG_REGS) *vr += dr;
+			else if (xr > 0 && *gr + xr <= AAPCS_ARG_REGS) *gr += xr;
+			else {
+				if (dr > 0) *vr = AAPCS_ARG_REGS;
+				else *gr = AAPCS_ARG_REGS;
+				*stack += sigStructBytes(c);
+			}
+		}
+		else if (c == 'd' || c == 'f') { if (*vr < AAPCS_ARG_REGS) (*vr)++; else *stack += 8; }
+		else { if (*gr < AAPCS_ARG_REGS) (*gr)++; else *stack += 8; }
 	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    variadicStructSlot
+ * Description: Frame offset (below x29) of the address slot of the named structure parameter n
+ *              of a variadic function. The structure area holds, per structure parameter in
+ *              order, a 16-byte address slot followed by the 16-byte rounded copy.
+ * Parameter:   const Function* f                     variadic function with a signature
+ *              int n                                 parameter number
+ * Return:      int                                   positive offset below x29
+ *-------------------------------------------------------------------------------------------------*/
+static int variadicStructSlot(const Function* f, int n) {
+	const char* cls = strchr(f->sig, ':') + 1;
+	int i;
+	int off = f->structArea;
+	for (i = 0; i < n && cls[i] != '\0'; i++)
+		if (sigIsStruct(cls[i])) off += 16 + FRAME_ROUND16(sigStructBytes(cls[i]));
+	return off + 16;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    variadicParamIsStruct
+ * Description: True if the named parameter n of a variadic function is a structure passed by
+ *              value (signature class A, B or E..H).
+ * Parameter:   const Function* f                     variadic function
+ *              int n                                 parameter number
+ * Return:      int                                   1 if true, 0 otherwise
+ *-------------------------------------------------------------------------------------------------*/
+static int variadicParamIsStruct(const Function* f, int n) {
+	const char* cls;
+	if (f->sig == NULL) return 0;
+	cls = strchr(f->sig, ':') + 1;
+	if (n < 0 || n >= (int)strlen(cls)) return 0;
+	return sigIsStruct(cls[n]);
 }
 
 /* Frame offset of named parameter n of a variadic function (in the save areas or the stack). */
@@ -1003,7 +1064,11 @@ static int slotByteOffset(int n, const Function* f, int line) {
 		     so every parameter n (0..infinity) lies at [x29, #16 + 8*n].
 		   - Non-variadic functions save x0..x(min(nargs,8)-1) below x29 and read
 		     args >= 8 from [x29, #16 + 8*(n-8)]. */
-		if (f->isVariadic) return variadicParamOffset(f, n);
+		if (f->isVariadic) {
+			/* A structure parameter is reached through its address slot (see the prologue). */
+			if (variadicParamIsStruct(f, n)) return -variadicStructSlot(f, n);
+			return variadicParamOffset(f, n);
+		}
 		if (f->sig != NULL) return -16 * (n + 1);
 		if (n >= 8) return 16 + 8 * (n - 8);
 		return -16 * (n + 1);
@@ -1130,6 +1195,35 @@ static int larrayEnd(int offset, int size, int align) {
 	return offset + size;
 }
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vaListIndex
+ * Description: Number the distinct va_list slots of the current function in the order of their
+ *              first VASTART; each gets its own va_list block.
+ * Parameter:   int slot                              slot to look up, -1 for none
+ *              int* total                            result: number of distinct va_list slots
+ * Return:      int                                   index of slot, -1 if it has no VASTART
+ *-------------------------------------------------------------------------------------------------*/
+static int vaListIndex(int slot, int* total) {
+	int k;
+	int j;
+	int idx = -1;
+	int n = 0;
+	for (k = 0; k < fnIrCount; k++) {
+		int s;
+		int first = 1;
+		if (strcmp(fnIr[k].op, "VASTART") != 0 || fnIr[k].argc < 1) continue;
+		s = number(fnIr[k].args[0], fnIr[k].line);
+		for (j = 0; j < k && first; j++)
+			if (strcmp(fnIr[j].op, "VASTART") == 0 && fnIr[j].argc >= 1 &&
+			    number(fnIr[j].args[0], fnIr[j].line) == s) first = 0;
+		if (!first) continue;
+		if (s == slot) idx = n;
+		n++;
+	}
+	*total = n;
+	return idx;
+}
+
 static void computeFunctionFrame(Function* f) {
 	int top = f->nargs - 1;
 	int k, bytes;
@@ -1163,8 +1257,11 @@ static void computeFunctionFrame(Function* f) {
 	bytes = (bytes + 15) & ~15;
 	f->vaBlock = 0;
 	if (f->isVariadic) {
-		for (k = 0; k < fnIrCount; k++) if (strcmp(fnIr[k].op, "VASTART") == 0) break;
-		if (k < fnIrCount) { bytes += VA_BLOCK_BYTES; f->vaBlock = bytes; }
+		/* one block per va_list variable: two lists started independently must not share
+		   their cursors */
+		int vaLists = 0;
+		(void)vaListIndex(-1, &vaLists);
+		if (vaLists > 0) { bytes += vaLists * VA_BLOCK_BYTES; f->vaBlock = bytes; }
 	}
 	f->structArea = bytes;
 	bytes += sigParamAreaBytes(f);
@@ -1203,14 +1300,6 @@ static int arrayOffset(const Function* f, int wanted, int* isChar, int line) {
 #define CALL_RET_DOUBLE 2
 #define CALL_RET_FLOAT  3
 
-/* Signature classes of structures (see tcSigClass in qcc.lextab): 'A' up to 8 bytes (one x
-   register), 'B' up to 16 bytes (two), 'E'..'H' HFA of 1..4 doubles (d registers); a return class
-   'M<size>' is a structure returned in memory through x8. The IR holds the structure address. */
-static int sigXRegs(char c) { return c == 'B' ? 2 : (c == 'A' || c == 'i' || c == 'q' || c == 'p') ? 1 : 0; }
-static int sigDRegs(char c) { return (c == 'd' || c == 'f') ? 1 : (c >= 'E' && c <= 'H') ? c - 'E' + 1 : 0; }
-static int sigIsStruct(char c) { return c == 'A' || c == 'B' || (c >= 'E' && c <= 'H'); }
-/* Bytes of a structure class in registers or on the stack (multiple of 8). */
-static int sigStructBytes(char c) { return c == 'A' ? 8 : c == 'B' ? 16 : (c >= 'E' && c <= 'H') ? 8 * (c - 'E' + 1) : 8; }
 /* Bytes of a frame buffer for the class (16-byte aligned). */
 static int sigBufBytes(const char* sig) {
 	if (sig[0] == 'M') return (atoi(sig + 1) + 15) & ~15;
@@ -1222,7 +1311,13 @@ static int sigRetNeedsBuf(const char* sig) { return sig[0] == 'M' || sigIsStruct
 static int sigParamAreaBytes(const Function* f) {
 	const char* cls;
 	int bytes = 0;
-	if (f->sig == NULL || f->isVariadic) return 0;
+	if (f->sig == NULL) return 0;
+	if (f->isVariadic) {
+		/* address slot and copy of every named structure parameter (variadicStructSlot) */
+		for (cls = strchr(f->sig, ':') + 1; *cls; cls++)
+			if (sigIsStruct(*cls)) bytes += 16 + FRAME_ROUND16(sigStructBytes(*cls));
+		return bytes;
+	}
 	if (f->sig[0] == 'M') bytes += 16;
 	for (cls = strchr(f->sig, ':') + 1; *cls; cls++)
 		if (sigIsStruct(*cls)) bytes += (sigStructBytes(*cls) + 15) & ~15;
@@ -1250,7 +1345,6 @@ static const char* findSig(const Instr* x) {
 }
 
 /* Number of AAPCS64 argument registers of each class (x0..x7, d0..d7). */
-#define AAPCS_ARG_REGS 8
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    emitSigCall
@@ -1393,6 +1487,44 @@ static void emitAapcsCall(FILE* o, const char* fullSymOrNull, int n, int retKind
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    emitVariadicStructParams
+ * Description: Prologue part of a variadic function: copy every named structure parameter that
+ *              arrived in registers into its frame copy and store the copy's address into the
+ *              parameter's address slot; a structure on the stack is used in place. Runs before
+ *              any argument register is changed; the register counting is the one of
+ *              variadicNamedRegs, so va_start sees the same NGRN/NSRN.
+ * Parameter:   FILE* o                               output file
+ *              const Function* f                     variadic function with a signature
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitVariadicStructParams(FILE* o, const Function* f) {
+	const char* cls = strchr(f->sig, ':') + 1;
+	int ai;
+	int j;
+	for (ai = 0; ai < f->nargs && cls[ai] != '\0'; ai++) {
+		char regName[8];
+		char c = cls[ai];
+		int gr, vr, stack, slot, copyOff;
+		int xr = sigXRegs(c);
+		int dr = sigDRegs(c);
+		if (!sigIsStruct(c)) continue;
+		variadicNamedRegs(f, ai, &gr, &vr, &stack);
+		slot = variadicStructSlot(f, ai);
+		copyOff = slot + FRAME_ROUND16(sigStructBytes(c));
+		if (dr > 0 && vr + dr <= AAPCS_ARG_REGS) {
+			for (j = 0; j < dr; j++) { sprintf(regName, "d%d", vr + j); emitStoreFpSlot(o, "", regName, -copyOff + 8 * j); }
+			emitFpOffsetAddr(o, "x9", -copyOff);
+		} else if (xr > 0 && gr + xr <= AAPCS_ARG_REGS) {
+			for (j = 0; j < xr; j++) { sprintf(regName, "x%d", gr + j); emitStoreFpSlot(o, "", regName, -copyOff + 8 * j); }
+			emitFpOffsetAddr(o, "x9", -copyOff);
+		} else {
+			emitFpOffsetAddr(o, "x9", VA_STACK_AREA + stack);
+		}
+		emitStoreFpSlot(o, "", "x9", -slot);
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    emitFunction
  * Description: Emit ARM64 assembly for a single function currently held in fnIr[0..fnIrCount-1].
  * Parameter:   FILE* o                               output file
@@ -1464,6 +1596,8 @@ static void emitFunction(FILE* o, Function* f) {
 				}
 				emitStoreFpSlot(o, "", regName, -16 * (ai + 1));
 			}
+		} else if (f->isVariadic && f->sig != NULL) {
+			emitVariadicStructParams(o, f);
 		} else if (!f->isVariadic) {
 			int ai;
 			int savedRegs = f->nargs < 8 ? f->nargs : 8;
@@ -1538,9 +1672,11 @@ static void emitFunction(FILE* o, Function* f) {
 			int apOff = slotByteOffset(number(x->args[0], x->line), f, x->line);
 			int lastSlot = number(x->args[1], x->line);
 			int gr, vr, stack;
-			if (f->vaBlock == 0) fatal("VASTART outside a variadic function");
+			int vaLists = 0;
+			int vaIdx = vaListIndex(number(x->args[0], x->line), &vaLists);
+			if (f->vaBlock == 0 || vaIdx < 0) fatal("VASTART outside a variadic function");
 			variadicNamedRegs(f, lastSlot + 1, &gr, &vr, &stack);
-			emitFpOffsetAddr(o, "x9", -f->vaBlock);
+			emitFpOffsetAddr(o, "x9", -f->vaBlock + vaIdx * VA_BLOCK_BYTES);
 			emitFpOffsetAddr(o, "x10", VA_STACK_AREA + stack);
 			fprintf(o, "\tstr\tx10,[x9,#%d]\n", VA_OFF_STACK);
 			emitFpOffsetAddr(o, "x10", VA_STACK_AREA);

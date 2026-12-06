@@ -5,7 +5,7 @@
  *              includer defines ABI_FN(name) as q_name (QCC build) or c_name (clang build) and
  *              undefines it afterwards. No include guard on purpose.
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.12
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,9 @@
  * 26-12-05| 0.10| Initial version                                                          | ada
  * 26-12-05| 0.11| Case rev_rgba/call_rev_rgba: a 4-byte structure of chars by value        | cla
  *         |     | (alignment of the copy buffers)                                          |
+ * 26-12-06| 0.12| Cases from the review of Q9-QCC #67: structures before "...", two        | cla
+ *         |     | va_lists, float ++/--, float to double arguments, float subnormal and    |
+ *         |     | 64-bit long initializers                                                 |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 
@@ -47,3 +50,13 @@ long ABI_FN(call_rev_rgba)(int seed);
 long ABI_FN(call_inc_big)(long seed);
 long ABI_FN(call_var_long)(long a, long b, long c);
 double ABI_FN(call_var_double)(double a, double b);
+long ABI_FN(var_struct)(struct abi_pair p, int n, ...);
+double ABI_FN(var_point)(struct abi_point p, int n, ...);
+long ABI_FN(var_two_lists)(int n, ...);
+double ABI_FN(float_incdec)(float x);
+double ABI_FN(float_globals)(void);
+long ABI_FN(long_globals)(void);
+double ABI_FN(call_div_float)(float a, float b);
+double ABI_FN(call_var_float)(float a, float b);
+long ABI_FN(call_var_struct)(int a, int b);
+double ABI_FN(call_var_point)(double x, double y);

@@ -10,7 +10,7 @@
  *              reference result.
  *              Written in plain C89 without offsetof, because QCC compiles it too.
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.12
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,6 +21,9 @@
  * 26-12-05| 0.10| Initial version                                                          | ada
  * 26-12-05| 0.11| Case rev_rgba/call_rev_rgba: a 4-byte structure of chars by value        | cla
  *         |     | (alignment of the copy buffers)                                          |
+ * 26-12-06| 0.12| Cases from the review of Q9-QCC #67: structures before "...", two        | cla
+ *         |     | va_lists, float ++/--, float to double arguments, float subnormal and    |
+ *         |     | 64-bit long initializers                                                 |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef ABI_SIDE_QCC
@@ -365,4 +368,144 @@ long F(call_var_long)(long a, long b, long c)
 double F(call_var_double)(double a, double b)
 {
     return c_var_double(2, a, b);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    var_struct, var_point
+ *
+ * Description: Variadic functions with a structure as a named parameter: an 8-byte structure in
+ *              one general register, a double HFA in two d registers. The named structure must
+ *              arrive intact and va_start must start behind the registers it used.
+ *------------------------------------------------------------------------------------------------*/
+long F(var_struct)(struct abi_pair p, int n, ...)
+{
+    va_list ap;
+    long sum;
+    int i;
+
+    sum = p.a * 1000L + p.b;
+    va_start(ap, n);
+    for (i = 0; i < n; i++) {
+        sum = sum * 3 + va_arg(ap, long);
+    }
+    va_end(ap);
+    return sum;
+}
+
+double F(var_point)(struct abi_point p, int n, ...)
+{
+    va_list ap;
+    double sum;
+    int i;
+
+    sum = p.x * 2.0 + p.y;
+    va_start(ap, n);
+    for (i = 0; i < n; i++) {
+        sum = sum * 3.0 + va_arg(ap, double);
+    }
+    va_end(ap);
+    return sum;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    var_two_lists
+ *
+ * Description: Two va_lists started independently: each has its own cursor, so b reads the
+ *              first argument again after a has read all of them.
+ *------------------------------------------------------------------------------------------------*/
+long F(var_two_lists)(int n, ...)
+{
+    va_list a;
+    va_list b;
+    long sum;
+    long first;
+    int i;
+
+    sum = 0;
+    va_start(a, n);
+    va_start(b, n);
+    for (i = 0; i < n; i++) {
+        sum = sum * 3 + va_arg(a, long);
+    }
+    first = va_arg(b, long);
+    va_end(a);
+    va_end(b);
+    return sum * 100 + first;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    float_incdec
+ *
+ * Description: ++ and -- on float variables: four-byte accesses, results rounded to float.
+ *------------------------------------------------------------------------------------------------*/
+static float F(inc_global) = 2.5;
+
+double F(float_incdec)(float x)
+{
+    float y;
+    float z;
+
+    y = x;
+    z = y++;
+    ++y;
+    z = z + y--;
+    F(inc_global)++;
+    --F(inc_global);
+    ++F(inc_global);
+    return y * 1000.0 + z + F(inc_global) / 8.0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    float_globals, long_globals
+ *
+ * Description: Global initializers: float subnormals keep their bits, a 64-bit long keeps both
+ *              halves.
+ *------------------------------------------------------------------------------------------------*/
+static float F(sub_small) = 1.401298464e-45;
+static float F(sub_large) = 1e-40;
+static long F(long_big) = 4294967296L;
+static long F(long_neg) = -4294967297L;
+
+double F(float_globals)(void)
+{
+    return (double)F(sub_large) + (double)F(sub_small) * 3.0;
+}
+
+long F(long_globals)(void)
+{
+    return F(long_big) + F(long_neg) * 3;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    call_div_float, call_var_float, call_var_struct, call_var_point
+ *
+ * Description: Calls into clang: float values for double parameters and as variadic arguments
+ *              (promoted to double), structures before "...".
+ *------------------------------------------------------------------------------------------------*/
+double F(call_div_float)(float a, float b)
+{
+    return c_div_double(a, b);
+}
+
+double F(call_var_float)(float a, float b)
+{
+    return c_var_double(2, a, b);
+}
+
+long F(call_var_struct)(int a, int b)
+{
+    struct abi_pair p;
+
+    p.a = a;
+    p.b = b;
+    return c_var_struct(p, 3, 7L, -2L, 5L);
+}
+
+double F(call_var_point)(double x, double y)
+{
+    struct abi_point p;
+
+    p.x = x;
+    p.y = y;
+    return c_var_point(p, 2, 0.5, -0.25);
 }
