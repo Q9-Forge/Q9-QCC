@@ -8,14 +8,13 @@
 #              Background: self-translation once broke unnoticed (duplicate declarations in
 #              stdio.h/stdlib.h, function-pointer parameters in extern prototypes, sizeof on a
 #              struct member), because only small programs ran through the chain regularly.
-#              Usage: tools/test_selfhost_build.sh [--regabi] [output directory]
-#                     (default: build/selfhost, with --regabi build/selfhost_regabi)
-#              --regabi builds every tool with the 68k register calling convention (qir68k
-#              -regabi, docs/PLAN_REGISTER_ABI.md step 7); the library is the same in both modes.
+#              Usage: tools/test_selfhost_build.sh [output directory]   (default: build/selfhost)
+#              Every tool is built with the 68k register calling convention, the only mode of
+#              qir68k (docs/ABI_68K.md).
 #              Result: one 68k module per tool (module name = tool name) in the output directory;
 #              exit status 0 only if all five were compiled and linked without errors.
 # Owner:       afoe / cla
-# Version:     0.22
+# Version:     0.23
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -27,18 +26,16 @@
 # 26-11-30| 0.20| Migration: English, file header                                          | cla
 # 26-12-02| 0.21| Library path Q9-QCLIB/68k (moved from Q9-BACKEND-68K/q9-qclib)           | cla
 # 26-12-06| 0.22| Option --regabi (register calling convention, PLAN_REGISTER_ABI step 7)  | ada
+# 26-12-06| 0.23| Option --regabi removed: the register convention is the only mode;      | cla
+#         |     | an argument starting with "-" is a usage error                           |
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REGABI=()
-if [ "${1:-}" = "--regabi" ]; then
-	REGABI=(-regabi)
-	shift
-	OUT="${1:-$REPO/build/selfhost_regabi}"
-else
-	OUT="${1:-$REPO/build/selfhost}"
-fi
+case "${1:-}" in
+-*) echo "usage: tools/test_selfhost_build.sh [output directory]" >&2; exit 2;;
+esac
+OUT="${1:-$REPO/build/selfhost}"
 INC="$REPO/Q9-DEFS/include"
 QCPP="$REPO/Q9-FRONTEND-C/q9-qcpp/build/qcpp"
 QCIR="$REPO/Q9-FRONTEND-C/q9-qcir/build/qcir"
@@ -70,7 +67,7 @@ build_tool() {
 	if [ "$(tail -1 "$d/x.ir")" != OK ] || [ -s "$d/qcir.err" ]; then
 		echo "ERROR $name: qcir ($(tail -1 "$d/x.ir"))"; head -5 "$d/qcir.err"; fail=1; return
 	fi
-	if ! "$QIR" "$d/x.ir" "$d/x.s68" -native -largedata -remotedata ${REGABI[@]+"${REGABI[@]}"} >"$d/qir.log" 2>&1; then
+	if ! "$QIR" "$d/x.ir" "$d/x.s68" -native -largedata -remotedata >"$d/qir.log" 2>&1; then
 		echo "ERROR $name: qir68k"; tail -3 "$d/qir.log"; fail=1; return
 	fi
 	if ! "$QR" "$d/x.s68" -o="$d/x.r" >"$d/qr.log" 2>&1; then
@@ -84,7 +81,7 @@ build_tool() {
 	printf "  ok  %-7s %7d byte module  (%d IR lines)\n" "$name" "$(wc -c <"$OUT/$name")" "$(wc -l <"$d/x.ir")"
 }
 
-echo "== self-translation of the chain (own tools, against qclib${REGABI[0]:+, ${REGABI[0]}}) -> $OUT"
+echo "== self-translation of the chain (own tools, against qclib) -> $OUT"
 build_tool qcpp   "$REPO/Q9-FRONTEND-C/q9-qcpp/src/qcpp.c"                  512 -D_Q9OS
 build_tool qcir   "$REPO/Q9-FRONTEND-C/q9-qcir/data/qcc_p.c"               1024
 build_tool qir68k "$REPO/Q9-BACKEND-68K/q9-qir68k/src/qcc_backend_c.cpp"     64

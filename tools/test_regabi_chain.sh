@@ -3,10 +3,10 @@
 # File:        test_regabi_chain.sh
 #
 # Description: Whole-chain test of the 68k register calling convention (docs/PLAN_REGISTER_ABI.md,
-#              step 7). The five tools are built on the host with -regabi (generation 1) and then
-#              translate on the 68030 of the Q9-Flux emulator, again with -regabi:
+#              step 7, the only mode since step 8). The five tools are built on the host
+#              (generation 1) and then translate on the 68030 of the Q9-Flux emulator:
 #                host (generation 1)  qcpp, qcir, qir68k, qr68k and ql68k, each through
-#                                     qcpp -> qcir -> qir68k -regabi -> qr68k -> ql68k against
+#                                     qcpp -> qcir -> qir68k -> qr68k -> ql68k against
 #                                     the repository qclib, as target modules q9_qcpp, q9_qcc,
 #                                     q9_qccb, q9_qr68, q9_ql68
 #                host                 hello.c through the same host chain -> q9_hk
@@ -30,7 +30,7 @@
 #              Exit code: 0 everything identical, 1 difference or run error, 2 setup error,
 #              77 skipped.
 # Owner:       afoe / ada
-# Version:     0.10
+# Version:     0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -39,6 +39,7 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-06| 0.10| Initial version (PLAN_REGISTER_ABI step 7)                               | ada
+# 26-12-06| 0.11| qir68k without -regabi: the register convention is the only mode        | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -114,13 +115,13 @@ host_build() {
 		"$QCPP" -Iinclude "$src" "$m.i" &&
 		"$QCIR" "@$m.i" > "$m.ir" 2> "$m.qcir.err" &&
 		[ "$(tail -1 "$m.ir")" = OK ] &&
-		"$QIR68K" "$m.ir" "$m.s68" -native -largedata -remotedata -regabi &&
+		"$QIR68K" "$m.ir" "$m.s68" -native -largedata -remotedata &&
 		"$QR68" "$m.s68" "-o=$m.r" &&
 		"$QL68" -a q9_start.r "$m.r" -l=qclib.l "-M=$stack" "-O=$m" &&
 		[ -f "$m" ]) > "$HOST/$m.log" 2>&1
 }
 
-echo "== 1/6 host: the five tools with -regabi (generation 1) =="
+echo "== 1/6 host: the five tools (generation 1) =="
 cp "$LIBB/q9_start.r" "$LIBB/qclib.l" "$HELLO" "$HOST/"
 cp "$INC"/*.h "$HOST/include/"
 for t in $ALL_TOOLS; do
@@ -134,7 +135,7 @@ for t in $ALL_TOOLS; do
 	printf '  %-8s %9s bytes\n' "q9_$t" "$(wc -c < "$HOST/q9_$t" | tr -d ' ')"
 done
 
-echo "== 2/6 host: hello.c with -regabi =="
+echo "== 2/6 host: hello.c =="
 host_build q9_hk hello.c 8K || { tail -5 "$HOST/q9_hk.log"; die "host build of hello.c failed"; }
 echo "  q9_hk $(wc -c < "$HOST/q9_hk" | tr -d ' ') bytes"
 
@@ -189,7 +190,7 @@ EOF
 		local m="$1" src="$2" stack="$3"
 		echo "step $m.1 \"/dd/CMDS/q9_qcpp -Iinclude $src $m.i\""
 		echo "step $m.2 \"/dd/CMDS/q9_qcc @$m.i >$m.ir\""
-		echo "step $m.3 \"/dd/CMDS/q9_qccb $m.ir $m.s68 -native -largedata -remotedata -regabi\""
+		echo "step $m.3 \"/dd/CMDS/q9_qccb $m.ir $m.s68 -native -largedata -remotedata\""
 		echo "step $m.4 \"/dd/CMDS/q9_qr68 $m.s68 -o=$m.r\""
 		echo "step $m.5 \"/dd/CMDS/q9_ql68 -a q9_start.r $m.r -l=qclib.l -M=$stack -O=$m\""
 	}
@@ -274,7 +275,7 @@ done
 echo "  $n of 12 samples in the output of q9_hk"
 echo
 if [ $fail -eq 0 ]; then
-	echo "REGABI CHAIN GREEN: the -regabi tools translate on the 68030 byte-identically to the host"
+	echo "REGABI CHAIN GREEN: the tools translate on the 68030 byte-identically to the host"
 	echo "(tools translated on the target: $CHAIN_TOOLS)"
 	if [ $KEEP -eq 1 ]; then echo "work directory: $WORK"; else rm -rf "$WORK"; fi
 	exit 0
