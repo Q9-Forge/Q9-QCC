@@ -5,7 +5,7 @@
 # Description: float regression test on the REAL 68k target (68030 of the Q9-Flux emulator).
 #              float is a 4-byte IEEE single, computed as double (see test_float_68k.c).
 # Owner:       afoe / cla
-# Version:     0.10
+# Version:     0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -14,6 +14,7 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-05| 0.10| Initial version, derived from test_short_68k.sh                          | cla
+# 26-12-06| 0.11| Cases 21-26 from the review of Q9-QCC #67                                | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -31,8 +32,8 @@ q9_need_target
 q9_need_rom
 
 # id -> expected value. Order = order in the test program.
-EXPECT_IDS=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20)
-EXPECT_VALS=(4 12 16 275 14 100000001 30 50 15 225 -250 7 15 100000001 -325 70 75 333333343 2134 250)
+EXPECT_IDS=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26)
+EXPECT_VALS=(4 12 16 275 14 100000001 30 50 15 225 -250 7 15 100000001 -325 70 75 333333343 2134 250 25035 351 11 250 175 -131072)
 EXPECT_WHAT=(
 	"sizeof(float)"
 	"sizeof(struct P) (float x; float y; int k;)"
@@ -54,6 +55,12 @@ EXPECT_WHAT=(
 	"1.0f / 3 stored as float (x 1e9)"
 	"sscanf %f: 2 conversions, 1.25, neighbour 9 untouched"
 	"sscanf %lf: 2.5"
+	"float ++/--: x 2.5, postfix result 3.5"
+	"global float ++/--, neighbour global untouched"
+	"subnormal global float initializers (1e-40, smallest)"
+	"float argument for a double parameter"
+	"float as a variadic argument (promoted to double)"
+	"64-bit global initializers (2^32, -(2^32+1))"
 )
 
 WORK="$(mktemp -d /tmp/qcc-float68k.XXXXXX)"

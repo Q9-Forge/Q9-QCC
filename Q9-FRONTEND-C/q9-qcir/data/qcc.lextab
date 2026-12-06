@@ -5151,11 +5151,43 @@ static int tcRetWide(TCType t) {
 	if (tcIsPointer(t)) return 1;
 	return tcLP64 && (t.base == 'q' || t.base == 'd' || t.base == 'f' || t.base == 's');
 }
+/* Shift from the 53-bit double significand to the float subnormal unit 2^-149 for a float
+   exponent of zero: significand * 2^(e_double - 1075) / 2^-149 with e_double = e_float + 896. */
+#define TC_FLT_SUB_SHIFT    30
+/* Beyond this shift the 53-bit significand rounds to zero in every case. */
+#define TC_FLT_SUB_MAXSHIFT 54
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcDblToFloatSubnormal
+ * Description: Shift the significand of a normal double (hidden bit included) right into the
+ *              float subnormal range and round to nearest with ties to even. A result of
+ *              0x800000 is the bit pattern of the smallest normal float, so no special case.
+ * Parameter:   uint32_t hi                           upper half of the double
+ *              uint32_t lo                           lower half of the double
+ *              int32_t shift                         right shift, at least TC_FLT_SUB_SHIFT
+ * Return:      uint32_t                              float bit pattern without the sign
+ *-------------------------------------------------------------------------------------------------*/
+static uint32_t tcDblToFloatSubnormal(uint32_t hi, uint32_t lo, int32_t shift) {
+	uint32_t mh = (hi & 0xFFFFFu) | 0x100000u;
+	uint32_t ml = lo;
+	uint32_t guard = 0;
+	uint32_t sticky = 0;
+	if (shift > TC_FLT_SUB_MAXSHIFT) return 0;
+	while (shift > 0) {
+		sticky |= guard;
+		guard = ml & 1u;
+		ml = (ml >> 1) | (mh << 31);
+		mh >>= 1;
+		shift--;
+	}
+	if (guard != 0 && (sticky != 0 || (ml & 1u) != 0)) ml++;
+	return ml;
+}
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcDblToFloatBits
  * Description: Round an IEEE 754 double (two 32-bit halves) to the bit pattern of a float, to
  *              nearest with ties to even, in integer arithmetic only (qcir runs on 68k too).
- *              Values below the float range become a signed zero, values above it infinity.
+ *              Values in the subnormal range keep their representable bits, values below it
+ *              become a signed zero, values above the float range infinity.
  * Parameter:   uint32_t hi                           upper half of the double
  *              uint32_t lo                           lower half of the double
  * Return:      uint32_t                              float bit pattern
@@ -5167,6 +5199,7 @@ static uint32_t tcDblToFloatBits(uint32_t hi, uint32_t lo) {
 	if (e == 0x7FF) return sign | 0x7F800000u | (((hi & 0xFFFFFu) | lo) != 0 ? 0x400000u : 0u);
 	if (e == 0) return sign;
 	e = e - 1023 + 127;
+	if (e <= 0) return sign | tcDblToFloatSubnormal(hi, lo, TC_FLT_SUB_SHIFT - e);
 	m = ((hi & 0xFFFFFu) << 3) | (lo >> 29);
 	rest = lo & 0x1FFFFFFFu;
 	if (rest > 0x10000000u || (rest == 0x10000000u && (m & 1u) != 0)) {
@@ -5950,12 +5983,18 @@ static void tcIncDecEmit(int slot, int global, TCType t, int isDec, int isPre) {
 		   first): PUSHD takes two 32-bit halves, because the IR carries no
 		   floating-point text -- it is read by tools that have no floating
 		   point themselves. */
-		ld = slot >= 0 ? "LOADD" : "LOADGD";
-		st = slot >= 0 ? "STORED" : "STOREGD";
+		/* A float is a 4-byte block: LOADF/STOREF (LOADGF/STOREGF) widen to
+		   and narrow from the double on the stack. LOADD on a float would
+		   read the neighbouring four bytes as well and STORED would
+		   overwrite them. The prefix result is rounded to float (FROUND),
+		   because it is the value stored in the variable. */
+		int isFloat = t.base == 'f';
+		ld = slot >= 0 ? (isFloat ? "LOADF" : "LOADD") : (isFloat ? "LOADGF" : "LOADGD");
+		st = slot >= 0 ? (isFloat ? "STOREF" : "STORED") : (isFloat ? "STOREGF" : "STOREGD");
 		if (slot >= 0) printf("%s %d\n", ld, slot); else printf("%s %s\n", ld, tcGlobalNames[global]);
 		/* Prefix yields the NEW value, postfix the old one -- the only
 		   difference is whether the DDUP comes before or after the addition. */
-		if (isPre) printf("PUSHD 1072693248 0\n%s\nDDUP\n", isDec ? "DSUB" : "DADD");
+		if (isPre) printf("PUSHD 1072693248 0\n%s\n%sDDUP\n", isDec ? "DSUB" : "DADD", isFloat ? "FROUND\n" : "");
 		else       printf("DDUP\nPUSHD 1072693248 0\n%s\n", isDec ? "DSUB" : "DADD");
 		if (slot >= 0) printf("%s %d\n", st, slot); else printf("%s %s\n", st, tcGlobalNames[global]);
 		tcTypePush(t);
@@ -9344,6 +9383,10 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   PATTERN, not as a number -- "value" (long) cannot carry it. */
 	uint32_t dblHi = 0u, dblLo = 0u;
 	int hasDbl = 0;
+	/* Digits of an integer initializer (without sign and suffix): a 64-bit
+	   target (long long, LP64 long) reads both halves from them via tcNum64. */
+	const char* numStart = 0;
+	const char* numEnd = 0;
 	int isConst = tcPendingConst; int isStatic = 0; tcPendingConst = 0;
 	tcPendingStatic = 0;
 	/* -1 means "ordinary number value". MUST be set BEFORE any initializer
@@ -9702,6 +9745,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 					actionErrors++;
 					return;
 				}
+				numStart = p;
 				/* Hex number as in an expression: "0x7FF00000UL". */
 				if (p + 1 < end && *p == '0' && (p[1] == 'x' || p[1] == 'X')) {
 					int hd;
@@ -9717,6 +9761,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 				} else {
 					while (p < end && *p >= '0' && *p <= '9') value = value * 10 + (*p++ - '0');
 				}
+				numEnd = p;
 				while (p < end && (*p == 'u' || *p == 'U' || *p == 'l' || *p == 'L')) p++;
 				if (neg) value = -value; }
 			if (type.pointers && value != 0) { tcErrAt(start); fprintf(stderr, "global pointer initializer must be 0\n"); actionErrors++; return; }
@@ -9793,10 +9838,18 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 			fprintf(stderr, "initializer list for a long long array is not supported in this version\n");
 			actionErrors++; return;
 		}
-		if (value != 0) {
-			uint32_t qhi = (uint32_t)(value < 0 ? -1 : 0);
-			uint32_t qlo = (uint32_t)value;
-			printf("GINITQ %s 0 %u %u\n", name, (unsigned)qhi, (unsigned)qlo);
+		/* Both halves come from the literal itself (tcNum64): "value" holds
+		   only 32 bits, so "long g = 4294967296L;" under LP64 became zero. */
+		if (numStart != 0 && numEnd > numStart) {
+			uint32_t qhi;
+			uint32_t qlo;
+			tcNum64(numStart, numEnd, &qhi, &qlo);
+			if (neg) {
+				qhi = ~qhi;
+				qlo = ~qlo + 1u;
+				if (qlo == 0u) qhi++;
+			}
+			if (qhi != 0u || qlo != 0u) printf("GINITQ %s 0 %u %u\n", name, (unsigned)qhi, (unsigned)qlo);
 		}
 		return;
 	}
@@ -12605,6 +12658,17 @@ void tc_arg(const char* start, const char* end) {
 	     below applies as before. */
 	  if (f >= 0 && n < tcFunctionNargs[f]) got = tcCoerceToTarget(tcFunctionParamTypes[f][n], got);
 	  if (f >= 0 && n < tcFunctionNargs[f] && !tcCompatible(tcFunctionParamTypes[f][n], got)) tcTypeError("argument", tcFunctionParamTypes[f][n], got);
+	  /* float <-> double: the IR stack always holds a double, only the
+	     register class differs (LP64: s or d register). A named argument takes
+	     the class of its parameter, "double f(double); f(floatValue)" passes
+	     d:d and not d:f. An unnamed argument (after "..." or without a known
+	     prototype) gets the default argument promotion float -> double
+	     (C89 3.3.2.2), as printf("%f", floatValue) expects. */
+	  if (tcIsDouble(got)) {
+	  	if (f >= 0 && n < tcFunctionNargs[f]) {
+	  		if (tcIsDouble(tcFunctionParamTypes[f][n])) got = tcFunctionParamTypes[f][n];
+	  	} else if (got.base == 'f') got.base = 'd';
+	  }
 	  /* Note the width for CALLEXT/CALLEXTP (see tcCallArgWidth above) --
 	     regardless of whether this call is external at all: harmless, it is
 	     read out in tc_call only for an external call. */

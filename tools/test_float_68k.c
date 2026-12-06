@@ -8,7 +8,7 @@
  *              initialized globals, parameters and returns, and sscanf %f/%lf (qclib).
  *              Output: one "<id>:<value>" line per case, then "float done".
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,6 +17,8 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-05| 0.10| Initial version                                                          | cla
+ * 26-12-06| 0.11| Cases 21-26 from the review of Q9-QCC #67: float ++/--, subnormal and    | cla
+ *         |     | 64-bit initializers, float arguments for double and variadic parameters  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 
@@ -34,6 +36,32 @@ static void val(int v)   { putint(v); putchar(10); }
 static float twice(float a) { return a * 2.0; }
 
 static double widen(float a, double b) { return a + b; }
+
+/* Cases 21-26 (review of Q9-QCC #67) */
+static float gi = 2.5;
+static float gsub = 1e-40;
+static float gmin = 1.401298464e-45;
+static long long gq = 4294967296;
+static long long gqn = -4294967297;
+
+static double dtwice(double a) { return a * 2.0; }
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vsum
+ * Description: Sum of n variadic double arguments (float arguments arrive promoted).
+ * Parameter:   int n                                 number of arguments
+ * Return:      double                                sum
+ *-------------------------------------------------------------------------------------------------*/
+static double vsum(int n, ...) {
+	va_list ap;
+	double s;
+	int i;
+	s = 0.0;
+	va_start(ap, n);
+	for (i = 0; i < n; i = i + 1) s = s + va_arg(ap, double);
+	va_end(ap);
+	return s;
+}
 
 int main(void) {
 	float f;
@@ -87,6 +115,29 @@ int main(void) {
 	i = sscanf("1.25 2.5", "%f %lf", &s.x, &d);
 	mark(19); val(i * 1000 + (int)(s.x * 100.0) + (int)(s.y * 1.0));
 	mark(20); val((int)(d * 100.0));
+
+	/* ++/-- on a float: four bytes (LOADF/STOREF), not eight */
+	f = 1.5;
+	f++;
+	++f;
+	arr[0] = f--;
+	mark(21); val((int)(f * 10.0) * 1000 + (int)(arr[0] * 10.0));
+	gi++;
+	--gi;
+	++gi;
+	mark(22); val((int)(gi * 10.0) * 10 + (gsub > 0.0 ? 1 : 0));
+
+	/* subnormal float initializers keep their bits */
+	f = 1e-40;
+	mark(23); val((gsub == f ? 10 : 0) + (gmin > 0.0 ? 1 : 0));
+
+	/* float argument for a double parameter, float as a variadic argument */
+	f = 1.25;
+	mark(24); val((int)(dtwice(f) * 100.0));
+	mark(25); val((int)(vsum(2, f, 0.5) * 100.0));
+
+	/* 64-bit global initializers keep both halves */
+	mark(26); val((int)(gq / 65536) + (int)(gqn / 65536) * 3);
 
 	putchar(102); putchar(108); putchar(111); putchar(97); putchar(116);
 	putchar(32); putchar(100); putchar(111); putchar(110); putchar(101); putchar(10);
