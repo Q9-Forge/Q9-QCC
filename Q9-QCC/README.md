@@ -35,7 +35,9 @@ the assembly output and the object file. `--dry-run` only shows the pipeline,
 (`$Q9SDK/macOS/<arch>/SYS/qcc.conf`, `$Q9SDK/Linux/SYS/qcc.conf` or
 `$Q9SDK/Windows/SYS/qcc.conf`) and on Q9 `/dd/SYS/qcc.conf`. `[global]` sets
 the default target, every `[target.NAME]` section names the tools of one
-target (`Q9-68K`, `Q9-x86`).
+target (`Q9-68K`, `Q9-x86`, `Q9-ARM64`). `datamodel=LP64` (set for `Q9-ARM64`) makes qcc put
+`#defmodel LP64` in front of the preprocessed source: `long`, `size_t` and pointers then have
+64 bits and calls follow AAPCS64 (see `docs/IR_OPCODES.md`, section LP64).
 
 ## Host SDK and Q9 cross build
 

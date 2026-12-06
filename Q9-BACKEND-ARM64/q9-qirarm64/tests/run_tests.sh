@@ -8,7 +8,7 @@
 #              - Covers bitfields, varargs, function pointers, external calls, large stack frames,
 #                64-bit double/long long, CPU profile flags and Q9-OS x28-relative ABI emission.
 # Owner:       afoe / cla
-# Version:     0.11
+# Version:     0.12
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -18,6 +18,8 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-03| 0.10| Initial ARM64 regression suite                                           | agy
 # 26-12-03| 0.11| 10: a 32-bit push popped as a pointer has no stale upper half (BUGS 25)  | ada
+# 26-12-06| 0.12| 11-12: LP64 cases from the review of Q9-QCC #67 (structure before "...",| cla
+#         |     | two va_lists, float ++/--, float argument classes, initializers)         |
 #---------+-----+--------------------------------------------------------------------------+------
 set -eu
 
@@ -321,6 +323,114 @@ if "$QCIR" "$(cat "$TMP/10_pushwidth.c")" > "$TMP/10_pushwidth.ir" && \
 else
 	fail "10_push_width_null_compare" "32-bit push popped as a pointer"
 fi
+
+# 11-12. LP64 (#defmodel LP64) with fixed expected output: tools/qccvm.py does not run LP64
+#        va_arg(double), so these cases compare against hand-computed values.
+run_lp64_expect() {
+	name="$1"
+	want="$2"
+	src="$TMP/$name.c"
+	{ echo '#defmodel LP64'; cat; } > "$src"
+	if "$QCIR" "$(cat "$src")" > "$TMP/$name.ir" 2>"$TMP/$name.qcir.err" && \
+	   "$QIRARM64" "$TMP/$name.ir" "$TMP/$name.s" -target=darwin -mcpu=apple-silicon 2>"$TMP/$name.qir.err" && \
+	   clang -arch arm64 -nostdlib -e _start -lSystem -o "$TMP/$name.bin" "$START_S" "$TMP/$name.s" 2>"$TMP/$name.cc.err" && \
+	   [ "$("$TMP/$name.bin" | tr '\n' ' ')" = "$want" ]; then
+		ok "$name"
+	else
+		fail "$name" "expected '$want'"
+	fi
+}
+
+# 11. Named structure parameters of a variadic function (GR and HFA classes) and two va_lists
+#     with their own cursors.
+run_lp64_expect "11_lp64_variadic_struct" "7 1018 36 20 " <<'EOF'
+struct S { int x; };
+struct P { int a; int b; int c; };
+struct D { double u; double v; };
+int f(struct S s, ...) { return s.x; }
+int g(struct P p, int n, ...) {
+	va_list a;
+	va_list b;
+	int r;
+	va_start(a, n);
+	va_start(b, n);
+	r = p.a + p.c + n + va_arg(a, int) + va_arg(b, int) * 100;
+	va_end(a);
+	va_end(b);
+	return r;
+}
+double h(struct D d, int n, ...) {
+	va_list a;
+	double r;
+	va_start(a, n);
+	r = d.u + d.v + n + va_arg(a, double);
+	va_end(a);
+	return r;
+}
+int k(int n, ...) {
+	va_list a;
+	va_list b;
+	va_start(a, n);
+	va_start(b, n);
+	return va_arg(a, int) + va_arg(b, int);
+}
+int main(void) {
+	struct S t;
+	struct P p;
+	struct D d;
+	t.x = 7;
+	p.a = 1; p.b = 2; p.c = 3;
+	d.u = 1.5; d.v = 2.25;
+	putint(f(t, 1));
+	putint(g(p, 4, 10, 20));
+	putint((int)(h(d, 5, 0.25) * 4.0));
+	putint(k(2, 10, 20));
+	return 0;
+}
+EOF
+
+# 12. float ++/--, float arguments for double and variadic parameters, float subnormal and
+#     64-bit long initializers.
+run_lp64_expect "12_lp64_float_long" "25 35 25 77 650 275 50 1 1 65536 -65536 " <<'EOF'
+float gf = 1.5;
+int gguard = 77;
+float sub = 1e-40;
+long big = 4294967296L;
+long negbig = -4294967297L;
+double twice(double x) { return x * 2.0; }
+float half(float x) { return x / 2.0; }
+int vsum(int n, ...) {
+	va_list a;
+	double s;
+	int i;
+	s = 0.0;
+	va_start(a, n);
+	for (i = 0; i < n; i++) s = s + va_arg(a, double);
+	va_end(a);
+	return (int)(s * 10.0);
+}
+int main(void) {
+	float x;
+	float y;
+	double z;
+	float l;
+	x = 1.5; x++; ++x; y = x--;
+	putint((int)(x * 10.0));
+	putint((int)(y * 10.0));
+	gf++; --gf; ++gf;
+	putint((int)(gf * 10.0));
+	putint(gguard);
+	x = 3.25; z = twice(x); putint((int)(z * 100.0));
+	z = 5.5; y = half(z); putint((int)(y * 100.0));
+	x = 1.25; putint(vsum(3, x, 2.5, x));
+	l = 1e-40;
+	putint(sub == l ? 1 : 0);
+	putint(sub > 0.0 ? 1 : 0);
+	putint((int)(big / 65536));
+	putint((int)(negbig / 65536));
+	return 0;
+}
+EOF
 
 echo "=== Result: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

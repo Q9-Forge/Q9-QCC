@@ -28,9 +28,13 @@
 # 26-12-03| 0.44| Extern wrapper under -largedata keeps the return address out of d7 (bug 14)| ada
 # 26-12-03| 0.45| Struct field read as a value (s.a, p->a, g.a, s.t[i]) stays its address  | ada
 # 26-12-03| 0.46| A declared putchar calls the library, only an undeclared one is built in | ada
-# 26-12-05| 0.47| Structure assignment through a pointer or an index (KNOWN_BUGS 22)       | cla
-# 26-12-06| 0.48| qir68k -regabi on an emulated 68040 (tests/test_regabi.sh of the backend) | ada
-# 26-12-06| 0.49| Register convention is the only mode of qir68k (step 8): M4a, FUNC       | cla
+# 26-12-05| 0.47| KNOWN_BUGS 15: short signed in the old cases, new cases for signed char, | cla
+#         |     | unsigned short, globals, parameters, casts and returns                   |
+# 26-12-05| 0.48| float is a 4-byte type: sizeof, layout, rounding of stores, casts and    | cla
+#         |     | returns, initialized globals                                             |
+# 26-12-05| 0.49| Structure assignment through a pointer or an index (KNOWN_BUGS 22)       | cla
+# 26-12-06| 0.50| qir68k -regabi on an emulated 68040 (tests/test_regabi.sh of the backend) | ada
+# 26-12-06| 0.51| Register convention is the only mode of qir68k (step 8): M4a, FUNC       | cla
 #         |     | attributes and 17q check the names without tc_ and the register entry    |
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
@@ -2163,13 +2167,19 @@ if command -v python3 >/dev/null 2>&1; then
 		# Tests: locals + sizeof, a global with arithmetic, array, pointer and a struct
 		# with real field size (int BEFORE the two short fields on purpose, see the note
 		# below).
-		tc_check 'int main(){ short a=7, b=-1; putint(a); putint(b); putint(sizeof(short)); putint(sizeof(a)); }' '7\n65535\n2\n2'
-		# --- float (2026-09-17) ---------------------------------------------------
-		# float gets THE SAME type as double. C89 6.2.1.2 only requires a minimum
-		# precision for float and explicitly allows it to coincide with double -- "long
-		# double" is treated the same way already. DELIBERATE CONSEQUENCE, recorded here:
-		# sizeof(float) is 8, not 4. A real 32-bit type would be a base type of its own
-		# with conversions in both backends and its own rounding test.
+		tc_check 'int main(){ short a=7, b=-1; putint(a); putint(b); putint(sizeof(short)); putint(sizeof(a)); }' '7\n-1\n2\n2'
+		# KNOWN_BUGS 15 (2026-12-05): short and signed char are signed, unsigned short and char
+		# (unsigned, as on ARM64) are not -- in locals, globals, arrays through a pointer,
+		# parameters, casts and returns.
+		tc_check 'int main(){ unsigned short u; signed char c; char d; u = 65535; c = -5; d = 200; putint(u); putint(c); putint(d); }' '65535\n-5\n200'
+		tc_check 'short g; unsigned short gu; signed char gc; int main(){ g=-9; gu=65000; gc=-100; putint(g); putint(gu); putint(gc); }' '-9\n65000\n-100'
+		tc_check 'int f(short a, signed char b, unsigned short c){ return a*1000+b*10+c; } int main(){ putint(f(-3, -2, 65000)); }' '61980'
+		tc_check 'int main(){ short a[2]; short *p; a[1] = -7; p = a; putint(p[1]); putint((short)70000); putint((signed char)200); putint((unsigned short)-1); }' '-7\n4464\n-56\n65535'
+		tc_check 'short h(void){ return 40000; } signed char k(void){ return 255; } int main(){ putint(h()); putint(k()); }' '-25536\n-1'
+		# --- float (2026-09-17, a 4-byte type since 2026-12-05) ------------------
+		# float is a base type of its own ('f'): stored as a 4-byte IEEE single, computed
+		# as double (FLT_EVAL_METHOD 1). Stores and (float) casts round to single
+		# precision; the rounding cases below would give 0 with the old 8-byte float.
 		tc_check 'int main(){ float f; f=1.5; putint((int)(f*2.0)); }' '3'
 		tc_check 'float g; int main(){ g=2.5; putint((int)(g*2.0)); }' '5'
 		tc_check 'float g = 1.5; int main(){ putint((int)(g*2.0)); }' '3'
@@ -2181,7 +2191,14 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'int main(){ float f; f=1.0; f++; putint((int)f); }' '2'
 		tc_check 'int main(){ float f; float *p; f=2.5; p=&f; putint((int)(*p*2.0)); }' '5'
 		tc_check 'typedef float real; int main(){ real r; r=1.5; putint((int)(r*2.0)); }' '3'
-		tc_check 'int main(){ putint(sizeof(float)); putint(sizeof(double)); }' '8\n8'
+		tc_check 'int main(){ putint(sizeof(float)); putint(sizeof(double)); }' '4\n8'
+		tc_check 'struct S{ float x; float y; int n; }; int main(){ float a[5]; putint(sizeof(struct S)); putint(sizeof(a)); }' '12\n20'
+		tc_check 'int main(){ float f; double d; d=0.1; f=d; putint((int)((f-d)*10000000000.0)); }' '14'
+		tc_check 'int main(){ double d; d=0.1; putint((int)(((float)d)*1000000000.0)); }' '100000001'
+		tc_check 'float g = 0.1; float ga[2] = { 0.1, -2.5 }; int main(){ putint((int)(g*1000000000.0)); putint((int)(ga[1]*10.0)); }' '100000001\n-25'
+		tc_check 'float h(float a){ return a / 3.0; } int main(){ putint((int)(h(1.0)*1000000000.0)); }' '333333343'
+		tc_check 'int main(){ float x; x = 1.0; putint((int)(((float)(x/3.0))*1000000000.0)); putint((int)((x/3.0)*1000000000.0)); }' '333333343\n333333333'
+		tc_check 'int main(){ float a[2]; float *p; p = a; *p = 0.1; p[1] = 0.2; putint((int)((a[0]+a[1])*1000000000.0)); }' '300000004'
 		# the neighbors must not have changed
 		tc_check 'int main(){ double d; d=1.5; putint((int)(d*2.0)); }' '3'
 		tc_check 'int main(){ long double d; d=1.5; putint((int)(d*2.0)); }' '3'
@@ -3396,8 +3413,8 @@ if [ "$(uname -m)" = "arm64" ] && command -v clang >/dev/null 2>&1 && [ -x build
 	if build/qcc_p 'struct N { short a; short b; int c; }; short g = 300; short retTooBig(void){ return 100000; } void byval(short x){ putint(x); } int main(){ short a; short arr[3]; short x; short *p; struct N n; int i; unsigned short u; a = -1; putint(a); g = g + 1; putint(g); for(i=0;i<3;i=i+1) arr[i]=i*10; putint(arr[1]); x=42; p=&x; *p=7; putint(x); n.a=11; n.b=22; n.c=99999; putint(n.a); putint(n.b); putint(n.c); putint(sizeof(struct N)); byval(-3); putint(retTooBig()); u=40000; putint(u); putint((short)100000); }' > build/qcc_short_arm64.ir && \
 		build/qcc_arm64_backend build/qcc_short_arm64.ir build/qcc_short_arm64.s && \
 		clang -arch arm64 -nostartfiles -Wl,-e,_start -o build/qcc_short_arm64 build/qcc_short_arm64.s runtime/arm64_darwin/start.s 2>/dev/null && \
-		[ "$(build/qcc_short_arm64)" = "$(printf '65535\n301\n10\n7\n11\n22\n99999\n8\n65533\n34464\n40000\n34464')" ]; then
-		echo "ok    qcc short ARM64: local/global/array/pointer/struct (short+short+int)/value parameter/return narrowing/unsigned/cast correct"
+		[ "$(build/qcc_short_arm64)" = "$(printf -- '-1\n301\n10\n7\n11\n22\n99999\n8\n-3\n-31072\n40000\n-31072')" ]; then
+		echo "ok    qcc short ARM64: local/global/array/pointer/struct (short+short+int)/value parameter/return narrowing/unsigned/cast correct, short signed (KNOWN_BUGS 15)"
 	else
 		echo "FAIL  qcc short ARM64: native backend/runtime path wrong"; fail=1
 	fi
