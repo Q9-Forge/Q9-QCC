@@ -5,7 +5,7 @@
  *              optimizer, the assembler and the linker as one configurable pipeline, either on a
  *              development host or natively on Q9.
  * Owner:       afoe / cla
- * Version:     0.35
+ * Version:     0.36
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -33,6 +33,8 @@
  *         |     | tmpdir on the host, the current directory on Q9); -o=FILE as -o FILE    |
  * 26-12-06| 0.35| --regabi passes -regabi to qir68k (68k register convention, step 2 of    | ada
  *         |     | docs/PLAN_REGISTER_ABI.md); without it the backend call is unchanged     |
+ * 26-12-06| 0.36| --regabi removed: the register convention is the only 68k mode of qir68k | cla
+ *         |     | (step 8 of docs/PLAN_REGISTER_ABI.md)                                    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -292,10 +294,6 @@ static char *qcc_getenv(const char *name)
 #endif
 static int keep_files;
 static int large_data;
-/* --regabi: qir68k emits every function with the register convention of the library
- * (docs/PLAN_REGISTER_ABI.md, step 2). Off by default while the library still has the adapters
- * for the old convention; only for 68k targets. */
-static int reg_abi;
 /* A Q9 module needs stack space even for a small C program. 8K is the
  * default; --stack can override it for larger tools. */
 static char stack_size[TEXT] = "8K";
@@ -403,7 +401,6 @@ static void usage(const char *name)
 	printf("  -o FILE, -o=FILE output file (module default: output.mod next to the C file)\n");
 	printf("  --stack SIZE     module stack size (default: 8K), e.g. 512K\n");
 	printf("  --largedata      large data model for big programs\n");
-	printf("  --regabi         68k: register calling convention for every function (test switch)\n");
 	printf("  -E               preprocess only\n  -S               generate assembly only\n  -c               generate object file only\n");
 	printf("  --no-optimizer   skip the optimizer\n");
 	printf("  --help, --version\n");
@@ -624,7 +621,6 @@ int main(int argc, char **argv)
 		 * the code generation model (an extra indirection table per module),
 		 * so it is applied only on request. */
 		if (strcmp(argv[i], "--largedata") == 0) { large_data = 1; continue; }
-		if (strcmp(argv[i], "--regabi") == 0) { reg_abi = 1; continue; }
 		if (strcmp(argv[i], "--stack") == 0) {
 			if (i + 1 >= argc) { fprintf(stderr, "qcc: --stack needs a size\n"); return 2; }
 			copy_text(stack_size, argv[++i]);
@@ -901,7 +897,6 @@ preprocess:
 						stage_argv[sa++] = "-largedata";
 						stage_argv[sa++] = "-remotedata";
 					}
-					if (reg_abi) stage_argv[sa++] = "-regabi";
 				}
 				stage_argv[sa] = NULL;
 				if (q9_exec_argv(backend, stage_argv) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
@@ -910,8 +905,8 @@ preprocess:
 			if (strcmp(target, "Q9-ARM64") == 0)
 				sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s -part", backend, tmpdir, tmpdir, cpu);
 			else
-				sprintf(command, "%s %s/output.ir %s/output.s68k -native%s%s", backend, tmpdir, tmpdir,
-					large_data ? " -largedata -remotedata" : "", reg_abi ? " -regabi" : "");
+				sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir,
+					large_data ? " -largedata -remotedata" : "");
 			if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 			#endif
 			if (optimizer[0] != '\0') {
@@ -1006,7 +1001,6 @@ preprocess:
 					stage_argv[sa++] = "-largedata";
 					stage_argv[sa++] = "-remotedata";
 				}
-				if (reg_abi) stage_argv[sa++] = "-regabi";
 			}
 			stage_argv[sa] = NULL;
 			if (q9_exec_argv(backend, stage_argv) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
@@ -1015,8 +1009,8 @@ preprocess:
 		if (strcmp(target, "Q9-ARM64") == 0)
 			sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s", backend, tmpdir, tmpdir, cpu);
 		else
-			sprintf(command, "%s %s/output.ir %s/output.s68k -native%s%s", backend, tmpdir, tmpdir,
-				large_data ? " -largedata -remotedata" : "", reg_abi ? " -regabi" : "");
+			sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir,
+				large_data ? " -largedata -remotedata" : "");
 		if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 		#endif
 		/*--- stage 4: optimizer (optional) --------------------------------------------------*/
