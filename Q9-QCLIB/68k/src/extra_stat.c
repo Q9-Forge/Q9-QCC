@@ -3,8 +3,8 @@
  * Description: stat(2) for RBF files: fills struct stat (UNIX/stat.h) from
  *              the file descriptor sector (I$GetStt SS_FD).
  * Owner:       afoe, cla
- * Version:     1.3
- * Date:        2026-11-15
+ * Version:     1.4
+ * Date:        2026-12-06
  *
  * Edition History:
  *   Ed  Date        By    Comment
@@ -16,6 +16,8 @@
  *                         ../../common/time.c.
  *   4   2026-12-06  ada   q9_time_days declared extern: ../common is built
  *                         with -regabi and has no tc_ entry any more.
+ *   5   2026-12-06  ada   Built with -regabi: stat with an ordinary
+ *                         prototype, extra_stat.a removed.
  *****************************************************************************/
 #include <types.h>
 #include <modes.h>
@@ -35,21 +37,19 @@ long qf_fdtime(int y, int m, int d, int h, int mi)
     return (q9_time_days(y + 1900, m, d) * 86400) + h * 3600L + mi * 60L;
 }
 
-/* Function: qf_stat
- * Reads the file descriptor of a file or directory into a struct stat.
- * Parameters: a argument frame (chown-style adapter): name, struct stat *.
- * Returns: 0, or -1 when the file cannot be opened or read. */
-int qf_stat(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    stat
+ * Description: Read the file descriptor of a file or directory into a struct stat.
+ * Parameter:   char *path                            file or directory
+ *              struct stat *st                       receives the data
+ * Return:      int                                   0, or -1 when the file cannot be opened or read
+ *-------------------------------------------------------------------------------------------------*/
+int stat(char *path, struct stat *st)
 {
     path_id p;
     fd_stats fd;
     error_code err;
     unsigned long size;
-    char *path;
-    struct stat *st;
-
-    path = (char *) a[0];
-    st = (struct stat *) a[1];
 
     err = _os_open(path, FAM_READ, &p);
     if (err != 0)

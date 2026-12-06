@@ -4,10 +4,10 @@
 # Description:  Write the library block of q9makefile (stamps, the cat lines of qclib.l and one
 #               rule per member) from the member order of the Makefile (ROFS), so that make and
 #               qmake build the same library. Member kinds: src/<name>.a (assembler),
-#               src/<name>.c as <name>_c.r and ../common/<name>.c as common_<name>.r (built with
-#               -regabi).
+#               src/<name>.c as <name>_c.r and ../common/<name>.c as common_<name>.r (both built
+#               with -regabi).
 # Owner:        afoe / cla
-# Version:      0.11
+# Version:      0.12
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -17,6 +17,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-02| 0.10| Initial version (replaces the earlier one-off script)                    | cla
 # 26-12-06| 0.11| ../common members with -regabi, no adapter members any more             | ada
+# 26-12-06| 0.12| src/*.c members with -regabi as well (frame functions removed)           | ada
 #---------+-----+--------------------------------------------------------------------------+------
 # Usage:
 #   gen_q9makefile_block.py            rewrite the block in q9makefile
@@ -81,7 +82,7 @@ def rule(name):
         return c_rule(name, f"../common/{name[len('common_'):-2]}.c", stem, " -regabi", " -DQCLIB_ASM_ATOI_ABS")
     if name.endswith("_c.r"):
         stem = name[:-4]
-        return c_rule(name, f"src/{stem}.c", stem)
+        return c_rule(name, f"src/{stem}.c", stem, " -regabi")
     stem = name[:-2]
     return (f'{B}/{name}: src/{stem}.a q9makefile $(QR68)\n'
             f'\tmkdir -p "{B}" && "$(QR68)" "src/{stem}.a" -o="{B}/{name}"\n')

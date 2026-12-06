@@ -13,7 +13,7 @@
 #               and the Musashi sources of Q9-Flux; without them the test reports SKIP (77).
 #               Overrides: QCC_P, VASM, MUSASHI_DIR.
 # Owner:        cla / afoe
-# Version:      0.20
+# Version:      0.30
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -24,6 +24,8 @@
 # 26-12-06| 0.10| Initial version                                                          | ada
 # 26-12-06| 0.20| Variadic functions (step 3): one to three named parameters, mixed and    | ada
 #         |     | nested "..." arguments, hand-written variadic callers                    |
+# 26-12-06| 0.30| CALLEXT of variadic externals (step 5): only the fixedCount named        | ada
+#         |     | arguments in d0/d1, every "..." argument on the stack, in both modes     |
 #---------+-----+--------------------------------------------------------------------------+------
 set -u
 here=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
@@ -370,6 +372,54 @@ int main(){ putint(vprobe(1)); putint(vprobe(4)); putint(vprobe3(1)); putint(vpr
 # vsum(3,1,2,3) = 123, vsum(3,4,5,6) = 456; vthree(1..5) = 12345, vthree(5..9) = 50000+6000+700+80+9
 for m in "-regabi" "-regabi -largedata" "-regabi -peephole"; do
 	run_case varprobe "$m" "$vprobesrc" '123\n456\n12345\n56789' "$vprobe"
+done
+
+# CALLEXT of variadic externals (step 5): hand-written callees in the style of the variadic
+# library functions (printf with one named parameter, sprintf/sscanf with two). Only the named
+# parameters may come in d0/d1; every "..." argument must be on the stack, from 4(a7) up, a
+# double as 8 bytes (high long first). A "..." argument passed in d1 would shift the stack
+# values and show in the result. Checked in both modes, since programs
+# compiled with and without --regabi call the same library.
+# xv(n, ...)       = n*100 + s1*10 + s2
+# xv2(a, b, ...)   = a*1000 + b*100 + s1*10 + s2
+# xvd(n, ...)      = n + 10 (high long of 2.5 at 4(a7)) + 100 (low long 0 at 8(a7)) + s3*1000
+xvsrc='extern int xv(int n, ...);
+extern int xv2(int a, int b, ...);
+extern int xvd(int n, ...);
+int main(){ putint(xv(1, 2, 3)); putint(xv2(1, 2, 3, 4)); putint(xvd(5, 2.5, 7)); return 0; }'
+xvasm='
+xv:	move.l	d2,-(a7)
+	mulu.w	#100,d0
+	move.l	8(a7),d2
+	mulu.w	#10,d2
+	add.l	d2,d0
+	add.l	12(a7),d0
+	move.l	(a7)+,d2
+	rts
+xv2:	movem.l	d1-d2,-(a7)
+	mulu.w	#1000,d0
+	mulu.w	#100,d1
+	add.l	d1,d0
+	move.l	12(a7),d2
+	mulu.w	#10,d2
+	add.l	d2,d0
+	add.l	16(a7),d0
+	movem.l	(a7)+,d1-d2
+	rts
+xvd:	cmpi.l	#$40040000,4(a7)
+	bne.s	xvd1
+	add.l	#10,d0
+xvd1:	tst.l	8(a7)
+	bne.s	xvd2
+	add.l	#100,d0
+xvd2:	move.l	d2,-(a7)
+	move.l	16(a7),d2
+	mulu.w	#1000,d2
+	add.l	d2,d0
+	move.l	(a7)+,d2
+	rts'
+for m in "-regabi" "-regabi -largedata" "" "-largedata"; do
+	run_case callext_variadic "$m" "$xvsrc" '123\n1234\n7115' "$xvasm"
 done
 
 if [ $fail -eq 0 ]; then

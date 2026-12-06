@@ -4,7 +4,7 @@
 * Description: I/O base: the _iob storage and the hooks called by the startup module, plus exit and
 *              abort.
 * Owner:       afoe / cla
-* Version:     0.31
+* Version:     0.32
 *
 * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 *
@@ -17,6 +17,8 @@
 * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
 * 26-12-02| 0.30| _iobinit sets up the stdio streams; _initarg moved to extra_env.a        | cla
 * 26-12-02| 0.31| Only definition of abort (the second one in extra_abort.a was removed)    | cla
+* 26-12-06| 0.32| _iobinit calls qf_init by its own name (file.c is built with -regabi);    | ada
+*         |     | exit calls q9_run_atexit                                                 |
 *---------+-----+--------------------------------------------------------------------------+------
 
 * The startup module (startup/q9_start.a) calls _iobinit, _utinit and _initarg. _iobinit resets the
@@ -29,12 +31,12 @@
 *-------------------------------------------------------------------------------------------------
 * Function:    _iobinit
 * Description: I/O initialisation hook called by the startup module: reset the stream table and
-*              open stdin, stdout and stderr (tc_qf_init in file.c).
+*              open stdin, stdout and stderr (qf_init in file.c).
 * Parameter:   none
 * Return:      none; d0, d1, a0 and a1 are used
 *-------------------------------------------------------------------------------------------------
 _iobinit:
-         bsr     tc_qf_init
+         bsr     qf_init
          rts
 
 *-------------------------------------------------------------------------------------------------
@@ -55,7 +57,7 @@ _utinit:
 *-------------------------------------------------------------------------------------------------
 exit:
          move.l  d0,d2
-         bsr     tc_run_atexit
+         bsr     q9_run_atexit
          move.l  d2,d0
          bsr     _os_exit                * d0 already holds the status
          bsr     _os_exit

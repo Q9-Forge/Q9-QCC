@@ -1,11 +1,10 @@
 *****************************************************************************
 * File:        extra_perror.a
-* Description: perror entry point and errno access (errno is the vsect
-*              variable of q9_start, per process); perror itself is in
-*              extra_errno.c.
+* Description: errno access for C code (errno is the vsect variable of
+*              q9_start, per process); perror is in extra_errno.c.
 * Owner:       afoe, cla
-* Version:     2.0
-* Date:        2026-11-18
+* Version:     3.0
+* Date:        2026-12-06
 *
 * Edition History:
 *   Ed  Date        By    Comment
@@ -15,16 +14,10 @@
 *                         buffer in the module any more. _q9_errnop and
 *                         _q9_seterrno for C code (QCC cannot address
 *                         extern data of another file).
+*   3   2026-12-06  ada   perror adapter removed: extra_errno.c is built
+*                         with -regabi and defines perror itself.
 *****************************************************************************
          psect qperror,0,0,0,0,0
-* Function: perror
-* d0 prefix: frame of one long, calls qe_perror.
-perror:
-         move.l  d0,-(a7)
-         pea     (a7)
-         bsr     tc_qe_perror
-         addq.l  #8,a7
-         rts
 * Function: _q9_errnop
 * Returns: d0 address of this process's errno (errno.h: errno macro).
 _q9_errnop:

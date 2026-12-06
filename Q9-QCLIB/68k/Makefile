@@ -4,7 +4,7 @@
 # Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
 #              q9_start.r.
 # Owner:       afoe / cla
-# Version:     0.32
+# Version:     0.33
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -28,6 +28,8 @@
 # 26-12-03| 0.31| host/service/protocol database from ../common/net_netdb.c (new on 68k)   | ada
 # 26-12-06| 0.32| ../common built with -regabi: adapters.list, gen_adapters.py and the    | ada
 #         |     | nine src/adp_*.a removed                                                 |
+# 26-12-06| 0.33| src/*.c built with -regabi too: the frame functions have ordinary       | ada
+#         |     | prototypes, file.a, mem.a, printf.a and ten extra_*.a adapters removed   |
 #---------+-----+--------------------------------------------------------------------------+------
 #
 #   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
@@ -35,8 +37,8 @@
 #   make clean
 #
 # Member order is part of the library build. The linker scans a simple
-# library once, so callers precede their providers. printf.r calls
-# tc_printf_a and therefore precedes printf_c.r.
+# library once, so callers precede their providers: printf_c.r calls qf_out
+# and therefore precedes file_c.r.
 
 QCC   ?= $(abspath ../..)
 QR68  ?= $(QCC)/Q9-BACKEND-68K/q9-qr68k/build/qr68k
@@ -67,8 +69,7 @@ ROFS = $(patsubst src/extra_%.a,build/extra_%.r,$(sort $(wildcard src/extra_*.a)
        build/common_time.r \
        build/common_net_socket.r \
        build/common_net_netdb.r \
-       build/printf.r build/printf_c.r build/file.r build/file_c.r \
-              build/mem.r build/mem_c.r \
+       build/printf_c.r build/file_c.r build/mem_c.r \
        build/iob.r build/q9call.r
 
 all: build/qclib.l build/q9_start.r
@@ -78,15 +79,19 @@ build/qclib.l: $(ROFS)
 	@echo "  $@: $$(wc -c < $@ | tr -d ' ') Byte"
 
 # Build each library C module through qcpp, qcc, the backend in -part mode
-# and qr68. Each source becomes a separate psect and ROF member.
+# and qr68. Each source becomes a separate psect and ROF member. Like ../common
+# below, src/*.c is built with -regabi: the public functions (fopen, printf,
+# malloc, ...) are defined in C under their own names with the register
+# convention of the library and need no adapter (docs/PLAN_REGISTER_ABI.md,
+# step 5).
 build/%_c.r: src/%.c | build
 	$(QCPP) -I$(QCC)/Q9-DEFS/include $< build/$*.i
 	$(QCCP) "@build/$*.i" > build/$*.ir 2> build/$*.err
 	@test "$$(tail -1 build/$*.ir)" = OK || { head -5 build/$*.err; exit 1; }
-	$(QCCB) build/$*.ir build/$*.s68 -native -remotedata -part
+	$(QCCB) build/$*.ir build/$*.s68 -native -remotedata -part -regabi
 	$(QR68) build/$*.s68 -o=$@
 
-# The C files shared by all CPUs (../common) are built the same way, but with -regabi: every
+# The C files shared by all CPUs (../common) are built the same way, also with -regabi: every
 # function is entered with the register convention of the library (d0:d1 window, the rest on the
 # stack) under its own name, so programs and the C files of src/ call it directly, whether they
 # were compiled with or without --regabi (docs/PLAN_REGISTER_ABI.md, step 4). QCLIB_ASM_ATOI_ABS

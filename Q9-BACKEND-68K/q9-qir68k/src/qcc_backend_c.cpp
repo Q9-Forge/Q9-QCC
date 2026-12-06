@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.68
+ * Version:     0.69
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -35,6 +35,11 @@
  * 26-12-06| 0.68| -regabi, variadic functions (step 3): named parameters in the d0:d1      | ada
  *         |     | window, every "..." argument on the stack, VAARG ascends from the first  |
  *         |     | of them; CALLEXT keeps its window over all arguments until step 5        |
+ * 26-12-06| 0.69| CALLEXT/CALLEXTP/CALLEXTD: the d0:d1 window covers only the fixedCount   | ada
+ *         |     | named arguments, every "..." argument goes on the stack (step 5), in    |
+ *         |     | the default mode and with -regabi; tc_extcall_tmp grows from 32 to 64    |
+ *         |     | bytes, because a printf call now has every argument after the format    |
+ *         |     | on the stack                                                             |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -435,6 +440,7 @@ static int regAbiMode = 0;
 #define REGABI_WINDOW_ARGS   2   /* 4-byte arguments that fit into the d0:d1 window */
 #define REGABI_SAVE_REGS     "d1-d7/a0-a4"
 #define REGABI_SAVE_BYTES    48  /* 12 long registers saved by REGABI_SAVE_REGS */
+#define EXTCALL_TMP_BYTES    64  /* size of tc_extcall_tmp: stack bytes of one CALLEXT */
 #define REGABI_FPSAVE_BYTES  24  /* fp0/fp1 in extended format, 12 bytes each */
 /*-------------------------------------------------------------------------------------------------
  * Function:    funcPrefix
@@ -2775,15 +2781,18 @@ static void emitIR(FILE* out) {
 		fputs("tc_putchar:\trts\t; the target runtime later replaces this with output\n", out);
 		fputs("tc_exit:\trts\t; the target runtime terminates the process\n", out);
 	}
-	/* Scratch field for CALLEXT/CALLEXTP (see above): up to 8 stack-passed
-	   arguments of an external call. Always declared (32 bytes), regardless of
-	   whether the program actually uses CALLEXT. vasm supports "ds.l"
+	/* Scratch field for CALLEXT/CALLEXTP (see above): up to EXTCALL_TMP_BYTES of
+	   stack-passed arguments of an external call (64 bytes since step 5 of the
+	   register convention: the "..." arguments of printf and its relatives are
+	   always on the stack, so 32 bytes no longer covered a printf with nine
+	   values). Always declared, regardless of whether the program actually uses
+	   CALLEXT. vasm supports "ds.l"
 	   (reserved, uninitialized storage); the native assembler syntax has no
-	   "ds.l" ("bad mnemonic"), so in native mode 8x "dc.l 0" is used instead
+	   "ds.l" ("bad mnemonic"), so in native mode 16x "dc.l 0" is used instead
 	   (functionally equivalent: all backend opcodes read the value only AFTER
 	   a STORE to it). */
 	emitAlign(out);
-	fputs(nativeMode ? "tc_extcall_tmp:\tdc.l\t0,0,0,0,0,0,0,0\n" : "tc_extcall_tmp:\tds.l\t8\n", out);
+	fputs(nativeMode ? "tc_extcall_tmp:\tdc.l\t0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n" : "tc_extcall_tmp:\tds.l\t16\n", out);
 	/* Scratch field for CALLEXTD (2026-09-24, found live while auditing
 	   qclib vsect bugs): a CALLEXTD call is a CALLEXT/CALLEXTP whose
 	   external function returns "double". The real callee returns the value
@@ -3424,16 +3433,19 @@ static void emitIR(FILE* out) {
 				/* argKind: 0 = stack, 1 = d0 only, 2 = d1 only, 3 = d0:d1 (double). */
 				int argSize[16], argKind[16], argTmpOff[16];
 				int regBytes = 0, regsOpen = 1, stackBytes = 0, ai;
-				/* fixedCount is not used for the split, only for IR validation, in -regabi too
-				   (step 3): the library adapters printf/fprintf/sprintf in Q9-QCLIB (printf.a)
-				   expect argument 2 in d1 even when it is a "..." argument, so the window still
-				   runs over all arguments here. Step 5 replaces printf.a and then limits this
-				   window to the first fixedCount arguments (docs/ABI_68K.md section 11 point 1). */
-				(void)fixedCount;
+				/* The window covers only the first fixedCount arguments, the named parameters
+				   of the callee; every "..." argument goes on the stack even when d1 is still
+				   free, as in the reference convention (docs/ABI_68K.md section 5 and section
+				   11 point 1). printf(fmt, x): fmt in d0, x on the stack. This holds in the
+				   default mode and with -regabi alike, so programs of both modes call the
+				   variadic functions of qclib (printf, sprintf, sscanf, ...) the same way. For a
+				   function that is not variadic fixedCount equals nargsC, and nothing changes. */
+				if (fixedCount < 0 || fixedCount > nargsC) { sprintf(msg, "IR line %d: CALLEXT fixed argument count %d outside 0..%d", insP->line, fixedCount, nargsC); fatal(msg); }
 				if (nargsC > 16) { sprintf(msg, "IR line %d: too many arguments for an external call (max 16)", insP->line); fatal(msg); }
 				if ((int)strlen(widths) != nargsC) { sprintf(msg, "IR line %d: CALLEXT width list \"%s\" does not match the argument count %d", insP->line, widths, nargsC); fatal(msg); }
 				for (ai = 0; ai < nargsC; ai++) {
 					argSize[ai] = (widths[ai] == '8') ? 8 : 4;
+					if (ai >= fixedCount) regsOpen = 0; /* "..." argument: always on the stack */
 					if (regsOpen && regBytes + argSize[ai] <= 8) {
 						argKind[ai] = (argSize[ai] == 8) ? 3 : (regBytes == 0 ? 1 : 2);
 						regBytes += argSize[ai];
@@ -3444,7 +3456,7 @@ static void emitIR(FILE* out) {
 						stackBytes += argSize[ai];
 					}
 				}
-				if (stackBytes > 32) { sprintf(msg, "IR line %d: too many stack argument bytes for an external call (max 32)", insP->line); fatal(msg); }
+				if (stackBytes > EXTCALL_TMP_BYTES) { sprintf(msg, "IR line %d: too many stack argument bytes for an external call (max %d)", insP->line, EXTCALL_TMP_BYTES); fatal(msg); }
 				/* Load the address ONCE into a0 (a0 is a free scratch address register
 				   throughout this backend; no IR opcode requires it to remain valid beyond
 				   its own emission). small uses PC-relative "lea" to match the backend's

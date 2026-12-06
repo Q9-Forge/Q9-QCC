@@ -4,13 +4,16 @@
  *              and the C errno values EDOM/ERANGE; errno itself is the
  *              per-process "errno" of the startup code (extra_perror.a).
  * Owner:       afoe, cla
- * Version:     1.0
- * Date:        2026-11-18
+ * Version:     1.1
+ * Date:        2026-12-06
  *
  * Edition History:
  *   Ed  Date        By    Comment
  *   1   2026-11-18  cla   Created; before, strerror knew three codes and
  *                         perror always printed "Unknown error".
+ *   2   2026-12-06  ada   Built with -regabi: strerror and perror with
+ *                         ordinary prototypes, extra_strerror.a and the
+ *                         perror adapter in extra_perror.a removed.
  *
  * Notes:
  *   - Own short texts, written from the code meanings (no copy of a
@@ -20,8 +23,8 @@
 
 /* extra_perror.a */
 extern int *_q9_errnop(void);
-/* file.c (C convention) */
-int qf_out(int p, char *buf, int n);
+/* file.c */
+extern int qf_out(int p, char *buf, int n);
 
 char qe_ebuf[24];               /* "Error <n>" for unknown codes */
 
@@ -87,19 +90,19 @@ char *qe_text(int n)
 	return 0;
 }
 
-/* Function: qe_strerror
- * strerror(n).
- * Parameters: a frame: code.
- * Returns: Text (own buffer for unknown codes). */
-char *qe_strerror(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    strerror
+ * Description: Text of a system error code or of a C errno value.
+ * Parameter:   int n                                 error code
+ * Return:      char *                                the text; "Error <n>" in an own buffer for unknown codes
+ *-------------------------------------------------------------------------------------------------*/
+char *strerror(int n)
 {
 	char *t;
 	char d[12];
-	int n;
 	int k;
 	int i;
 
-	n = a[0];
 	t = qe_text(n);
 	if (t != 0)
 		return t;
@@ -130,20 +133,20 @@ char *qe_strerror(int *a)
 	return qe_ebuf;
 }
 
-/* Function: qe_perror
- * perror(s): "s: text" (or only the text) and a newline on stderr.
- * Parameters: a frame: prefix or 0.
- * Returns: 0. */
-int qe_perror(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    perror
+ * Description: Write "s: text" (or only the text) and a line end to stderr; the text belongs to
+ *              errno.
+ * Parameter:   char *s                               prefix, or 0
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void perror(char *s)
 {
 	char line[160];
-	char *s;
 	char *t;
-	int args[1];
 	int n;
 
 	n = 0;
-	s = (char *) a[0];
 	if (s != 0 && s[0] != 0) {
 		while (*s != 0 && n < 100) {
 			line[n] = *s;
@@ -154,8 +157,7 @@ int qe_perror(int *a)
 		line[n + 1] = ' ';
 		n = n + 2;
 	}
-	args[0] = *_q9_errnop();
-	t = qe_strerror(args);
+	t = strerror(*_q9_errnop());
 	while (*t != 0 && n < 157) {
 		line[n] = *t;
 		n++;
@@ -164,5 +166,4 @@ int qe_perror(int *a)
 	line[n] = 10;
 	n++;
 	qf_out(2, line, n);
-	return 0;
 }

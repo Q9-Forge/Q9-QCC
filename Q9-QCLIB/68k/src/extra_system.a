@@ -1,14 +1,16 @@
 *****************************************************************************
 * File:        extra_system.a
-* Description: register-ABI entry point of system(); adapter to
-*              extra_env.c (runs the command through q9sh).
+* Description: per-process parameter buffer of system(); system itself is
+*              in extra_env.c (runs the command through q9sh).
 * Owner:       afoe, cla
-* Version:     1.0
-* Date:        2026-11-18
+* Version:     2.0
+* Date:        2026-12-06
 *
 * Edition History:
 *   Ed  Date        By    Comment
 *   1   2026-11-18  cla   Replaces the stub that always failed (plan K).
+*   2   2026-12-06  ada   system adapter removed: extra_env.c is built with
+*                         -regabi and defines system itself.
 *****************************************************************************
          psect qsystem,0,0,0,0,0
 * per-process parameter buffer of system() (2048 bytes, see extra_env.c)
@@ -21,13 +23,5 @@ qe_parb:   ds.b 2048
 _q9_parbuf:
          lea     qe_parb(a6),a0
          move.l  a0,d0
-         rts
-* Function: system
-* One argument (d0): frame of one long, calls qe_system.
-system:
-         move.l  d0,-(a7)
-         pea     (a7)
-         bsr     tc_qe_system
-         addq.l  #8,a7
          rts
          ends

@@ -3,12 +3,14 @@
  * Description: rename(3) for RBF: rewrites the name in the parent directory
  *              entry (the system has no rename call).
  * Owner:       afoe, cla
- * Version:     1.0
- * Date:        2026-11-16
+ * Version:     1.1
+ * Date:        2026-12-06
  *
  * Edition History:
  *   Ed  Date        By    Comment
  *   1   2026-11-16  cla   Created; before, rename trapped I$ChgDir.
+ *   2   2026-12-06  ada   Built with -regabi: rename with an ordinary
+ *                         prototype, extra_rename.a removed.
  *
  * Notes:
  *   - A directory entry is 32 bytes: name in bytes 0..27 (last character
@@ -89,14 +91,16 @@ int qr_find(char *dir, char *s, int n, u_int32 *pos)
 	return found;
 }
 
-/* Function: qf_rename
- * rename(old, new) within one directory.
- * Parameters: a argument frame (extra_rename.a): old path, new name/path.
- * Returns: 0, or -1 when the file was not renamed. */
-int qf_rename(int *a)
+/*-------------------------------------------------------------------------------------------------
+ * Function:    rename
+ * Description: Rename a file within its directory; an existing file with the new name is deleted
+ *              first.
+ * Parameter:   char *old                             old path
+ *              char *nw                              new name, or a path in the same directory
+ * Return:      int                                   0, or -1 when the file was not renamed
+ *-------------------------------------------------------------------------------------------------*/
+int rename(char *old, char *nw)
 {
-	char *old;
-	char *nw;
 	char dir[QR_PATH];
 	char full[QR_PATH + QR_NAME + 2];
 	char ent[QR_NAME];
@@ -113,8 +117,6 @@ int qf_rename(int *a)
 	u_int32 cnt;
 	path_id p;
 
-	old = (char *) a[0];
-	nw = (char *) a[1];
 	if (old == 0 || nw == 0)
 		return -1;
 	/* directory part and base name of the old path */
