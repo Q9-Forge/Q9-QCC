@@ -422,6 +422,28 @@ for m in "" "-largedata"; do
 	run_case callext_variadic "$m" "$xvsrc" '123\n1234\n7115' "$xvasm"
 done
 
+# Function labels carry no tc_ prefix, so a function named like a register must be rejected in every
+# spelling: the assembler reads register names without regard to case. Ordinary names that only
+# start like a register stay allowed.
+for rn in sp Sp sP SP Pc pC Ccr cCR Usp Vbr Sfc D3 a7 A0 Fp0 fP7 FPCR; do
+	count=$((count + 1))
+	if ! "$QCC_P" "int $rn(int x){ return x; } int main(){ return $rn(1); }" > "$tmp/r.ir" 2>/dev/null ||
+	   ! tail -1 "$tmp/r.ir" | grep -q '^OK'; then
+		echo "FAIL  regabi regname $rn: frontend"; fail=1; continue
+	fi
+	if "$tmp/qir68k" "$tmp/r.ir" "$tmp/r.s68" 2>"$tmp/r.err" ||
+	   ! grep -q "register name" "$tmp/r.err"; then
+		echo "FAIL  regabi regname $rn: not rejected"; fail=1
+	fi
+done
+for ok in spx pcb d8 a10 fp8 usps Ccrx; do
+	count=$((count + 1))
+	if ! "$QCC_P" "int $ok(int x){ return x; } int main(){ return $ok(1); }" > "$tmp/r.ir" 2>/dev/null ||
+	   ! "$tmp/qir68k" "$tmp/r.ir" "$tmp/r.s68" 2>"$tmp/r.err"; then
+		echo "FAIL  regabi regname $ok: wrongly rejected $(head -1 "$tmp/r.err")"; fail=1
+	fi
+done
+
 if [ $fail -eq 0 ]; then
 	echo "ok    regabi: $count runs on the emulated 68040 (register convention)"
 	exit 0

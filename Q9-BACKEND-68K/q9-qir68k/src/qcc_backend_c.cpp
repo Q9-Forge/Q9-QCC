@@ -451,19 +451,29 @@ static int peepholeMode = 0;
 #define FUNC_PREFIX          ""  /* assembler prefix of a QCC function name: the plain C name */
 /*-------------------------------------------------------------------------------------------------
  * Function:    isRegisterName
- * Description: Check whether a name is spelled like a 68k register (d0-d7, a0-a7, sp, pc, sr,
- *              ccr, usp). Function labels carry no prefix, so such a function name would turn
- *              "bsr d4" into a register operand; the backend rejects it.
+ * Description: Check whether a name is spelled like a 68k register (d0-d7, a0-a7, fp0-fp7, sp, pc,
+ *              sr, ccr, usp, vbr, ...), in any mix of upper and lower case, as the assembler
+ *              accepts register names case-insensitively. Function labels carry no prefix, so such
+ *              a function name would turn "bsr d4" into a register operand; the backend rejects it.
  * Parameter:   const char* name                      source name
  * Return:      int                                   1 for a register name
  *-------------------------------------------------------------------------------------------------*/
 static int isRegisterName(const char* name) {
-	if ((name[0] == 'd' || name[0] == 'a' || name[0] == 'D' || name[0] == 'A') &&
-	    name[1] >= '0' && name[1] <= '7' && name[2] == '\0') return 1;
-	return strcmp(name, "sp") == 0 || strcmp(name, "pc") == 0 || strcmp(name, "sr") == 0 ||
-	       strcmp(name, "ccr") == 0 || strcmp(name, "usp") == 0 || strcmp(name, "SP") == 0 ||
-	       strcmp(name, "PC") == 0 || strcmp(name, "SR") == 0 || strcmp(name, "CCR") == 0 ||
-	       strcmp(name, "USP") == 0;
+	static const char* const special[] = {
+		"sp", "pc", "sr", "ccr", "usp", "ssp", "msp", "isp", "vbr", "sfc", "dfc", "cacr", "caar",
+		"fpcr", "fpsr", "fpiar", NULL
+	};
+	char low[8];
+	size_t n = strlen(name);
+	size_t i;
+	if (n >= sizeof(low)) return 0;
+	for (i = 0; i <= n; i++)
+		low[i] = (name[i] >= 'A' && name[i] <= 'Z') ? (char)(name[i] - 'A' + 'a') : name[i];
+	if ((low[0] == 'd' || low[0] == 'a') && low[1] >= '0' && low[1] <= '7' && low[2] == '\0') return 1;
+	if (low[0] == 'f' && low[1] == 'p' && low[2] >= '0' && low[2] <= '7' && low[3] == '\0') return 1;
+	for (i = 0; special[i] != NULL; i++)
+		if (strcmp(low, special[i]) == 0) return 1;
+	return 0;
 }
 /* QCC-DEFMODUL phase 4 (2026-11-10): driver/manager modules. MODHEADER and
    DISPATCHTAB are evaluated; implemented only in the -native format
