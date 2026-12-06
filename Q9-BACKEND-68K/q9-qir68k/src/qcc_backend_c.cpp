@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.69
+ * Version:     0.70
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -40,6 +40,8 @@
  *         |     | the default mode and with -regabi; tc_extcall_tmp grows from 32 to 64    |
  *         |     | bytes, because a printf call now has every argument after the format    |
  *         |     | on the stack                                                             |
+ * 26-12-06| 0.70| long long opcodes moved from emitIR() into emitQuadOp(): the qir68k      | ada
+ *         |     | self-translated with -regabi broke the word branch reach of emitIR()     |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -2465,6 +2467,203 @@ static void emitSourceMarker(FILE* out, const Instr* insP) {
 		fprintf(out, "%s@Q9SRC %s %s\n", fullCommentPrefix(), insP->args[0], insP->args[1]);
 }
 
+/* 64-bit opcodes (PUSHQ..Q2D), moved out of emitIR() on 2026-12-06 for the same reason as
+	 emitDataOp(): with -regabi every call site grows by a few instructions, and the self-translated
+	 qir68k again exceeded the 32 KB reach of the word branch that closes the dispatch loop of
+	 emitIR() (qr68: "branch too far for the word form"). Purely a move, the emitted code is the
+	 same. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitQuadOp
+ * Description: Emit the long long opcodes (PUSHQ ... Q2D).
+ * Parameter:   FILE* out                             output file
+ *              const char* op                        IR opcode
+ *              Instr* insP                           IR instruction
+ *              const Function* fn                    current function
+ *              int* serial                           label counter
+ * Return:      int                                   1 if the opcode was handled, 0 otherwise
+ *-------------------------------------------------------------------------------------------------*/
+static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn, int* serial) {
+	/* --- long long (2026-09-23) ---
+	   Stack convention as for double: after the push HI lies ON TOP, LO
+	   below it (big-endian, the same order as PUSHD -- move.l lo first,
+	   then move.l hi). DDUP/DDROP/DSWAP are reused UNCHANGED (pure byte
+	   moves, no IEEE format change -- that is why they are not mentioned
+	   anywhere here). NO fmove.d anywhere: an arbitrary 64-bit integer is
+	   not a valid double bit pattern that the FPU may alter when merely
+	   passing it through (without arithmetic). */
+	if (strcmp(op, "PUSHQ") == 0 && insP->argc == 2) {
+		uint32_t hi = (uint32_t)strtoul(insP->args[0], 0, 10);
+		uint32_t lo = (uint32_t)strtoul(insP->args[1], 0, 10);
+		fprintf(out, "\tmove.l\t#$%08X,-(a7)\n\tmove.l\t#$%08X,-(a7)\n", (unsigned int)lo, (unsigned int)hi);
+	} else if (strcmp(op, "LOADQ") == 0 && insP->argc == 1) {
+		int ignored;
+		int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
+		fprintf(out, "\tmove.l\t-%d(%s),d0\n\tmove.l\t-%d(%s),d1\n\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n",
+		        off, framePtr(), off - 4, framePtr());
+	} else if (strcmp(op, "STOREQ") == 0 && insP->argc == 1) {
+		int ignored;
+		int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
+		fprintf(out, "\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td0,-%d(%s)\n\tmove.l\td1,-%d(%s)\n",
+		        off, framePtr(), off - 4, framePtr());
+	} else if (strcmp(op, "LOADGQ") == 0 && insP->argc == 1) {
+		int gidx = findGlobal(insP->args[0]);
+		char gmsg[200];
+		if (gidx < 0) { sprintf(gmsg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(gmsg); }
+		emitLeaGlobal(out, gidx, "a0");
+		fputs("\tmove.l\t(a0),d0\n\tmove.l\t4(a0),d1\n\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
+	} else if (strcmp(op, "STOREGQ") == 0 && insP->argc == 1) {
+		int gidx = findGlobal(insP->args[0]);
+		char gmsg[200];
+		if (gidx < 0) { sprintf(gmsg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(gmsg); }
+		emitLeaGlobal(out, gidx, "a0");
+		fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td0,(a0)\n\tmove.l\td1,4(a0)\n", out);
+	} else if (strcmp(op, "QADD") == 0) {
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
+		      "\tadd.l\td2,d0\n\taddx.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", out);
+	} else if (strcmp(op, "QSUB") == 0) {
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
+		      "\tsub.l\td2,d0\n\tsubx.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", out);
+	} else if (strcmp(op, "QNEG") == 0) {
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tneg.l\td0\n\tnegx.l\td1\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
+	} else if (strcmp(op, "QNOT") == 0) {
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tnot.l\td0\n\tnot.l\td1\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
+	} else if (strcmp(op, "QAND") == 0 || strcmp(op, "QOR") == 0 || strcmp(op, "QXOR") == 0) {
+		const char* mnem = strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QOR") == 0 ? "or" : "eor";
+		fprintf(out, "\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
+		             "\t%s.l\td2,d0\n\t%s.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", mnem, mnem);
+	} else if (strcmp(op, "QMUL") == 0 || strcmp(op, "QDIV") == 0 || strcmp(op, "QMOD") == 0) {
+		const char* fn2 = strcmp(op, "QMUL") == 0 ? "mul_i64" : strcmp(op, "QDIV") == 0 ? "div_i64" : "mod_i64";
+		char helperAsmName[24];
+		sprintf(helperAsmName, "tc_%s", fn2);
+		/* Calling convention of the own 64-bit helpers (see emitM68kCore):
+		   d0=A_lo,d1=A_hi,d2=B_lo,d3=B_hi, result in d0:d1. When emitting,
+		   B lies on top (pushed last), so it is popped first.
+		   DELIBERATELY a PLAIN "bsr", NOT emitCall()/the -largedata table
+		   (2026-09-23, found live): something in the table indirection led
+		   to a WRONG jump target with "-largedata" (it landed in the middle
+		   of tc_mul_i64 instead of at its start) -- the cause is not
+		   conclusively clarified (presumably an interplay with
+		   qcc68sim.py's label address assignment, see the comment there on
+		   global_addresses), but the risk is too high for an unverified
+		   guess. tc_mul_i64/tc_div_i64/tc_mod_i64 ALWAYS stand close to the
+		   program start as part of emitM68kCore; a plain bsr therefore stays
+		   in reach in -largedata programs too, unless the CALL SITE itself
+		   lies far behind the 32 KB limit -- then the assembler reports it
+		   clearly as "value out of range" instead of computing silently
+		   wrong. */
+		fputs("\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
+		fprintf(out, "\tbsr\t%s\n", helperAsmName);
+		fputs("\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
+	} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0) {
+		int id = (*serial)++;
+		const char* body = strcmp(op, "QSHL") == 0
+			? "\tlsl.l\t#1,d0\n\troxl.l\t#1,d1\n"
+			: "\tasr.l\t#1,d1\n\troxr.l\t#1,d0\n";
+		/* Variable shift count: the 68k has no native 64-bit shift, so it is
+		   done bit by bit in a loop -- the same basic idea as the division
+		   loop above, only single-stage (no trial subtraction). The counter
+		   stays a PLAIN int (no I2Q on the right side, see tcShiftEnd in the
+		   frontend). */
+		fputs("\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
+		fprintf(out, "tc_qshift_loop_%d__%s:\n\ttst.l\td2\n\tbeq.s\ttc_qshift_done_%d__%s\n", id, psectName, id, psectName);
+		fputs(body, out);
+		fprintf(out, "\tsubq.l\t#1,d2\n\tbra.s\ttc_qshift_loop_%d__%s\n", id, psectName);
+		fprintf(out, "tc_qshift_done_%d__%s:\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName);
+	} else if (strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPNE") == 0 || strcmp(op, "QCMPLT") == 0 ||
+	           strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0) {
+		/* 64-bit comparison: compare HI first, decide by LO only if equal --
+		   the classic two-word compare (not via a subtraction, which could
+		   itself overflow for extreme values and falsify the sign of the
+		   result). d1/d0 = B_hi/B_lo (on top, pushed last), d3/d2 =
+		   A_hi/A_lo. cmp.l is SIGNED for the HI half (long long is signed,
+		   see the tc_longlong head comment), but UNSIGNED for the LO half
+		   (the lower 32 bits carry no sign of their own) -- hence blt/bgt
+		   for HI, but bcs/bhi (unsigned) for LO. */
+		int id = (*serial)++;
+		const char* hiLt = "blt"; const char* hiGt = "bgt";
+		const char* loLt = "bcs"; const char* loGt = "bhi";
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n", out);
+		fputs("\tcmp.l\td1,d3\n", out);
+		fprintf(out, "\t%s\ttc_qcmp_lt_%d__%s\n\t%s\ttc_qcmp_gt_%d__%s\n", hiLt, id, psectName, hiGt, id, psectName);
+		fputs("\tcmp.l\td0,d2\n", out);
+		fprintf(out, "\t%s\ttc_qcmp_lt_%d__%s\n\t%s\ttc_qcmp_gt_%d__%s\n", loLt, id, psectName, loGt, id, psectName);
+		fprintf(out, "\tbra\ttc_qcmp_eq_%d__%s\n", id, psectName);
+		fprintf(out, "tc_qcmp_lt_%d__%s:\tmoveq\t#%d,d0\n\tbra\ttc_qcmp_done_%d__%s\n",
+		        id, psectName, strcmp(op, "QCMPLT") == 0 || strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPNE") == 0 ? 1 : 0, id, psectName);
+		fprintf(out, "tc_qcmp_gt_%d__%s:\tmoveq\t#%d,d0\n\tbra\ttc_qcmp_done_%d__%s\n",
+		        id, psectName, strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0 || strcmp(op, "QCMPNE") == 0 ? 1 : 0, id, psectName);
+		fprintf(out, "tc_qcmp_eq_%d__%s:\tmoveq\t#%d,d0\n",
+		        id, psectName, strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGE") == 0 ? 1 : 0);
+		fprintf(out, "tc_qcmp_done_%d__%s:\tmove.l\td0,-(a7)\n", id, psectName);
+	} else if (strcmp(op, "I2Q") == 0) {
+		/* Sign-correct extension 32->64: ext.l does not exist for long word
+		   -> long word (only byte/word->long) -- the standard form is
+		   "sign in d1 by comparison with 0".
+		   Serialized label (2026-09-23, found afterwards in the first real
+		   hardware run): like QCMP/emitCompare this code is emitted inline
+		   at EVERY call site, not once globally -- a fixed label collided at
+		   the second I2Q in THE SAME function with "symbol defined twice".
+		   Every program with more than one int->long long assignment/cast
+		   per function hit this; the VM oracle knows no assembler labels,
+		   and the plain vasm syntax run in runtests.sh never tested a
+		   program with two such conversions in one function. */
+		{
+			int id = (*serial)++;
+			fprintf(out, "\tmove.l\t(a7)+,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_i2q_pos_%d__%s\n\tmoveq\t#-1,d1\n"
+			        "tc_i2q_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName, id, psectName);
+		}
+	} else if (strcmp(op, "I2QUNDER") == 0) {
+		/* The integer lies BELOW the long long (eight on top, twelve bytes in
+		   total) -- take both down, convert, put back in the same order, as
+		   with I2DUNDER. Serialized label for the same reason as for I2Q. */
+		{
+			int id = (*serial)++;
+			fprintf(out, "\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_i2qu_pos_%d__%s\n\tmoveq\t#-1,d1\n"
+			        "tc_i2qu_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n\tmove.l\td3,-(a7)\n\tmove.l\td2,-(a7)\n", id, psectName, id, psectName);
+		}
+	} else if (strcmp(op, "Q2I") == 0) {
+		/* Lower 32 bits -- like D2I "without rounding", lossless within these
+		   32 bits anyway. No branch, so no label -- not affected by the
+		   serialization gap above. */
+		fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td1,-(a7)\n", out);
+	} else if (strcmp(op, "D2Q") == 0) {
+		/* double -> long long: truncate towards zero (fintrz), then extend
+		   the 32-bit result to 64 with the right sign -- fmove.l yields only
+		   32 bits, exactly as with D2I. Serialized label for the same reason
+		   as for I2Q. */
+		{
+			int id = (*serial)++;
+			fprintf(out, "\tfmove.d\t(a7)+,fp0\n\tfintrz.x\tfp0,fp0\n\tfmove.l\tfp0,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_d2q_pos_%d__%s\n\tmoveq\t#-1,d1\n"
+			        "tc_d2q_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName, id, psectName);
+		}
+	} else if (strcmp(op, "Q2D") == 0) {
+		/* long long -> double: a 64-bit integer has no direct FPU load
+		   instruction -- via two fmove.l and a scaling (hi * 2^32 + lo).
+		   fp1 = hi, scaled up via fmul, then lo added; lo must be treated as
+		   UNSIGNED for this (its upper 32 bits carry no sign of their own),
+		   hence the unsigned correction with 2^32 if d0 appears negative (as
+		   int32). Serialized label for the same reason as I2Q. */
+		{
+			/* "fmove.d #4294967296.0,fpN" is NOT valid immediate syntax for
+			   qr68k (found in the first real assembler run: "rest of the
+			   expression cannot be evaluated: .0") -- floating-point
+			   constants never reach the assembler as text literals in this
+			   chain, but as IEEE-754 bit patterns via two move.l immediates on
+			   the stack and loaded from there via fmove.d, exactly as PUSHD
+			   does for the double type itself. 2^32 as a double: sign 0,
+			   exponent 1055 (0x41F), mantissa 0. */
+			int id = (*serial)++;
+			fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
+			fputs("\tfmove.l\td1,fp0\n\tmove.l\t#$00000000,-(a7)\n\tmove.l\t#$41F00000,-(a7)\n\tfmove.d\t(a7)+,fp2\n\tfmul.x\tfp2,fp0\n", out);
+			fprintf(out, "\tfmove.l\td0,fp1\n\ttst.l\td0\n\tbpl.s\ttc_q2d_lopos_%d__%s\n\tfadd.x\tfp2,fp1\n", id, psectName);
+			fprintf(out, "tc_q2d_lopos_%d__%s:\tfadd.x\tfp1,fp0\n\tfmove.d\tfp0,-(a7)\n", id, psectName);
+		}
+	} else {
+		return 0;
+	}
+	return 1;
+}
+
 /*-------------------------------------------------------------------------------------------------
  * Function:    emitIR
  * Description: Translate the whole IR into 68k assembly: module header, tables, runtime core,
@@ -3094,181 +3293,8 @@ static void emitIR(FILE* out) {
 			} else if (strcmp(op, "DCMPGE") == 0) { emitFCompare(out, "fbge", &serial);
 			} else if (strcmp(op, "DCMPEQ") == 0) { emitFCompare(out, "fbeq", &serial);
 			} else if (strcmp(op, "DCMPNE") == 0) { emitFCompare(out, "fbne", &serial);
-			/* --- long long (2026-09-23) ---
-			   Stack convention as for double: after the push HI lies ON TOP, LO
-			   below it (big-endian, the same order as PUSHD -- move.l lo first,
-			   then move.l hi). DDUP/DDROP/DSWAP are reused UNCHANGED (pure byte
-			   moves, no IEEE format change -- that is why they are not mentioned
-			   anywhere here). NO fmove.d anywhere: an arbitrary 64-bit integer is
-			   not a valid double bit pattern that the FPU may alter when merely
-			   passing it through (without arithmetic). */
-			} else if (strcmp(op, "PUSHQ") == 0 && insP->argc == 2) {
-				uint32_t hi = (uint32_t)strtoul(insP->args[0], 0, 10);
-				uint32_t lo = (uint32_t)strtoul(insP->args[1], 0, 10);
-				fprintf(out, "\tmove.l\t#$%08X,-(a7)\n\tmove.l\t#$%08X,-(a7)\n", (unsigned int)lo, (unsigned int)hi);
-			} else if (strcmp(op, "LOADQ") == 0 && insP->argc == 1) {
-				int ignored;
-				int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
-				fprintf(out, "\tmove.l\t-%d(%s),d0\n\tmove.l\t-%d(%s),d1\n\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n",
-				        off, framePtr(), off - 4, framePtr());
-			} else if (strcmp(op, "STOREQ") == 0 && insP->argc == 1) {
-				int ignored;
-				int off = arrayOffset(fn, number(insP->args[0], insP->line), &ignored, insP->line);
-				fprintf(out, "\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td0,-%d(%s)\n\tmove.l\td1,-%d(%s)\n",
-				        off, framePtr(), off - 4, framePtr());
-			} else if (strcmp(op, "LOADGQ") == 0 && insP->argc == 1) {
-				int gidx = findGlobal(insP->args[0]);
-				char gmsg[200];
-				if (gidx < 0) { sprintf(gmsg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(gmsg); }
-				emitLeaGlobal(out, gidx, "a0");
-				fputs("\tmove.l\t(a0),d0\n\tmove.l\t4(a0),d1\n\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
-			} else if (strcmp(op, "STOREGQ") == 0 && insP->argc == 1) {
-				int gidx = findGlobal(insP->args[0]);
-				char gmsg[200];
-				if (gidx < 0) { sprintf(gmsg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(gmsg); }
-				emitLeaGlobal(out, gidx, "a0");
-				fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td0,(a0)\n\tmove.l\td1,4(a0)\n", out);
-			} else if (strcmp(op, "QADD") == 0) {
-				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
-				      "\tadd.l\td2,d0\n\taddx.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", out);
-			} else if (strcmp(op, "QSUB") == 0) {
-				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
-				      "\tsub.l\td2,d0\n\tsubx.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", out);
-			} else if (strcmp(op, "QNEG") == 0) {
-				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tneg.l\td0\n\tnegx.l\td1\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
-			} else if (strcmp(op, "QNOT") == 0) {
-				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tnot.l\td0\n\tnot.l\td1\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
-			} else if (strcmp(op, "QAND") == 0 || strcmp(op, "QOR") == 0 || strcmp(op, "QXOR") == 0) {
-				const char* mnem = strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QOR") == 0 ? "or" : "eor";
-				fprintf(out, "\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
-				             "\t%s.l\td2,d0\n\t%s.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", mnem, mnem);
-			} else if (strcmp(op, "QMUL") == 0 || strcmp(op, "QDIV") == 0 || strcmp(op, "QMOD") == 0) {
-				const char* fn2 = strcmp(op, "QMUL") == 0 ? "mul_i64" : strcmp(op, "QDIV") == 0 ? "div_i64" : "mod_i64";
-				char helperAsmName[24];
-				sprintf(helperAsmName, "tc_%s", fn2);
-				/* Calling convention of the own 64-bit helpers (see emitM68kCore):
-				   d0=A_lo,d1=A_hi,d2=B_lo,d3=B_hi, result in d0:d1. When emitting,
-				   B lies on top (pushed last), so it is popped first.
-				   DELIBERATELY a PLAIN "bsr", NOT emitCall()/the -largedata table
-				   (2026-09-23, found live): something in the table indirection led
-				   to a WRONG jump target with "-largedata" (it landed in the middle
-				   of tc_mul_i64 instead of at its start) -- the cause is not
-				   conclusively clarified (presumably an interplay with
-				   qcc68sim.py's label address assignment, see the comment there on
-				   global_addresses), but the risk is too high for an unverified
-				   guess. tc_mul_i64/tc_div_i64/tc_mod_i64 ALWAYS stand close to the
-				   program start as part of emitM68kCore; a plain bsr therefore stays
-				   in reach in -largedata programs too, unless the CALL SITE itself
-				   lies far behind the 32 KB limit -- then the assembler reports it
-				   clearly as "value out of range" instead of computing silently
-				   wrong. */
-				fputs("\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
-				fprintf(out, "\tbsr\t%s\n", helperAsmName);
-				fputs("\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
-			} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0) {
-				int id = serial++;
-				const char* body = strcmp(op, "QSHL") == 0
-					? "\tlsl.l\t#1,d0\n\troxl.l\t#1,d1\n"
-					: "\tasr.l\t#1,d1\n\troxr.l\t#1,d0\n";
-				/* Variable shift count: the 68k has no native 64-bit shift, so it is
-				   done bit by bit in a loop -- the same basic idea as the division
-				   loop above, only single-stage (no trial subtraction). The counter
-				   stays a PLAIN int (no I2Q on the right side, see tcShiftEnd in the
-				   frontend). */
-				fputs("\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
-				fprintf(out, "tc_qshift_loop_%d__%s:\n\ttst.l\td2\n\tbeq.s\ttc_qshift_done_%d__%s\n", id, psectName, id, psectName);
-				fputs(body, out);
-				fprintf(out, "\tsubq.l\t#1,d2\n\tbra.s\ttc_qshift_loop_%d__%s\n", id, psectName);
-				fprintf(out, "tc_qshift_done_%d__%s:\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName);
-			} else if (strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPNE") == 0 || strcmp(op, "QCMPLT") == 0 ||
-			           strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0) {
-				/* 64-bit comparison: compare HI first, decide by LO only if equal --
-				   the classic two-word compare (not via a subtraction, which could
-				   itself overflow for extreme values and falsify the sign of the
-				   result). d1/d0 = B_hi/B_lo (on top, pushed last), d3/d2 =
-				   A_hi/A_lo. cmp.l is SIGNED for the HI half (long long is signed,
-				   see the tc_longlong head comment), but UNSIGNED for the LO half
-				   (the lower 32 bits carry no sign of their own) -- hence blt/bgt
-				   for HI, but bcs/bhi (unsigned) for LO. */
-				int id = serial++;
-				const char* hiLt = "blt"; const char* hiGt = "bgt";
-				const char* loLt = "bcs"; const char* loGt = "bhi";
-				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n", out);
-				fputs("\tcmp.l\td1,d3\n", out);
-				fprintf(out, "\t%s\ttc_qcmp_lt_%d__%s\n\t%s\ttc_qcmp_gt_%d__%s\n", hiLt, id, psectName, hiGt, id, psectName);
-				fputs("\tcmp.l\td0,d2\n", out);
-				fprintf(out, "\t%s\ttc_qcmp_lt_%d__%s\n\t%s\ttc_qcmp_gt_%d__%s\n", loLt, id, psectName, loGt, id, psectName);
-				fprintf(out, "\tbra\ttc_qcmp_eq_%d__%s\n", id, psectName);
-				fprintf(out, "tc_qcmp_lt_%d__%s:\tmoveq\t#%d,d0\n\tbra\ttc_qcmp_done_%d__%s\n",
-				        id, psectName, strcmp(op, "QCMPLT") == 0 || strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPNE") == 0 ? 1 : 0, id, psectName);
-				fprintf(out, "tc_qcmp_gt_%d__%s:\tmoveq\t#%d,d0\n\tbra\ttc_qcmp_done_%d__%s\n",
-				        id, psectName, strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0 || strcmp(op, "QCMPNE") == 0 ? 1 : 0, id, psectName);
-				fprintf(out, "tc_qcmp_eq_%d__%s:\tmoveq\t#%d,d0\n",
-				        id, psectName, strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGE") == 0 ? 1 : 0);
-				fprintf(out, "tc_qcmp_done_%d__%s:\tmove.l\td0,-(a7)\n", id, psectName);
-			} else if (strcmp(op, "I2Q") == 0) {
-				/* Sign-correct extension 32->64: ext.l does not exist for long word
-				   -> long word (only byte/word->long) -- the standard form is
-				   "sign in d1 by comparison with 0".
-				   Serialized label (2026-09-23, found afterwards in the first real
-				   hardware run): like QCMP/emitCompare this code is emitted inline
-				   at EVERY call site, not once globally -- a fixed label collided at
-				   the second I2Q in THE SAME function with "symbol defined twice".
-				   Every program with more than one int->long long assignment/cast
-				   per function hit this; the VM oracle knows no assembler labels,
-				   and the plain vasm syntax run in runtests.sh never tested a
-				   program with two such conversions in one function. */
-				{
-					int id = serial++;
-					fprintf(out, "\tmove.l\t(a7)+,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_i2q_pos_%d__%s\n\tmoveq\t#-1,d1\n"
-					        "tc_i2q_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName, id, psectName);
-				}
-			} else if (strcmp(op, "I2QUNDER") == 0) {
-				/* The integer lies BELOW the long long (eight on top, twelve bytes in
-				   total) -- take both down, convert, put back in the same order, as
-				   with I2DUNDER. Serialized label for the same reason as for I2Q. */
-				{
-					int id = serial++;
-					fprintf(out, "\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_i2qu_pos_%d__%s\n\tmoveq\t#-1,d1\n"
-					        "tc_i2qu_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n\tmove.l\td3,-(a7)\n\tmove.l\td2,-(a7)\n", id, psectName, id, psectName);
-				}
-			} else if (strcmp(op, "Q2I") == 0) {
-				/* Lower 32 bits -- like D2I "without rounding", lossless within these
-				   32 bits anyway. No branch, so no label -- not affected by the
-				   serialization gap above. */
-				fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td1,-(a7)\n", out);
-			} else if (strcmp(op, "D2Q") == 0) {
-				/* double -> long long: truncate towards zero (fintrz), then extend
-				   the 32-bit result to 64 with the right sign -- fmove.l yields only
-				   32 bits, exactly as with D2I. Serialized label for the same reason
-				   as for I2Q. */
-				{
-					int id = serial++;
-					fprintf(out, "\tfmove.d\t(a7)+,fp0\n\tfintrz.x\tfp0,fp0\n\tfmove.l\tfp0,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_d2q_pos_%d__%s\n\tmoveq\t#-1,d1\n"
-					        "tc_d2q_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName, id, psectName);
-				}
-			} else if (strcmp(op, "Q2D") == 0) {
-				/* long long -> double: a 64-bit integer has no direct FPU load
-				   instruction -- via two fmove.l and a scaling (hi * 2^32 + lo).
-				   fp1 = hi, scaled up via fmul, then lo added; lo must be treated as
-				   UNSIGNED for this (its upper 32 bits carry no sign of their own),
-				   hence the unsigned correction with 2^32 if d0 appears negative (as
-				   int32). Serialized label for the same reason as I2Q. */
-				{
-					/* "fmove.d #4294967296.0,fpN" is NOT valid immediate syntax for
-					   qr68k (found in the first real assembler run: "rest of the
-					   expression cannot be evaluated: .0") -- floating-point
-					   constants never reach the assembler as text literals in this
-					   chain, but as IEEE-754 bit patterns via two move.l immediates on
-					   the stack and loaded from there via fmove.d, exactly as PUSHD
-					   does for the double type itself. 2^32 as a double: sign 0,
-					   exponent 1055 (0x41F), mantissa 0. */
-					int id = serial++;
-					fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
-					fputs("\tfmove.l\td1,fp0\n\tmove.l\t#$00000000,-(a7)\n\tmove.l\t#$41F00000,-(a7)\n\tfmove.d\t(a7)+,fp2\n\tfmul.x\tfp2,fp0\n", out);
-					fprintf(out, "\tfmove.l\td0,fp1\n\ttst.l\td0\n\tbpl.s\ttc_q2d_lopos_%d__%s\n\tfadd.x\tfp2,fp1\n", id, psectName);
-					fprintf(out, "tc_q2d_lopos_%d__%s:\tfadd.x\tfp1,fp0\n\tfmove.d\tfp0,-(a7)\n", id, psectName);
-				}
+			} else if (emitQuadOp(out, op, insP, fn, &serial)) {
+				/* handled: long long opcodes */
 			} else if (strcmp(op, "CMPLT") == 0) { emitCompare(out, "blt", &serial);
 			} else if (strcmp(op, "CMPGT") == 0) { emitCompare(out, "bgt", &serial);
 			} else if (strcmp(op, "CMPLE") == 0) { emitCompare(out, "ble", &serial);
