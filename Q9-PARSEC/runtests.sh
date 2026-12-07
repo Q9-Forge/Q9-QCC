@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.53
+# Version:     0.54
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -38,6 +38,8 @@
 #         |     | attributes and 17q check the names without tc_ and the register entry    |
 # 26-12-07| 0.52| C99 inline/restrict frontend and inttypes.h preprocessing coverage       | isa
 # 26-12-07| 0.53| C99 __func__ name, size, indexing, call and const tests                  | lucy
+# 26-12-07| 0.54| C99 _Bool normalization, storage and stdbool integration                  | lucy
+# 26-12-07| 0.55| C99 _Bool cast disambiguation after minus, dereference and address       | lucy
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -457,6 +459,9 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'int helper(){ return sizeof(__func__); } int main(){ putint(sizeof(__func__)); putint(helper()); }' '5\n7'
 		tc_check 'int len(const char *s){ int n=0; while(s[n]) n++; return n; } int main(){ const char *s=__func__; putint(__func__[0]); putint(s[3]); putint(len(__func__)); }' '109\n110\n4'
 		tc_check 'int bar(){ putint(__func__[0]); return sizeof(__func__); } int foo(){ putint(__func__[0]); return bar(); } int main(){ putint(foo()); }' '102\n98\n4'
+		tc_check '_Bool g=256; _Bool ret(int x){ return x; } int arg(_Bool b){ return b+1; } struct S{ _Bool flag; }; int main(){ int x=4; double d=0.5; _Bool a=256; _Bool p=&x; _Bool f=d; _Bool z=0.0; _Bool ar[4]; struct S s; _Bool m=2; _Bool n=3; s.flag=512; ar[1]=256; a=256; putint(sizeof(_Bool)); putint(g); putint(a); putint((_Bool)256); putint((_Bool)2); putint((_Bool)(-5)); putint((_Bool)0); putint(p); putint(f); putint(z); putint(arg(256)); putint(ret(256)); putint(s.flag); putint(ar[1]); putint(m+n); }' '1\n1\n1\n1\n1\n1\n0\n1\n1\n0\n2\n1\n1\n1\n2'
+		tc_check 'int main(){ int x=5; int *p=&x; putint((_Bool)-5); putint((_Bool)*p); putint((_Bool)&x); }' '1\n1\n1'
+		tc_check 'int main(){ _Bool b=0; putint(b++); putint(b); putint(++b); putint(b); }' '0\n1\n1\n1'
 		if build/qcc_p 'int main(){ __func__ = "x"; }' 2>&1 | grep -q 'cannot assign to const variable'; then
 			echo 'ok    qcc: __func__ array binding is const'
 		else
@@ -485,6 +490,13 @@ if command -v python3 >/dev/null 2>&1; then
 			echo 'ok    qcc: qcpp expands <inttypes.h> and qcir accepts the result'
 		else
 			echo 'FAIL  qcc: <inttypes.h> qcpp/qcir integration'; tcfail=1; fail=1
+		fi
+		printf '#include <stdbool.h>\nint main(){ bool ok=true; bool no=false; return ok+no; }\n' > build/stdbool.c
+		if build/qcpp -I../Q9-DEFS/include build/stdbool.c build/stdbool.i 2>/dev/null && \
+		   build/qcc_p "$(cat build/stdbool.i)" > build/stdbool.ir && grep -q '^OK$' build/stdbool.ir; then
+			echo 'ok    qcc: qcpp expands <stdbool.h> and qcir accepts bool'
+		else
+			echo 'FAIL  qcc: <stdbool.h> qcpp/qcir integration'; tcfail=1; fail=1
 		fi
 		tc_check 'inline int f(int x){ return x; } static inline int g(int x){ return f(x); } inline static int h(int x){ return g(x); } extern inline int e(int x); int main(){ putint(h(4)); }' '4'
 		tc_check 'struct S{ int * restrict p; }; typedef int * restrict P; extern int f(int * restrict p); int use(int * restrict p){ return *p; } int main(){ int x=4; int * restrict p; int * const restrict q=&x; p=&x; *p=*q; putint(use(p)); }' '4'

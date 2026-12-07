@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.33
+# Version:     0.35
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -18,6 +18,8 @@
 #         |     | classes, float subnormals, 64-bit long initializers                      |
 # 26-12-07| 0.32| C99 inline and restrict smoke cases                                        | isa
 # 26-12-07| 0.33| C99 __func__ function-name array smoke cases                               | lucy
+# 26-12-07| 0.34| C99 _Bool size, normalization, promotion and stdbool preprocessing cases   | lucy
+# 26-12-07| 0.35| C99 _Bool casts after unary minus, dereference and address expressions   | lucy
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -83,6 +85,15 @@ test: $(TARGET)
 	@grep -q 'cannot assign through pointer to const' $(BUILD)/func-name-const.err
 	@$(TARGET) 'int bar(){ putint(__func__[0]); return sizeof(__func__); } int foo(){ putint(__func__[0]); return bar(); } int main(){ putint(foo()); }' > $(BUILD)/func-name-multiple.ir
 	@grep -q '^OK$$' $(BUILD)/func-name-multiple.ir
+	@$(TARGET) '_Bool g=256; int main(){ _Bool b=2; putint(sizeof(_Bool)); putint(g); putint(b); putint((_Bool)256); putint(b+1); }' > $(BUILD)/bool.ir
+	@grep -q '^PUSH 1$$' $(BUILD)/bool.ir
+	@grep -q '^GLOBAL g 1 c 0$$' $(BUILD)/bool.ir
+	@grep -q '^STOREC 0$$' $(BUILD)/bool.ir
+	@grep -q '^OK$$' $(BUILD)/bool.ir
+	@$(TARGET) 'int main(){ int x=5; int *p=&x; putint((_Bool)-5); putint((_Bool)*p); putint((_Bool)&x); }' > $(BUILD)/bool-cast-ambiguous.ir
+	@grep -q '^NEG$$' $(BUILD)/bool-cast-ambiguous.ir
+	@grep -q '^PCMPNE$$' $(BUILD)/bool-cast-ambiguous.ir
+	@grep -q '^OK$$' $(BUILD)/bool-cast-ambiguous.ir
 	@$(TARGET) 'int __func__; int main(){ return 0; }' > $(BUILD)/func-name-global.ir
 	@! grep -q '^GARRAY __str' $(BUILD)/func-name-global.ir
 	@grep -q '^OK$$' $(BUILD)/func-name-global.ir
