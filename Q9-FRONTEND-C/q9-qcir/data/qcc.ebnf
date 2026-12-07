@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.65
+ * Version:     0.66
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -65,6 +65,7 @@
  * 26-12-07| 0.63| C99 for-init declarations and loop-local scope                        | lucy
  * 26-12-07| 0.64| C99 flexible array members and struct tail layout                     | lucy
  * 26-12-07| 0.65| C99 array designated initializers ([idx] = val) and trailing comma    | gud
+ * 26-12-07| 0.66| C99 struct designated initializers (.field = val)                     | gud
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -759,8 +760,9 @@ varInit   = arrayStringInit | expr | initList .
 arrayStringInit = stringLit .
 initList       = "{" [ initItem { initMore } ] "}" .
 initMore       = "," [ initItem ] .
-initItem       = initArrayDesig initValue | initValue .
+initItem       = initArrayDesig initValue | initFieldDesig initValue | initValue .
 initArrayDesig = "[" constSize "]" "=" .
+initFieldDesig = "." ident "=" .
 /* initString is a DELIBERATELY ACTIONLESS copy of stringLit -- unlike
    fieldConstKw (2026-09-07), this is right here and not the beginning of a
    silent bug: an initializer list is NOT evaluated through actions but as
