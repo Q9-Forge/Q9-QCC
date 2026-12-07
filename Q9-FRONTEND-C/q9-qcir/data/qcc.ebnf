@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.63
+ * Version:     0.64
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -63,6 +63,7 @@
  * 26-12-07| 0.61| C99 __func__ is resolved as a const function-name array                  | lucy
  * 26-12-07| 0.62| C99 _Bool spelling and stdbool type support                            | lucy
  * 26-12-07| 0.63| C99 for-init declarations and loop-local scope                        | lucy
+ * 26-12-07| 0.64| C99 flexible array members and struct tail layout                     | lucy
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -294,7 +295,10 @@ fieldConstKw = "const" .
    are NOT implemented: they need bit packing in the layout AND masked
    access at every field access, and they are rare in the C code this
    compiler targets -- the ratio does not justify the rework. */
-structDeclarator = pointerDecl fieldName [ bitFieldWidth ] [ arraySize [ arraySizeN ] ] .
+structDeclarator = pointerDecl fieldName [ bitFieldWidth ] [ structArraySize [ arraySizeN ] ] .
+/* A missing bound is a C99 flexible array member only in a struct field;
+   tc_structfield distinguishes it from an absent array declarator. */
+structArraySize = "[" [ constSize ] "]" .
 bitFieldWidth = ":" globalNumber .
 fieldName   = ident .
 
@@ -1066,7 +1070,7 @@ negFactor = ( "-" | "!" | "~" ) factor .
    "+x" is a no-op anyway; only the type is widened to int as with "-x"
    (char/short -> int), see tc_pos. */
 posFactor = "+" factor .
-addressRef = "&" ident [ index ] [ member { member } ] .
+addressRef = "&" ident [ index ] [ member [ index ] { member } ] .
 
 /* sizeof OF A MEMBER OR ELEMENT (2026-12-01): "sizeof(rb->name)",
    "sizeof(a[0])", "sizeof p->n". sizeofPostfix needs at least one suffix and

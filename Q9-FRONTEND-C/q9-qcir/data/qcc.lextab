@@ -3904,7 +3904,7 @@ static int  tcStructFieldOffsetN[MAX_STRUCTS][MAX_STRUCT_FIELDS];
 #define TC_PTR_SMALL 4
 #define TC_PTR_LARGE 8
 
-static int  tcStructFieldArrayLen[MAX_STRUCTS][MAX_STRUCT_FIELDS]; /* 0=scalar, otherwise element count (for 2D: TOTAL) */
+static int  tcStructFieldArrayLen[MAX_STRUCTS][MAX_STRUCT_FIELDS]; /* 0=scalar, positive=fixed array, -1=flexible array */
 /* Non-zero only for two-dimensional fields: the length of ONE row.
    "x.field[i]" then yields base + i*rowlength as a POINTER instead of an
    element value. */
@@ -5909,7 +5909,7 @@ static void tcMemberIncDec(const char* start, const char* end, int isDec, int is
 	   its value; calculate the field base and consume that value with IPADD.
 	   Keep the existing address-based choreography below so prefix/postfix
 	   preserve C's result value in exactly the same way as scalar fields. */
-	if (tcStructFieldArrayLen[sid][fi] > 0) {
+	if (tcStructFieldArrayLen[sid][fi] != 0) {
 		if (fe >= end || *fe != '[') {
 			tcErrAt(start); fprintf(stderr, "++/-- requires an indexed struct array field\n");
 			actionErrors++; tcTypePush(tcBadType()); return;
@@ -5925,7 +5925,7 @@ static void tcMemberIncDec(const char* start, const char* end, int isDec, int is
 			else printf("PUSHADDR L %d\n", slot);
 		} else printf("PUSHADDR G %s\n", tcGlobalNames[global]); }
 	printf("IPADD c\n");
-	if (tcStructFieldArrayLen[sid][fi] > 0) printf("IPADD %c\n", tag);
+	if (tcStructFieldArrayLen[sid][fi] != 0) printf("IPADD %c\n", tag);
 	/* DUPP, not DUP: an ADDRESS is duplicated here. On the 68k both are
 	   the same "move.l (a7),-(a7)", on ARM64 NOT -- there DUP loads 32 bits
 	   (w0) and DUPP 64 (x0). With DUP the upper half of the address got
@@ -7126,6 +7126,27 @@ static int tcEmitMemberChain(const char* start, const char* end, int slot, int w
 			printf("PADD c\n");
 		}
 		p = tcSkipWs(p, end);
+		if (p < end && *p == '[') {
+			const char* q = p;
+			int depth = 0;
+			if (tcStructFieldArrayLen[sid][fi] == 0) {
+				tcErrAt(start); fprintf(stderr, "scalar struct field cannot be indexed\n"); actionErrors++; tcTypePush(tcBadType()); return 1;
+			}
+			while (q < end) {
+				if (*q == '[') depth++;
+				else if (*q == ']') { depth--; if (depth == 0) { q++; break; } }
+				q++;
+			}
+			if (depth != 0 || q < end) {
+				tcErrAt(start); fprintf(stderr, "indexed member address must end after its subscript\n"); actionErrors++; tcTypePush(tcBadType()); return 1;
+			}
+			tcEmitFieldIndexStep(sid, fi);
+			tcChainFieldType = ft;
+			tcChainFieldBitWidth = 0;
+			tcChainFieldBitOffset = 0;
+			tcTypePush(tcPointerTo(ft));
+			return 1;
+		}
 		if (p >= end) {
 			/* last stage -- load the VALUE */
 			if (ft.base == 's' && !ft.pointers && !wantAddr) {
@@ -7204,6 +7225,7 @@ static int tcConstIndex(const char* s, const char* e, int* value) {
  *-------------------------------------------------------------------------------------------------*/
 static void tcCheckConstIndex(const char* text, const char* end, int length) {
 	int index;
+	if (length < 0) return;
 	if (tcConstIndex(text, end, &index) && (index < 0 || index >= length)) {
 		tcErrAt(parserActionAt); fprintf(stderr, "constant array index %d out of range (length %d)\n", index, length);
 		actionErrors++;
@@ -10585,7 +10607,7 @@ void tc_varref(const char* start, const char* end) {
 			int chain;
 			if (fi < 0) { tcErrAt(start); fprintf(stderr, "unknown struct field '%.*s'\n", (int)(fieldEnd - fieldStart), fieldStart); actionErrors++; tcTypePush(tcBadType()); return; }
 			chain = fieldEnd < end && *fieldEnd == '[' && tcCountTopIndexes(fieldEnd, end) == 1 &&
-			        (tcStructFieldArrayLen[sid][fi] > 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
+			        (tcStructFieldArrayLen[sid][fi] != 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
 			if (fieldEnd < end && *fieldEnd == '[' && !chain) {
 				tcErrAt(start); fprintf(stderr, "ptr[i].field[j] not supported in this version\n");
 				actionErrors++; tcTypePush(tcBadType()); return;
@@ -10597,7 +10619,7 @@ void tc_varref(const char* start, const char* end) {
 				else tcTypePush(tcEmitStashedFieldIndex(sid, fi, 1));
 				return;
 			}
-			if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
+			if (tcStructFieldArrayLen[sid][fi] != 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
 			tcEmitFieldRead(sid, fi); return;
 		}
 	}
@@ -10616,7 +10638,7 @@ void tc_varref(const char* start, const char* end) {
 			int chain;
 			if (fi < 0) { tcErrAt(start); fprintf(stderr, "unknown struct field '%.*s'\n", (int)(fieldEnd - fieldStart), fieldStart); actionErrors++; tcTypePush(tcBadType()); return; }
 			chain = fieldEnd < end && *fieldEnd == '[' && tcCountTopIndexes(fieldEnd, end) == 1 &&
-			        (tcStructFieldArrayLen[sid][fi] > 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
+			        (tcStructFieldArrayLen[sid][fi] != 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
 			if (fieldEnd < end && *fieldEnd == '[' && !chain) {
 				tcErrAt(start); fprintf(stderr, "arr[i].field[j] not supported in this version\n");
 				actionErrors++; tcTypePush(tcBadType()); return;
@@ -10638,7 +10660,7 @@ void tc_varref(const char* start, const char* end) {
 				else tcTypePush(tcEmitStashedFieldIndex(sid, fi, 1));
 				return;
 			}
-			if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
+			if (tcStructFieldArrayLen[sid][fi] != 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
 			tcEmitFieldRead(sid, fi); return;
 		}
 	}
@@ -10687,7 +10709,7 @@ void tc_varref(const char* start, const char* end) {
 				tcErrAt(start); fprintf(stderr, "chained indexing of a struct field (field[i][j]) not supported in this version\n");
 				actionErrors++; tcTypePush(tcBadType()); return;
 			}
-			if (!tcStructFieldArrayLen[sid][fi]) {
+			if (tcStructFieldArrayLen[sid][fi] == 0) {
 				/* A POINTER field can be indexed -- through the pointer
 				   (2026-09-07). A field without an array length and without a
 				   pointer type stays a scalar and is reported. */
@@ -10717,7 +10739,7 @@ void tc_varref(const char* start, const char* end) {
 			tcEmitFieldLoad(tcStructFieldTypes[sid][fi]);
 			tcTypePush(tcStructFieldTypes[sid][fi]); return;
 		}
-		if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
+		if (tcStructFieldArrayLen[sid][fi] != 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
 		tcEmitFieldRead(sid, fi); return;
 	}
 	tcArrowSkip: ;
@@ -10758,7 +10780,7 @@ void tc_varref(const char* start, const char* end) {
 				tcErrAt(start); fprintf(stderr, "chained indexing of a struct field (field[i][j]) not supported in this version\n");
 				actionErrors++; tcTypePush(tcBadType()); return;
 			}
-			if (!tcStructFieldArrayLen[sid][fi]) {
+			if (tcStructFieldArrayLen[sid][fi] == 0) {
 				/* A POINTER field can be indexed -- through the pointer
 				   (2026-09-07). A field without an array length and without a
 				   pointer type stays a scalar and is reported. */
@@ -10779,7 +10801,7 @@ void tc_varref(const char* start, const char* end) {
 			tcEmitFieldLoad(tcStructFieldTypes[sid][fi]);
 			tcTypePush(tcStructFieldTypes[sid][fi]); return;
 		}
-		if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
+		if (tcStructFieldArrayLen[sid][fi] != 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
 		tcEmitFieldRead(sid, fi); return;
 	}
 	/* Global structs (2026-07-25): the same three patterns as above
@@ -10799,7 +10821,7 @@ void tc_varref(const char* start, const char* end) {
 			tcCopy(gname, start, identEnd);
 			if (fi < 0) { tcErrAt(start); fprintf(stderr, "unknown struct field '%.*s'\n", (int)(fieldEnd - fieldStart), fieldStart); actionErrors++; tcTypePush(tcBadType()); return; }
 			chain = fieldEnd < end && *fieldEnd == '[' && tcCountTopIndexes(fieldEnd, end) == 1 &&
-			        (tcStructFieldArrayLen[sid][fi] > 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
+			        (tcStructFieldArrayLen[sid][fi] != 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
 			if (fieldEnd < end && *fieldEnd == '[' && !chain) {
 				tcErrAt(start); fprintf(stderr, "ptr[i].field[j] not supported in this version\n");
 				actionErrors++; tcTypePush(tcBadType()); return;
@@ -10807,7 +10829,7 @@ void tc_varref(const char* start, const char* end) {
 			if (chain) tcStashChainedIndex();
 			{ printf("LOADGP %s\nIPADDN ", gname); tcEmitStructSize(sid); printf("\nPUSH "); tcEmitFieldOffset(sid, fi); printf("\nPADD c\n"); }
 			if (chain) { tcTypePush(tcEmitStashedFieldIndex(sid, fi, 1)); return; }
-			if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
+			if (tcStructFieldArrayLen[sid][fi] != 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
 			tcEmitFieldRead(sid, fi); return;
 		}
 	}
@@ -10821,7 +10843,7 @@ void tc_varref(const char* start, const char* end) {
 			tcCopy(gname, start, identEnd);
 			if (fi < 0) { tcErrAt(start); fprintf(stderr, "unknown struct field '%.*s'\n", (int)(fieldEnd - fieldStart), fieldStart); actionErrors++; tcTypePush(tcBadType()); return; }
 			chain = fieldEnd < end && *fieldEnd == '[' && tcCountTopIndexes(fieldEnd, end) == 1 &&
-			        (tcStructFieldArrayLen[sid][fi] > 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
+			        (tcStructFieldArrayLen[sid][fi] != 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
 			if (fieldEnd < end && *fieldEnd == '[' && !chain) {
 				tcErrAt(start); fprintf(stderr, "arr[i].field[j] not supported in this version\n");
 				actionErrors++; tcTypePush(tcBadType()); return;
@@ -10833,7 +10855,7 @@ void tc_varref(const char* start, const char* end) {
 			if (chain) tcStashChainedIndex();
 			{ printf("PUSHADDR G %s\nIPADDN ", gname); tcEmitStructSize(sid); printf("\nPUSH "); tcEmitFieldOffset(sid, fi); printf("\nPADD c\n"); }
 			if (chain) { tcTypePush(tcEmitStashedFieldIndex(sid, fi, 1)); return; }
-			if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
+			if (tcStructFieldArrayLen[sid][fi] != 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
 			tcEmitFieldRead(sid, fi); return;
 		}
 	}
@@ -10866,7 +10888,7 @@ void tc_varref(const char* start, const char* end) {
 				tcErrAt(start); fprintf(stderr, "chained indexing of a struct field (field[i][j]) not supported in this version\n");
 				actionErrors++; tcTypePush(tcBadType()); return;
 			}
-			if (!tcStructFieldArrayLen[sid][fi]) {
+			if (tcStructFieldArrayLen[sid][fi] == 0) {
 				/* A POINTER field can be indexed -- through the pointer
 				   (2026-09-07). A field without an array length and without a
 				   pointer type stays a scalar and is reported. */
@@ -10887,7 +10909,7 @@ void tc_varref(const char* start, const char* end) {
 			tcEmitFieldLoad(tcStructFieldTypes[sid][fi]);
 			tcTypePush(tcStructFieldTypes[sid][fi]); return;
 		}
-		if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
+		if (tcStructFieldArrayLen[sid][fi] != 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
 		tcEmitFieldRead(sid, fi); return;
 	}
 	if (slot >= 0) {
@@ -11195,7 +11217,7 @@ void tc_callmember(const char* start, const char* end) {
 	if (fi < 0) { tcErrAt(start); fprintf(stderr, "unknown struct field '%.*s'\n", (int)(fieldEnd - fieldStart), fieldStart); actionErrors++; tcTypePush(tcBadType()); return; }
 	ft = tcStructFieldTypes[sid][fi];
 	hasIndex = fieldEnd < end && *fieldEnd == '[';
-	if (hasIndex && !tcStructFieldArrayLen[sid][fi]) {
+	if (hasIndex && tcStructFieldArrayLen[sid][fi] == 0) {
 		tcErrAt(start); fprintf(stderr, "scalar struct field cannot be indexed\n");
 		actionErrors++; tcTypePush(tcBadType()); return;
 	}
@@ -11213,7 +11235,7 @@ void tc_callmember(const char* start, const char* end) {
 		tcTypePush(ft); return;
 	}
 	{ printf("PUSH "); tcEmitFieldOffset(sid, fi); printf("\nPADD c\n"); }
-	if (tcStructFieldArrayLen[sid][fi] > 0) { tcTypePush(tcPointerTo(ft)); return; }
+	if (tcStructFieldArrayLen[sid][fi] != 0) { tcTypePush(tcPointerTo(ft)); return; }
 	printf("LOADIND %c\n", tcTypeTag(ft));
 	tcTypePush(ft);
 }
@@ -11877,7 +11899,7 @@ void tc_target(const char* start, const char* end) {
 				tcErrAt(start); fprintf(stderr, "chained indexing of a struct field (field[i][j]) not supported in this version\n");
 				actionErrors++; return;
 			}
-			if (!tcStructFieldArrayLen[sid][fi]) {
+			if (tcStructFieldArrayLen[sid][fi] == 0) {
 				/* Assignment target through a POINTER field (2026-09-07). */
 				if (tcIsPointer(tcStructFieldTypes[sid][fi])) {
 								tcTargetType = tcEmitPtrFieldIndex(sid, fi, 0);
@@ -11888,7 +11910,7 @@ void tc_target(const char* start, const char* end) {
 			}
 			tcCheckConstIndex(fieldEnd, end, tcStructFieldArrayLen[sid][fi]);
 			tcEmitFieldIndexStep(sid, fi);
-		} else if (tcStructFieldArrayLen[sid][fi] > 0) {
+		} else if (tcStructFieldArrayLen[sid][fi] != 0) {
 			tcErrAt(start); fprintf(stderr, "cannot assign to array field\n"); actionErrors++;
 		}
 		tcTargetType = tcStructFieldTypes[sid][fi];
@@ -11920,7 +11942,7 @@ void tc_target(const char* start, const char* end) {
 				actionErrors++;
 			}
 			chain = fieldEnd < end && *fieldEnd == '[' && tcCountTopIndexes(fieldEnd, end) == 1 &&
-			        (tcStructFieldArrayLen[sid][fi] > 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
+			        (tcStructFieldArrayLen[sid][fi] != 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
 			if (fieldEnd < end && *fieldEnd == '[' && !chain) {
 				tcErrAt(start); fprintf(stderr, "ptr[i].field[j] not supported in this version\n"); actionErrors++; return;
 			}
@@ -11964,7 +11986,7 @@ void tc_target(const char* start, const char* end) {
 				actionErrors++;
 			}
 			chain = fieldEnd < end && *fieldEnd == '[' && tcCountTopIndexes(fieldEnd, end) == 1 &&
-			        (tcStructFieldArrayLen[sid][fi] > 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
+			        (tcStructFieldArrayLen[sid][fi] != 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
 			if (fieldEnd < end && *fieldEnd == '[' && !chain) {
 				tcErrAt(start); fprintf(stderr, "arr[i].field[j] not supported in this version\n"); actionErrors++; return;
 			}
@@ -12036,7 +12058,7 @@ void tc_target(const char* start, const char* end) {
 				tcErrAt(start); fprintf(stderr, "chained indexing of a struct field (field[i][j]) not supported in this version\n");
 				actionErrors++; return;
 			}
-			if (!tcStructFieldArrayLen[sid][fi]) {
+			if (tcStructFieldArrayLen[sid][fi] == 0) {
 				/* Assignment target through a POINTER field (2026-09-07). */
 				if (tcIsPointer(tcStructFieldTypes[sid][fi])) {
 								tcTargetType = tcEmitPtrFieldIndex(sid, fi, 0);
@@ -12051,7 +12073,7 @@ void tc_target(const char* start, const char* end) {
 			tcTargetIndirect = 1;
 			return;
 		}
-		if (tcStructFieldArrayLen[sid][fi] > 0) {
+		if (tcStructFieldArrayLen[sid][fi] != 0) {
 			tcErrAt(start); fprintf(stderr, "cannot assign to array field\n"); actionErrors++;
 		}
 		tcTargetType = tcStructFieldTypes[sid][fi];
@@ -12091,7 +12113,7 @@ void tc_target(const char* start, const char* end) {
 				actionErrors++;
 			}
 			chain = fieldEnd < end && *fieldEnd == '[' && tcCountTopIndexes(fieldEnd, end) == 1 &&
-			        (tcStructFieldArrayLen[sid][fi] > 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
+			        (tcStructFieldArrayLen[sid][fi] != 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
 			if (fieldEnd < end && *fieldEnd == '[' && !chain) {
 				tcErrAt(start); fprintf(stderr, "ptr[i].field[j] not supported in this version\n"); actionErrors++; return;
 			}
@@ -12134,7 +12156,7 @@ void tc_target(const char* start, const char* end) {
 				actionErrors++;
 			}
 			chain = fieldEnd < end && *fieldEnd == '[' && tcCountTopIndexes(fieldEnd, end) == 1 &&
-			        (tcStructFieldArrayLen[sid][fi] > 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
+			        (tcStructFieldArrayLen[sid][fi] != 0 || tcIsPointer(tcStructFieldTypes[sid][fi]));
 			if (fieldEnd < end && *fieldEnd == '[' && !chain) {
 				tcErrAt(start); fprintf(stderr, "arr[i].field[j] not supported in this version\n"); actionErrors++; return;
 			}
@@ -12199,7 +12221,7 @@ void tc_target(const char* start, const char* end) {
 				tcErrAt(start); fprintf(stderr, "chained indexing of a struct field (field[i][j]) not supported in this version\n");
 				actionErrors++; return;
 			}
-			if (!tcStructFieldArrayLen[sid][fi]) {
+			if (tcStructFieldArrayLen[sid][fi] == 0) {
 				/* Assignment target through a POINTER field (2026-09-07). */
 				if (tcIsPointer(tcStructFieldTypes[sid][fi])) {
 								tcTargetType = tcEmitPtrFieldIndex(sid, fi, 0);
@@ -12214,7 +12236,7 @@ void tc_target(const char* start, const char* end) {
 			tcTargetIndirect = 1;
 			return;
 		}
-		if (tcStructFieldArrayLen[sid][fi] > 0) {
+		if (tcStructFieldArrayLen[sid][fi] != 0) {
 			tcErrAt(start); fprintf(stderr, "cannot assign to array field\n"); actionErrors++;
 		}
 		tcTargetType = tcStructFieldTypes[sid][fi];
@@ -14388,7 +14410,7 @@ void tc_structfield(const char* start, const char* end) {
 	/* The span covers "type fieldName [ "[" arraySize "]" ] ;" -- field name + optional
 	   array suffix are the last word before ';' (no white space between name and "["). */
 	const char* p = end - 1; const char* fieldEnd; const char* fieldStart; const char* bracket;
-	int arrayLen = 0; int rowLen = 0;
+	int arrayLen = 0; int rowLen = 0; int flexible = 0;
 	int bitWidth = tcPendingBitWidth; tcPendingBitWidth = 0;
 	while (p > start && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ';')) p--;
 	if (bitWidth > 0) {
@@ -14420,15 +14442,16 @@ void tc_structfield(const char* start, const char* end) {
 	while (p < fieldEnd && tcCEIdChar(*p)) p++;
 	bracket = tcSkipWs(p, fieldEnd);
 	if (bitWidth == 0 && bracket < fieldEnd && *bracket == '[') {
-		const char* q = bracket + 1;
-		arrayLen = tcConstArrayLen(&q, fieldEnd);
-		if (!tcCEBad && arrayLen <= 0) { tcErrAt(start); fprintf(stderr, "array size must be positive\n"); actionErrors++; }
-		if (tcCEBad || arrayLen <= 0) arrayLen = 1;
+		const char* q = tcSkipWs(bracket + 1, fieldEnd);
+		if (q < fieldEnd && *q == ']') { flexible = 1; arrayLen = -1; }
+		else arrayLen = tcConstArrayLen(&q, fieldEnd);
+		if (!flexible && !tcCEBad && arrayLen <= 0) { tcErrAt(start); fprintf(stderr, "array size must be positive\n"); actionErrors++; }
+		if (!flexible && (tcCEBad || arrayLen <= 0)) arrayLen = 1;
 		/* optional SECOND dimension ("char args[6][64];"): arrayLen becomes the
 		   TOTAL element count (6*64), rowLen remembers the row length (64), so
 		   that "x.field[i]" later jumps by whole ROWS instead of elements. */
-		if (q < fieldEnd && *q == ']') q = tcSkipWs(q + 1, fieldEnd);
-		if (q < fieldEnd && *q == '[') {
+		if (!flexible && q < fieldEnd && *q == ']') q = tcSkipWs(q + 1, fieldEnd);
+		if (!flexible && q < fieldEnd && *q == '[') {
 			int dim2;
 			q++;
 			dim2 = tcConstArrayLen(&q, fieldEnd);
@@ -14447,7 +14470,7 @@ void tc_structfield(const char* start, const char* end) {
 			(char)(tcFieldConst && !tcIsPointer(tcCurrentType));
 		tcStructBuildFieldArrayLen[tcStructBuildFieldCount] = arrayLen;
 		tcStructBuildFieldRowLen[tcStructBuildFieldCount] = rowLen;
-		if (bitWidth > 0 && arrayLen > 0) {
+		if (bitWidth > 0 && (arrayLen > 0 || flexible)) {
 			tcErrAt(start); fprintf(stderr, "bit field cannot have an array size\n"); actionErrors++;
 		}
 		tcStructBuildFieldBitWidth[tcStructBuildFieldCount] = bitWidth;
@@ -14561,6 +14584,13 @@ static int tcRegisterStruct(const char* nameStart, const char* nameEnd) {
 	   would come twice. */
 	for (i = 0; i < tcStructBuildFieldCount; i++) {
 		TCType ft = tcStructBuildFieldTypes[i];
+		/* Flexible array members (C99 6.7.2.1): one named member must precede it, it
+		   must be last, and unions cannot contain one. */
+		if (tcStructBuildFieldArrayLen[i] < 0) {
+			if (tcBuildIsUnion) { tcErrAt(parserActionAt); fprintf(stderr, "flexible array member is not allowed in a union\n"); actionErrors++; return -1; }
+			if (i == 0) { tcErrAt(parserActionAt); fprintf(stderr, "flexible array member requires a preceding named member\n"); actionErrors++; return -1; }
+			if (i + 1 != tcStructBuildFieldCount) { tcErrAt(parserActionAt); fprintf(stderr, "flexible array member must be the last field\n"); actionErrors++; return -1; }
+		}
 		/* A struct VALUE would be a recursive/nested embedding and deliberately
 		   stays open. A pointer to a struct, on the other hand, is a normal
 		   pointer slot (e.g. a linked-list next or Q9-Run's
@@ -14686,9 +14716,10 @@ static int tcRegisterStruct(const char* nameStart, const char* nameEnd) {
 			/* LP64 (AAPCS64): every scalar is aligned to its own size, so "struct{char c;long l;}"
 			   is 16 bytes and a struct is padded to its largest member alignment. */
 			align = ft.base == 's' && !tcIsPointer(ft) ? tcStructAlign[ft.structId - 1] :
-			        tcLP64 ? elemSize : elemSize > 2 ? 2 : elemSize;
-			size = tcStructBuildFieldArrayLen[i] > 0 ? elemSize * tcStructBuildFieldArrayLen[i] : elemSize;
+			        (tcLP64 || tcStructBuildFieldArrayLen[i] < 0) ? elemSize : elemSize > 2 ? 2 : elemSize;
+			size = tcStructBuildFieldArrayLen[i] < 0 ? 0 : tcStructBuildFieldArrayLen[i] > 0 ? elemSize * tcStructBuildFieldArrayLen[i] : elemSize;
 			if (align > maxAlign) maxAlign = align;
+			if (tcStructBuildFieldArrayLen[i] < 0 && !tcLP64 && maxAlign < 4) maxAlign = 4;
 			/* UNION: all fields start at 0 and share the same storage; the size is
 			   that of the largest field. Otherwise as for a struct -- and because
 			   the union is also REGISTERED as a struct, all the rest (access,
@@ -14977,6 +15008,7 @@ void tc_sizeofpostfix(const char* start, const char* end) {
 			}
 			t = tcStructFieldTypes[sid][fi];
 			count = tcStructFieldArrayLen[sid][fi];
+			if (count < 0 && (fe >= end || *fe != '[')) { tcErrAt(start); fprintf(stderr, "sizeof of a flexible array member is invalid\n"); actionErrors++; tcTypePush(tcBadType()); return; }
 			nd = 1;
 			/* rowLen > 0 marks a second dimension (struct field layout); "char a[1][64]"
 			   has count == rowLen and is still two-dimensional. */

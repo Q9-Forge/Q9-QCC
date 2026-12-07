@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.56
+# Version:     0.57
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -41,6 +41,7 @@
 # 26-12-07| 0.54| C99 _Bool normalization, storage and stdbool integration                  | lucy
 # 26-12-07| 0.55| C99 _Bool cast disambiguation after minus, dereference and address       | lucy
 # 26-12-07| 0.56| C99 for-init declaration syntax and loop scope                          | lucy
+# 26-12-07| 0.57| C99 flexible array member layout, access and diagnostics                | lucy
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -468,6 +469,22 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'int main(){ int i=99; int sum=0; for(int i=0;i<3;i++) sum+=i; putint(sum); putint(i); }' '3\n99'
 		tc_check 'int main(){ int sum=0; for(const char *p="abc";*p;p++) sum+=*p; putint(sum); }' '294'
 		tc_check 'typedef int Idx; int main(){ int sum=0; for(Idx i=0;i<3;i++) sum+=i; putint(sum); }' '3'
+		tc_check 'struct Packet{int len; char data[];}; int main(){ putint(sizeof(struct Packet)); }' '4'
+		tc_check 'struct A{char tag; int vals[];}; int main(){ putint(sizeof(struct A)); }' '4'
+		tc_check 'struct C{int n; char tag; char data[];}; int main(){ putint(sizeof(struct C)); }' '8'
+		tc_check '#defmodel LP64
+struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
+		tc_check 'struct Packet{int len; char data[];}; int main(){ char mem[32]; struct Packet *p; char *q; p=(struct Packet*)mem; p->data[2]=65; q=p->data; q[2]=66; putint(p->data[2]); putint(q[2]); putint(*(&p->data[2])); }' '66
+66
+66'
+		tc_check 'struct IV{int n; int items[];}; int main(){ char mem[32]; struct IV *p; p=(struct IV*)mem; p->items[1]=77; putint(p->items[1]); }' '77'
+		tc_check 'struct SV{short n; short items[];}; int main(){ char mem[32]; struct SV *p; p=(struct SV*)mem; p->items[1]=55; putint(p->items[1]); }' '55'
+		tc_check 'typedef struct{int n; char buf[];} Msg; int main(){ char mem[32]; Msg *p; p=(Msg*)mem; p->buf[1]=67; putint(p->buf[1]); }' '67'
+		for bad in 'struct Bad1{char a[]; int x;}; int main(){ return 0; }' 'struct Bad2{char a[];}; int main(){ return 0; }' 'union Bad3{int x; char a[];}; int main(){ return 0; }' 'struct P{int n; char data[];}; int main(){ struct P *p; putint(sizeof(p->data)); }'; do
+			if build/qcc_p "$bad" 2>&1 | grep -q '^SEMERR$'; then :
+			else echo "FAIL  qcc: flexible array constraint not diagnosed [$bad]"; tcfail=1; fail=1; fi
+		done
+		echo 'ok    qcc: flexible array constraints rejected (not-last, alone, union, sizeof-member)'
 		if build/qcc_p 'int main(){ for(int k=0;k<2;k++) {} return k; }' 2>&1 | grep -q '^SEMERR$'; then
 			echo 'ok    qcc: for declaration ends after the loop'
 		else
