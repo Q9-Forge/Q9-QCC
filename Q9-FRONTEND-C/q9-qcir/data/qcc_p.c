@@ -6243,14 +6243,12 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 					actionErrors++; return;
 				}
 				if (initSyms[fi2] >= 0) {
-					if (!tcIsPointer(gft)) {
-						tcErrAt(start);
+					tcErrAt(start);
+					if (!tcIsPointer(gft))
 						fprintf(stderr, "string literal in struct initializer requires a pointer field\n");
-						actionErrors++; return;
-					}
-					printf("GINITADDR %s %d __str%d\n", name,
-						tcStructFieldOffsetK[ssid][fi2] / 4 + tcStructFieldOffsetN[ssid][fi2],
-						initSyms[fi2]);
+					else
+						fprintf(stderr, "string literal in global struct initializer is not supported in this version\n");
+					actionErrors++; return;
 				} else {
 					printf("GINITAT %s ", name);
 					tcEmitFieldOffset(ssid, fi2);

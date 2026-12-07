@@ -160,10 +160,12 @@ test: $(TARGET)
 	@grep -q '^SEMERR$$' $(BUILD)/desig-neg.ir
 	@if $(TARGET) 'int bad3[3] = { 1, , 2 }; int main(){ return 0; }' > $(BUILD)/desig-dblcomma.ir 2> $(BUILD)/desig-dblcomma.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/desig-dblcomma.ir
-	@$(TARGET) 'struct P { int x; int y; }; struct S { int a; int b; int c; }; struct Item { const char *name; int val; }; struct Item gi = { .val = 42, .name = "ok", }; int main(){ struct P p = { .y = 20, .x = 10, }; struct S s = { .b = 7 }; struct S t = { .b = 2, 3 }; struct P q = { .x = 1, .x = 9 }; const char *nm = gi.name; return p.x + p.y + s.a + s.b + s.c + t.b + t.c + q.x + q.y + gi.val + nm[0]; }' > $(BUILD)/struct-desig-init.ir
-	@grep -q '^GINITADDR gi 0 __str0$$' $(BUILD)/struct-desig-init.ir
+	@$(TARGET) 'struct P { int x; int y; }; struct S { int a; int b; int c; }; struct Item { const char *name; int val; }; struct Item gi = { .val = 42, }; int main(){ struct P p = { .y = 20, .x = 10, }; struct S s = { .b = 7 }; struct S t = { .b = 2, 3 }; struct P q = { .x = 1, .x = 9 }; struct Item li = { .val = 42, .name = "ok", }; const char *nm = li.name; return p.x + p.y + s.a + s.b + s.c + t.b + t.c + q.x + q.y + gi.val + (int)(gi.name == 0) + li.val + nm[0]; }' > $(BUILD)/struct-desig-init.ir
 	@grep -q '^GINITAT gi 0+1P i 42$$' $(BUILD)/struct-desig-init.ir
+	@grep -q '^PUSHADDR G __str0$$' $(BUILD)/struct-desig-init.ir
 	@grep -q '^OK$$' $(BUILD)/struct-desig-init.ir
+	@if $(TARGET) 'struct Item { const char *name; int val; }; struct Item gi = { .name = "ok", .val = 42 }; int main(){ return gi.val; }' > $(BUILD)/struct-desig-gstr.ir 2> $(BUILD)/struct-desig-gstr.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/struct-desig-gstr.ir
 	@if $(TARGET) 'struct P { int x; int y; }; int main(){ struct P p = { .nope = 1 }; return p.x; }' > $(BUILD)/struct-desig-unk.ir 2> $(BUILD)/struct-desig-unk.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/struct-desig-unk.ir
 	@if $(TARGET) 'int main(){ int a[2] = { .x = 1 }; return a[0]; }' > $(BUILD)/struct-desig-arr.ir 2> $(BUILD)/struct-desig-arr.err; then exit 1; fi
