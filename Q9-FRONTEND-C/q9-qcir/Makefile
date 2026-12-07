@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.31
+# Version:     0.32
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -16,6 +16,7 @@
 # 26-11-30| 0.30| Smoke cases: ++/-- in the for init, "* const", static local array lists  | cla
 # 26-12-06| 0.31| Smoke cases from the review of Q9-QCC #67: float ++/--, float argument   | cla
 #         |     | classes, float subnormals, 64-bit long initializers                      |
+# 26-12-07| 0.32| C99 inline and restrict smoke cases                                        | isa
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -61,6 +62,14 @@ test: $(TARGET)
 	@grep -q '^GLOBAL pp 0 p 0$$' $(BUILD)/ptr-const.ir
 	@grep -q '^STOREP 0$$' $(BUILD)/ptr-const.ir
 	@grep -q '^OK$$' $(BUILD)/ptr-const.ir
+	@$(TARGET) 'inline int f(int x){ return x; } static inline int g(int x){ return f(x); } inline static int h(int x){ return g(x); } extern inline int e(int x); int main(){ return h(1); }' > $(BUILD)/inline.ir
+	@grep -q '^FUNC f ' $(BUILD)/inline.ir
+	@grep -q '^FUNC g ' $(BUILD)/inline.ir
+	@grep -q '^FUNC h ' $(BUILD)/inline.ir
+	@grep -q '^OK$$' $(BUILD)/inline.ir
+	@$(TARGET) 'struct S{ int * restrict p; }; typedef int * restrict IntPtr; extern int f(int * restrict p); int use(int * restrict p){ return *p; } int main(){ int x=4; int * restrict p; int * const restrict q=&x; p=&x; *p=*q; return use(p); }' > $(BUILD)/restrict.ir
+	@grep -q '^FUNC main ' $(BUILD)/restrict.ir
+	@grep -q '^OK$$' $(BUILD)/restrict.ir
 	@$(TARGET) 'int f(void){ static int a[2] = {1, -2}; static const char* s[] = { "x", "y" }; return a[1]; } int main(){ return f(); }' > $(BUILD)/static-local-list.ir
 	@grep -q '^GINIT a 1 -2$$' $(BUILD)/static-local-list.ir
 	@grep -q '^GARRAY s p 2 1$$' $(BUILD)/static-local-list.ir

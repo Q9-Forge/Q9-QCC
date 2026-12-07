@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.49
+# Version:     0.52
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -36,6 +36,7 @@
 # 26-12-06| 0.50| qir68k -regabi on an emulated 68040 (tests/test_regabi.sh of the backend) | ada
 # 26-12-06| 0.51| Register convention is the only mode of qir68k (step 8): M4a, FUNC       | cla
 #         |     | attributes and 17q check the names without tc_ and the register entry    |
+# 26-12-07| 0.52| C99 inline/restrict frontend and inttypes.h preprocessing coverage       | isa
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -452,6 +453,17 @@ if command -v python3 >/dev/null 2>&1; then
 				tcfail=1; fail=1
 			fi
 		}
+		if cc -std=c89 -Wall -Wextra -Werror -o build/qcpp ../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c && \
+		   printf '#include <inttypes.h>\nint main(){ return sizeof(PRId8); }\n' > build/inttypes.c && \
+		   build/qcpp -I../Q9-DEFS/include build/inttypes.c build/inttypes.i && \
+		   build/qcc_p "$(cat build/inttypes.i)" > build/inttypes.ir && \
+		   grep -q '^PUSH 2$' build/inttypes.ir && grep -q '^OK$' build/inttypes.ir; then
+			echo 'ok    qcc: qcpp expands <inttypes.h> and qcir accepts the result'
+		else
+			echo 'FAIL  qcc: <inttypes.h> qcpp/qcir integration'; tcfail=1; fail=1
+		fi
+		tc_check 'inline int f(int x){ return x; } static inline int g(int x){ return f(x); } inline static int h(int x){ return g(x); } extern inline int e(int x); int main(){ putint(h(4)); }' '4'
+		tc_check 'struct S{ int * restrict p; }; typedef int * restrict P; extern int f(int * restrict p); int use(int * restrict p){ return *p; } int main(){ int x=4; int * restrict p; int * const restrict q=&x; p=&x; *p=*q; putint(use(p)); }' '4'
 		tc_check 'int main(){ putint(2 + 3 * 4); }'                        '14'
 		tc_check 'int main(){ putint(10 - 2 - 3); }'                       '5'
 		tc_check 'int main(){ putint((2 + 3) * 4); }'                      '20'
