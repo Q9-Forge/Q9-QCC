@@ -2433,6 +2433,25 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 		else echo "FAIL  qcc: field designator on array not reported"; tcfail=1; fail=1; fi
 		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = { [0] = 1 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
 		else echo "FAIL  qcc: array designator on struct not reported"; tcfail=1; fail=1; fi
+		# C99 compound literals ((type){ ... }) and &(type){ ... } (2026-12-07)
+		tc_check 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ .y = 20, .x = 10, }; putint(p.x); putint(p.y); p = (struct P){ .x = 5, .y = 6 }; putint(p.x); putint(p.y); }' '10\n20\n5\n6'
+		tc_check 'typedef struct { int x; int y; } Point; int sum_p(Point p){ return p.x + p.y; } int read_p(Point *p){ return p->x * 10 + p->y; } Point mk_p(void){ return (Point){ .x = 7, .y = 8 }; } int main(){ putint(sum_p((Point){ .x = 3, .y = 4 })); putint(read_p(&(Point){ .x = 1, .y = 2 })); putint(mk_p().x); putint((Point){ .x = 3, .y = 4 }.y); }' '7\n12\n7\n4'
+		tc_check 'int sum(int *a, int n){ int i; int s = 0; for (i = 0; i < n; i++) s += a[i]; return s; } int main(){ int *p = (int[]){ 10, 20, 30 }; int *q = (int[5]){ [2] = 7 }; putint(p[0]); putint(p[2]); putint(q[0]); putint(q[2]); putint(q[4]); putint(sum((int[]){ 1, 2, 3 }, 3)); putint((int[]){ 10, 20, 30 }[1]); }' '10\n30\n0\n7\n0\n6\n20'
+		tc_check 'int main(){ const char **sp = (const char *[]){ "ab", "cd" }; const char *s1 = sp[1]; const char *hi = (const char *){ "hi" }; putint(s1[0]); putint((int){ 42 }); putint(hi[0]); }' '99\n42\n104'
+		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ .nope = 1 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal unknown field not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int main(){ int *p = (int[]){ .x = 1 }; return p[0]; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal field designator on array not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ [0] = 1 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal array designator on struct not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int main(){ int *p = (int[2]){ 1, 2, 3 }; return p[0]; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal oversized array not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ 1, 2, 3 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal oversized struct not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int main(){ int x = (int){ 1, 2 }; return x; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal oversized scalar not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int main(){ int *p = (int[]){ }; return p[0]; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: empty unsized array compound literal not reported"; tcfail=1; fail=1; fi
 		[ $tcfail -eq 0 ] && echo "ok    qcc: $tccount programs incl. pointers, for/do-while/break/continue, structs (mixed field types, anonymous in typedef, array fields incl. direct p.field[i] indexing, pointer fields incl. direct indexing THROUGH them, arrays of structs incl. arr[i].field and ptr[i].field, global struct variables/arrays/pointers)/typedef/enum, sizeof/++/--/switch/casts/const/static (incl. non-constant runtime initializer)/pointee constness/void/void*/multi-dimensional arrays (up to TC_MAXDIMS)/extern/string literals (incl. array initializers and direct indexing) -> qccvm correct"
 	else
 		echo "FAIL  qcc: build/qcc/qcc_p.c does not compile"; fail=1

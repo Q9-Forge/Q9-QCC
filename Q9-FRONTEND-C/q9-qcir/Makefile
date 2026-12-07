@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.39
+# Version:     0.40
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -24,6 +24,7 @@
 # 26-12-07| 0.37| C99 flexible array member layout, access and diagnostics                | lucy
 # 26-12-07| 0.38| C99 array designated initializers and trailing comma smoke cases        | gud
 # 26-12-07| 0.39| C99 struct designated initializers (.field = val) smoke cases           | gud
+# 26-12-07| 0.40| C99 compound literals ((type){ ... }) and &(type){ ... } smoke cases    | gud
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -172,6 +173,23 @@ test: $(TARGET)
 	@grep -q '^SEMERR$$' $(BUILD)/struct-desig-arr.ir
 	@if $(TARGET) 'struct P { int x; int y; }; int main(){ struct P p = { [0] = 1 }; return p.x; }' > $(BUILD)/struct-desig-idx.ir 2> $(BUILD)/struct-desig-idx.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/struct-desig-idx.ir
+	@$(TARGET) 'typedef struct { int x; int y; } Point; int sum_p(Point p){ return p.x + p.y; } int read_p(Point *p){ return p->x * 10 + p->y; } Point mk_p(void){ return (Point){ .x = 7, .y = 8 }; } int sum_a(int *a, int n){ int i; int s = 0; for (i = 0; i < n; i++) s += a[i]; return s; } int main(){ Point p = (Point){ .y = 20, .x = 10, }; int *ap = (int[]){ 10, 20, 30 }; const char **sp = (const char *[]){ "a", "b" }; const char *s1 = sp[1]; int v = (int){ 42 }; const char *hi = (const char *){ "hi" }; p = (Point){ .x = 5, .y = 6 }; return p.x + p.y + sum_p((Point){ .x = 3, .y = 4 }) + read_p(&(Point){ .x = 1, .y = 2 }) + mk_p().x + (Point){ .x = 3, .y = 4 }.y + ap[2] + (int[5]){ [2] = 7 }[2] + sum_a((int[]){ 1, 2, 3 }, 3) + s1[0] + v + hi[0]; }' > $(BUILD)/compound-lit.ir
+	@grep -q '^LARRAY ' $(BUILD)/compound-lit.ir
+	@grep -q '^OK$$' $(BUILD)/compound-lit.ir
+	@if $(TARGET) 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ .nope = 1 }; return p.x; }' > $(BUILD)/clit-unk.ir 2> $(BUILD)/clit-unk.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/clit-unk.ir
+	@if $(TARGET) 'int main(){ int *p = (int[]){ .x = 1 }; return p[0]; }' > $(BUILD)/clit-farr.ir 2> $(BUILD)/clit-farr.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/clit-farr.ir
+	@if $(TARGET) 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ [0] = 1 }; return p.x; }' > $(BUILD)/clit-astr.ir 2> $(BUILD)/clit-astr.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/clit-astr.ir
+	@if $(TARGET) 'int main(){ int *p = (int[2]){ 1, 2, 3 }; return p[0]; }' > $(BUILD)/clit-arr-many.ir 2> $(BUILD)/clit-arr-many.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/clit-arr-many.ir
+	@if $(TARGET) 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ 1, 2, 3 }; return p.x; }' > $(BUILD)/clit-str-many.ir 2> $(BUILD)/clit-str-many.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/clit-str-many.ir
+	@if $(TARGET) 'int main(){ int x = (int){ 1, 2 }; return x; }' > $(BUILD)/clit-scl-many.ir 2> $(BUILD)/clit-scl-many.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/clit-scl-many.ir
+	@if $(TARGET) 'int main(){ int *p = (int[]){ }; return p[0]; }' > $(BUILD)/clit-empty.ir 2> $(BUILD)/clit-empty.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/clit-empty.ir
 	@echo 'qcir smoke test: OK'
 
 clean:
