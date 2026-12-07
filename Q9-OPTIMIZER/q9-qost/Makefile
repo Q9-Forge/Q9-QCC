@@ -3,7 +3,7 @@
 #
 # Description: Build and test the stack IR optimizer.
 # Owner:       Q9-Forge
-# Version:     0.10
+# Version:     0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -12,6 +12,7 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-11-26| 0.10| Document build file and edition history                                  | codex
+# 26-12-07| 0.11| Add 32-bit literal limit regression test                                 | isa
 #---------+-----+--------------------------------------------------------------------------+------
 CC ?= cc
 CFLAGS ?= -std=c89 -O2 -Wall -Wextra -Werror
@@ -32,6 +33,8 @@ test: all
 	@$(BUILD)/qost tests/operators.ir $(BUILD)/operators.opt.ir
 	@$(BUILD)/qost tests/attributes.ir $(BUILD)/attributes.opt.ir
 	@diff -u tests/attributes.ir $(BUILD)/attributes.opt.ir
+	@$(BUILD)/qost tests/limits.ir $(BUILD)/limits.opt.ir
+	@diff -u tests/limits.expected.ir $(BUILD)/limits.opt.ir
 	@set -e; before=$$(python3 ../../tools/qccvm.py tests/constants.ir); \
 	 after=$$(python3 ../../tools/qccvm.py $(BUILD)/constants.opt.ir); \
 	 test "$$before" = "$$after"
