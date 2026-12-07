@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.36
+# Version:     0.37
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -21,6 +21,7 @@
 # 26-12-07| 0.34| C99 _Bool size, normalization, promotion and stdbool preprocessing cases   | lucy
 # 26-12-07| 0.35| C99 _Bool casts after unary minus, dereference and address expressions   | lucy
 # 26-12-07| 0.36| C99 for-init declarations and block-scope smoke cases                   | lucy
+# 26-12-07| 0.37| C99 flexible array member layout, access and diagnostics                | lucy
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -101,6 +102,22 @@ test: $(TARGET)
 	@grep -q '^OK$$' $(BUILD)/for-decl-scope.ir
 	@if $(TARGET) 'int main(){ for(int k=0;k<2;k++) {} return k; }' > $(BUILD)/for-decl-outside.ir 2> $(BUILD)/for-decl-outside.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/for-decl-outside.ir
+	@$(TARGET) 'struct Packet{int len; char data[];}; struct A{char tag; int vals[];}; struct C{int n; char tag; char data[];}; int main(){ putint(sizeof(struct Packet)); putint(sizeof(struct A)); putint(sizeof(struct C)); }' > $(BUILD)/flex-array-size.ir
+	@grep -q '^PUSH 4$$' $(BUILD)/flex-array-size.ir
+	@grep -q '^PUSH 8$$' $(BUILD)/flex-array-size.ir
+	@grep -q '^OK$$' $(BUILD)/flex-array-size.ir
+	@$(TARGET) 'struct Packet{int len; char data[];}; struct VI{int n; int items[];}; typedef struct{int n; char buf[];} Msg; int main(){ char mem[32]; struct Packet *p; struct VI *v; Msg *m; char *q; p=(struct Packet*)mem; v=(struct VI*)mem; m=(Msg*)mem; p->data[2]=65; q=p->data; q[2]=66; m->buf[1]=67; v->items[1]=99; putint(*(&p->data[2])); }' > $(BUILD)/flex-array-access.ir
+	@grep -q '^IPADD c$$' $(BUILD)/flex-array-access.ir
+	@grep -q '^IPADD i$$' $(BUILD)/flex-array-access.ir
+	@grep -q '^OK$$' $(BUILD)/flex-array-access.ir
+	@if $(TARGET) 'struct Bad{char a[]; int x;}; int main(){ return 0; }' > $(BUILD)/flex-array-not-last.ir; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/flex-array-not-last.ir
+	@if $(TARGET) 'struct Bad{char a[];}; int main(){ return 0; }' > $(BUILD)/flex-array-alone.ir; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/flex-array-alone.ir
+	@if $(TARGET) 'union Bad{int x; char a[];}; int main(){ return 0; }' > $(BUILD)/flex-array-union.ir; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/flex-array-union.ir
+	@if $(TARGET) 'struct P{int n; char data[];}; int main(){ struct P *p; putint(sizeof(p->data)); }' > $(BUILD)/flex-array-size-member.ir; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/flex-array-size-member.ir
 	@$(TARGET) 'int __func__; int main(){ return 0; }' > $(BUILD)/func-name-global.ir
 	@! grep -q '^GARRAY __str' $(BUILD)/func-name-global.ir
 	@grep -q '^OK$$' $(BUILD)/func-name-global.ir
