@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.52
+# Version:     0.53
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -37,6 +37,7 @@
 # 26-12-06| 0.51| Register convention is the only mode of qir68k (step 8): M4a, FUNC       | cla
 #         |     | attributes and 17q check the names without tc_ and the register entry    |
 # 26-12-07| 0.52| C99 inline/restrict frontend and inttypes.h preprocessing coverage       | isa
+# 26-12-07| 0.53| C99 __func__ name, size, indexing, call and const tests                  | lucy
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -453,6 +454,29 @@ if command -v python3 >/dev/null 2>&1; then
 				tcfail=1; fail=1
 			fi
 		}
+		tc_check 'int helper(){ return sizeof(__func__); } int main(){ putint(sizeof(__func__)); putint(helper()); }' '5\n7'
+		tc_check 'int len(const char *s){ int n=0; while(s[n]) n++; return n; } int main(){ const char *s=__func__; putint(__func__[0]); putint(s[3]); putint(len(__func__)); }' '109\n110\n4'
+		tc_check 'int bar(){ putint(__func__[0]); return sizeof(__func__); } int foo(){ putint(__func__[0]); return bar(); } int main(){ putint(foo()); }' '102\n98\n4'
+		if build/qcc_p 'int main(){ __func__ = "x"; }' 2>&1 | grep -q 'cannot assign to const variable'; then
+			echo 'ok    qcc: __func__ array binding is const'
+		else
+			echo 'FAIL  qcc: assignment to __func__ is not rejected'; tcfail=1; fail=1
+		fi
+		if build/qcc_p 'int main(){ __func__[0] = 97; }' 2>&1 | grep -q 'cannot assign to const variable'; then
+			echo 'ok    qcc: __func__ elements are const'
+		else
+			echo 'FAIL  qcc: writing a __func__ element is not rejected'; tcfail=1; fail=1
+		fi
+		if build/qcc_p 'int main(){ const char *s=__func__; s[0]=97; }' 2>&1 | grep -q 'cannot assign through pointer to const'; then
+			echo 'ok    qcc: __func__ decay preserves const element type'
+		else
+			echo 'FAIL  qcc: __func__ pointer decay loses const'; tcfail=1; fail=1
+		fi
+		if build/qcc_p 'int __func__; int main(){ return 0; }' 2>/dev/null | grep -q '^OK$'; then
+			echo 'ok    qcc: __func__ is not predefined at file scope'
+		else
+			echo 'FAIL  qcc: file-scope __func__ handling'; tcfail=1; fail=1
+		fi
 		if cc -std=c89 -Wall -Wextra -Werror -o build/qcpp ../Q9-FRONTEND-C/q9-qcpp/src/qcpp.c && \
 		   printf '#include <inttypes.h>\nint main(){ return sizeof(PRId8); }\n' > build/inttypes.c && \
 		   build/qcpp -I../Q9-DEFS/include build/inttypes.c build/inttypes.i && \

@@ -4243,6 +4243,11 @@ static int  tcBasePointers = 0; /* pointer level FROM THE TYPE ALONE (0, except 
                                     or lose a pointer typedef (plain zeroing). */
 static TCType tcFuncType;
 static char tcFuncName[32];
+/* __func__ exists only between the opening and closing actions of a function body. */
+static int tcFunctionBodyActive = 0;
+static int tcFuncGlobalIndex = -1;
+static int tcEnsureFuncGlobal(void);
+static int tcEmitStringGlobal(const char* start, const char* end);
 static char tcFunctionNames[MAX_FUNCTIONS][32];
 /* QCC's bootstrap grammar intentionally accepts one declarator per
    declaration.  Keep these separate so the generated parser is itself
@@ -4756,7 +4761,9 @@ static int tcLookupLocal(const char* s, const char* e) {
  * Return:      int                                   index, -1 if not found
  *-------------------------------------------------------------------------------------------------*/
 static int tcLookupGlobal(const char* s, const char* e) {
-	char name[32]; int i; tcCopy(name, s, e);
+	char name[32]; int i;
+	if (tcFunctionBodyActive && e - s == 8 && memcmp(s, "__func__", 8) == 0) return tcEnsureFuncGlobal();
+	tcCopy(name, s, e);
 	for (i = 0; i < tcGlobalCount; i++) if (tcEq(tcGlobalNames[i], name)) return i;
 	return -1;
 }
@@ -8299,6 +8306,8 @@ ROUTINE C tc_funcbegin
  *-------------------------------------------------------------------------------------------------*/
 void tc_funcbegin(const char* start, const char* end) {
 	int i, f; (void)start; (void)end;
+	tcFunctionBodyActive = 0;
+	tcFuncGlobalIndex = -1;
 	tcCurrentFuncIndex = -1;
 	f = tcLookupFunction(tcFuncName);
 	if (f >= 0) {
@@ -8706,6 +8715,8 @@ ROUTINE C tc_funcbodybegin
  *-------------------------------------------------------------------------------------------------*/
 void tc_funcbodybegin(const char* start, const char* end) {
 	(void)start; (void)end;
+	tcFunctionBodyActive = 1;
+	tcFuncGlobalIndex = -1;
 	tcLogicDepth = 0;
 	tcBitDepth = 0;
 	tcPendingShift0 = 0;
@@ -8866,9 +8877,15 @@ void tc_funcend(const char* start, const char* end) {
 			actionErrors++;
 		}
 	}
-	if (tcCurrentFuncIndex >= 0 && tcFunctionIsDeclOnly[tcCurrentFuncIndex]) return;
+	if (tcCurrentFuncIndex >= 0 && tcFunctionIsDeclOnly[tcCurrentFuncIndex]) {
+		tcFunctionBodyActive = 0;
+		tcFuncGlobalIndex = -1;
+		return;
+	}
 	/* secure a fallthrough return of 0; an explicit return before it is harmless */
 	printf("PUSH 0\n%s\nENDFUNC\n", tcIsPointer(tcFuncType) ? "RETP" : "RET");
+	tcFunctionBodyActive = 0;
+	tcFuncGlobalIndex = -1;
 }
 END
 ROUTINE C tc_local
@@ -10309,6 +10326,44 @@ static int tcEmitStringGlobal(const char* start, const char* end) {
 	return id;
 }
 /*-------------------------------------------------------------------------------------------------
+ * Function:    tcEnsureFuncGlobal
+ * Description: Create the implicit constant character array for the active function on demand.
+ * Parameter:   void                                  no parameters
+ * Return:      int                                   synthetic global slot, or -1 on failure
+ *-------------------------------------------------------------------------------------------------*/
+static int tcEnsureFuncGlobal(void) {
+	char literal[34];
+	size_t length;
+	size_t i;
+	int id;
+	int slot;
+	if (tcFuncGlobalIndex >= 0) return tcFuncGlobalIndex;
+	if (!tcFunctionBodyActive || tcCurrentFuncIndex < 0) return -1;
+	length = strlen(tcFuncName);
+	if (tcGlobalCount >= MAX_GLOBALS) {
+		fprintf(stderr, "cannot create __func__ array\n");
+		actionErrors++;
+		return -1;
+	}
+	literal[0] = '"';
+	memcpy(literal + 1, tcFuncName, length);
+	literal[length + 1] = '"';
+	literal[length + 2] = '\0';
+	id = tcEmitStringGlobal(literal, literal + length + 2);
+	slot = tcGlobalCount++;
+	sprintf(tcGlobalNames[slot], "__str%d", id);
+	tcGlobalTypes[slot] = tcMakeType('c', 0);
+	tcGlobalTypes[slot].pointeeConst = 1;
+	tcGlobalArrayLen[slot] = (int)length + 1;
+	tcGlobalArrayNDims[slot] = 1;
+	for (i = 0; i < TC_MAXDIMS - 1; i++) tcGlobalArrayDims[slot][i] = 0;
+	tcGlobalConst[slot] = 1;
+	tcGlobalIsStatic[slot] = 1;
+	tcGlobalIsDeclOnly[slot] = 0;
+	tcFuncGlobalIndex = slot;
+	return slot;
+}
+/*-------------------------------------------------------------------------------------------------
  * Function:    tc_string
  * Description: ACTION routine, called after the grammar rule stringLit has been recognized.
  * Parameter:   const char* start                     start of the matched text
@@ -10862,7 +10917,9 @@ void tc_varref(const char* start, const char* end) {
 			if (tcLocalTypes[slot].pointers) tcSetTopRowLen(tcLocalRowLenElems(slot));
 		}
 	} else if ((global = tcLookupGlobal(start, identEnd)) >= 0) {
-		char name[32]; TCType globalValueType = tcGlobalTypes[global]; tcCopy(name, start, identEnd);
+		char name[32]; TCType globalValueType = tcGlobalTypes[global];
+		if (global == tcFuncGlobalIndex) tcCopy(name, tcGlobalNames[global], tcGlobalNames[global] + strlen(tcGlobalNames[global]));
+		else tcCopy(name, start, identEnd);
 		if (tcGlobalArrayLen[global]) {
 			if (!indexed) {
 				globalValueType.pointers++; printf("PUSHADDR G %s\n", name); tcTypePush(globalValueType); return;
@@ -11706,6 +11763,10 @@ void tc_target(const char* start, const char* end) {
 	/* identEnd/nameEnd: see tc_varref -- the same white space reason ("s .a"/"s. a"/"a [0]"). */
 	identEnd = tcNameEnd(start, end);
 	nameEnd = tcSkipWs(identEnd, end);
+	if (tcFunctionBodyActive && identEnd - start == 8 && memcmp(start, "__func__", 8) == 0) {
+		tcErrAt(start); fprintf(stderr, "cannot assign to const variable\n"); actionErrors++;
+		return;
+	}
 	tcTargetIsArray = nameEnd < end;
 	tcTargetSlot = tcLookupLocal(start, identEnd);
 	tcTargetIsGlobal = 0; tcTargetIndirect = 0; tcTargetBitWidth = 0; tcTargetBitOffset = 0;
