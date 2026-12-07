@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.67
+ * Version:     0.68
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -67,6 +67,8 @@
  * 26-12-07| 0.65| C99 array designated initializers ([idx] = val) and trailing comma    | gud
  * 26-12-07| 0.66| C99 struct designated initializers (.field = val)                     | gud
  * 26-12-07| 0.67| C99 compound literals ((type){ ... }) and address-of &(type){ ... }   | gud
+ * 26-12-08| 0.68| C99 unsigned long long ('Q'); optional int after short/long/long long;   | ada
+ *         |     | signed/unsigned long long                                                |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -1124,7 +1126,7 @@ sizeofType = sizeofBaseType pointerDecl .
    "(long long)x" as a cast already went through the full "type" rule --
    two independent copies of the same type list, the same class of error as
    when double was added ("the type text is read in several places"). */
-sizeofBaseType = "unsigned" unsignedInt | "int" | longLongType | "long" | "char" | "short" | "_Bool" | "bool" | "double" | "float" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" .
+sizeofBaseType = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType | longIntType | "long" | "char" | shortIntType | "short" | "_Bool" | "bool" | "double" | "float" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" .
 sizeofVarName = { "*" } ident .
 /* sizeof on a string literal is a constant char array size including the
    terminating null byte. A rule of its own carrying an action instead of
@@ -1288,7 +1290,7 @@ funcName  = ident .
    to the user, as C89 3.7 requires). Comes BEFORE typedefRef so that it
    does not count as a typedef name (the same pattern as longLongType before
    "long"). */
-type      = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType | longDoubleType | "long" | "short" | "char" | "_Bool" | "bool" | "double" | "float" | "va_list" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" | typedefRef .
+type      = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType | longDoubleType | longIntType | "long" | shortIntType | "short" | "char" | "_Bool" | "bool" | "double" | "float" | "va_list" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" | typedefRef .
 /* "signed" (2026-09-16): failed SILENTLY. It shares unsignedInt with
    "unsigned" -- the rule describes the following words
    (char/short/int/long), not the sign; only the action tells them apart. A
@@ -1298,7 +1300,13 @@ type      = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType
    precision as double -- exactly how it is treated here. The rule must come
    BEFORE the bare "long", otherwise that swallows the type. */
 longDoubleType = "long" "double" .
-longLongType = "long" "long" .
+/* "long long int", "long int", "short int" (C89 3.5.2) and, after "unsigned"/"signed",
+   "long long" (C99 unsigned long long): the optional "int" is part of the type. Like
+   longLongType, each form comes BEFORE the bare word, so that the ordered choice does not stop
+   after the first word. tc_type reads the whole type text. */
+longLongType = "long" "long" [ "int" ] .
+longIntType = "long" "int" .
+shortIntType = "short" "int" .
 unionTypeRef = ident .
 structTypeRef = ident .
 enumTypeRef = ident .
@@ -1321,7 +1329,7 @@ ptrQualKw   = "const" | "volatile" | "restrict" .
    "unsigned short" (2026-09-09) likewise: short is already loaded
    zero-extended (the same decision as for char), so there is no second
    short base type to choose here at all. */
-unsignedInt = "int" | "char" | "long" | "short" .
+unsignedInt = "int" | "char" | longLongType | longIntType | "long" | shortIntType | "short" .
 boolLit   = "true" | "false" .
 
 ident     = letter { letter | digit } .

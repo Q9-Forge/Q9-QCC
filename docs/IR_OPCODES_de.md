@@ -248,6 +248,35 @@ Seit 05.12.2026 übersetzt qcir im Datenmodell LP64, wenn die vorverarbeitete Qu
   aus den gesicherten x-Registern, doubles (Kennung `d`) aus den gesicherten q-Registern, danach
   vom Stack.
 
+## 64-Bit-Ganzzahlen (`long long`, `unsigned long long`)
+
+Ein 64-Bit-Wert (Tag `q`) belegt wie ein double acht Byte auf dem IR-Stack. `long long` und
+`unsigned long long` (C99, seit 2026-12-08; in LP64 auch `unsigned long`) teilen alle Lade-,
+Speicher- und Rechenbefehle; nur die Befehle der zweiten Tabelle hängen vom Vorzeichen ab.
+
+| Opcode | Stack-Effekt | Beschreibung |
+|---|---|---|
+| `PUSHQ <hi> <lo>` | `→ q` | 64-Bit-Konstante als zwei vorzeichenlose 32-Bit-Hälften |
+| `LOADQ`/`STOREQ <i>`, `LOADGQ`/`STOREGQ <name>`, `LOADIND q`/`STOREIND q` | | wie die 32-Bit-Formen |
+| `QADD` `QSUB` `QMUL` `QAND` `QOR` `QXOR` | `a, b → r` | Zweierkomplement, für beide Typen gleich |
+| `QNEG` `QNOT` | `a → r` | Negation, bitweises Komplement |
+| `QSHL` | `a, n → r` | Linksschieben; der Zähler `n` ist ein 32-Bit-int |
+| `QCMPEQ` `QCMPNE` | `a, b → 0\|1` | Gleichheit |
+| `I2Q` / `I2QUNDER` | `i → q` / `i, q → q, q` | Vorzeichenerweiterung des int oben / unter einem 64-Bit-Wert |
+| `Q2I` | `q → i` | untere 32 Bit |
+| `Q2P` / `P2Q` | | nur LP64, ohne Wirkung |
+
+| Vorzeichenbehaftet (`long long`) | Vorzeichenlos (`unsigned long long`) | Beschreibung |
+|---|---|---|
+| `QDIV` `QMOD` | `QUDIV` `QUMOD` | Division und Rest (vorzeichenbehaftet: Richtung 0 abgeschnitten) |
+| `QSHR` | `QUSHR` | Rechtsschieben: Vorzeichen oder Nullen werden nachgeschoben |
+| `QCMPLT` `QCMPLE` `QCMPGT` `QCMPGE` | `QCMPULT` `QCMPULE` `QCMPUGT` `QCMPUGE` | Größenvergleiche |
+| `I2Q` `I2QUNDER` | `U2Q` `U2QUNDER` | Erweiterung eines 32-Bit-Werts: `U2Q` erweitert ein `unsigned int` mit Nullen (vor 2026-12-08 mit Vorzeichen, KNOWN_BUGS 39) |
+| `D2Q` `Q2D` | `D2UQ` `UQ2D` | Umwandlung von/nach double, Richtung 0 abgeschnitten |
+
+In ILP32 hat ein `long long`-Argument von `CALLEXT` in der Breitenliste die Breite `8` (seit
+2026-12-08; vorher `4`, KNOWN_BUGS 38).
+
 ## Siehe auch
 
 - `Q9-PARSEC/docs/PARSEC_ARCHITECTURE.md` Abschnitt 6 — Entstehung der IR, Emissions-Muster

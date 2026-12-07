@@ -11,7 +11,7 @@
  *
  *              Usage: qrarm64 <input.s> <output.r> [-mcpu=<cpu>] [--stats]
  * Owner:       afoe / cla
- * Version:     0.15
+ * Version:     0.16
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -29,6 +29,7 @@
  * 26-12-05| 0.14| ldrsb, ldrsh, ldursb, ldursh, sxtb, sxth (signed char and short,         | cla
  *         |     | KNOWN_BUGS 15)                                                           |
  * 26-12-05| 0.15| fcvt between d and s registers; ldr/str/ldur/stur of s registers (float) | cla
+ * 26-12-08| 0.16| ucvtf and fcvtzu (unsigned long long conversions)                        | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -1150,18 +1151,22 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		if (sd >= 0 && dn >= 0) { emitInsn32(pass, 0x1E624000u | ((uint32_t)dn << 5) | (uint32_t)sd); return; }
 		fatalLine(line, "invalid fcvt");
 	}
-	if (strcmp(mnem, "scvtf") == 0 && nops == 2) {
+	if ((strcmp(mnem, "scvtf") == 0 || strcmp(mnem, "ucvtf") == 0) && nops == 2) {
+		/* ucvtf (unsigned source) differs from scvtf in opcode bit 16. */
 		int d0 = parseFpReg(ops[0]);
+		uint32_t base = strcmp(mnem, "ucvtf") == 0 ? 0x1E630000u : 0x1E620000u;
 		r1 = parseGpReg(ops[1], &s1, &sp1);
-		if (d0 < 0 || r1 < 0) fatalLine(line, "invalid scvtf");
-		emitInsn32(pass, ((uint32_t)s1 << 31) | 0x1E620000u | ((uint32_t)r1 << 5) | (uint32_t)d0);
+		if (d0 < 0 || r1 < 0) fatalLine(line, "invalid scvtf/ucvtf");
+		emitInsn32(pass, ((uint32_t)s1 << 31) | base | ((uint32_t)r1 << 5) | (uint32_t)d0);
 		return;
 	}
-	if (strcmp(mnem, "fcvtzs") == 0 && nops == 2) {
+	if ((strcmp(mnem, "fcvtzs") == 0 || strcmp(mnem, "fcvtzu") == 0) && nops == 2) {
+		/* fcvtzu (unsigned result) differs from fcvtzs in opcode bit 16. */
 		int d1 = parseFpReg(ops[1]);
+		uint32_t base = strcmp(mnem, "fcvtzu") == 0 ? 0x1E790000u : 0x1E780000u;
 		r0 = parseGpReg(ops[0], &s0, &sp0);
-		if (r0 < 0 || d1 < 0) fatalLine(line, "invalid fcvtzs");
-		emitInsn32(pass, ((uint32_t)s0 << 31) | 0x1E780000u | ((uint32_t)d1 << 5) | (uint32_t)r0);
+		if (r0 < 0 || d1 < 0) fatalLine(line, "invalid fcvtzs/fcvtzu");
+		emitInsn32(pass, ((uint32_t)s0 << 31) | base | ((uint32_t)d1 << 5) | (uint32_t)r0);
 		return;
 	}
 

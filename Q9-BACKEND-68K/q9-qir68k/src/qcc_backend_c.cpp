@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.75
+ * Version:     0.76
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -54,6 +54,8 @@
  *         |     | and the d0/d1 copy of the old indirect call removed                      |
  * 26-12-06| 0.75| Merge #67 (4-byte float, C/H) with register convention: functionUsesFpu  | isa
  *         |     | also covers LOADF/STOREF/LOADGF/STOREGF/FROUND and tag "f"               |
+ * 26-12-08| 0.76| unsigned long long: QUDIV/QUMOD (tc_udiv_u64), QUSHR, QCMPU*, U2Q, UQ2D, | ada
+ *         |     | D2UQ; D2Q over the full 64-bit range (16-bit pieces, emitD2QSplit)       |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -1819,6 +1821,32 @@ static void emitFpuArith(FILE* out, const char* insn) {
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    emitD2QSplit
+ * Description: Convert the non-negative double in fp0 into a 64-bit integer, truncated: d1 gets the
+ *              high half, d0 the low half. Every truncation and integer conversion works on a
+ *              piece below 2^16, because fintrz and fmove.l of the emulated FPU (Musashi, also in
+ *              Q9-Flux) saturate at the 32-bit range. Register copies go through the stack for the
+ *              same reason. Clobbers fp1, fp2, fp3 and d2.
+ * Parameter:   FILE* out                             output file
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitD2QSplit(FILE* out) {
+	/* fp2 = 2^16: sign 0, exponent 1039 (0x40F), mantissa 0 */
+	fputs("\tmove.l\t#$00000000,-(a7)\n\tmove.l\t#$40F00000,-(a7)\n\tfmove.d\t(a7)+,fp2\n", out);
+	/* fp1 = v / 2^32 (exact: division by a power of two) */
+	fputs("\tfmove.d\tfp0,-(a7)\n\tfmove.d\t(a7)+,fp1\n\tfdiv.x\tfp2,fp1\n\tfdiv.x\tfp2,fp1\n", out);
+	/* high half: hh = trunc(fp1 / 2^16), hl = trunc(fp1 - hh * 2^16); d1 = hh << 16 | hl */
+	fputs("\tfmove.d\tfp1,-(a7)\n\tfmove.d\t(a7)+,fp3\n\tfdiv.x\tfp2,fp3\n\tfintrz.x\tfp3,fp3\n\tfmove.l\tfp3,d1\n", out);
+	fputs("\tfmul.x\tfp2,fp3\n\tfsub.x\tfp3,fp1\n\tfintrz.x\tfp1,fp1\n\tfmove.l\tfp1,d2\n", out);
+	fputs("\tswap\td1\n\tclr.w\td1\n\tor.l\td2,d1\n", out);
+	/* low part: fp0 -= (hh * 2^16 + hl) * 2^32, then the same split into d0 */
+	fputs("\tfadd.x\tfp1,fp3\n\tfmul.x\tfp2,fp3\n\tfmul.x\tfp2,fp3\n\tfsub.x\tfp3,fp0\n", out);
+	fputs("\tfmove.d\tfp0,-(a7)\n\tfmove.d\t(a7)+,fp3\n\tfdiv.x\tfp2,fp3\n\tfintrz.x\tfp3,fp3\n\tfmove.l\tfp3,d0\n", out);
+	fputs("\tfmul.x\tfp2,fp3\n\tfsub.x\tfp3,fp0\n\tfintrz.x\tfp0,fp0\n\tfmove.l\tfp0,d2\n", out);
+	fputs("\tswap\td0\n\tclr.w\td0\n\tor.l\td2,d0\n", out);
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    emitCompare
  * Description: Emit an integer comparison of the two topmost values with result 0 or 1 on the
  *              stack.
@@ -1984,6 +2012,26 @@ static void emitM68kCore(FILE* out) {
 	fputs("tc_div64_next:\n\tsubq.l\t#1,a0\n\tcmpa.l\t#0,a0\n\tbne.s\ttc_div64_loop\n", out);
 	fputs("\tmove.l\t(a7)+,d0\n\ttst.l\td0\n\tbeq.s\ttc_div64_ret\n\tneg.l\td6\n\tnegx.l\td7\n", out);
 	fputs("tc_div64_ret:\n\tmove.l\td6,d0\n\tmove.l\td7,d1\n\trts\n\n", out);
+
+	fputs("tc_udiv_u64:\n", out);
+	/* unsigned long long (2026-12-07): long division over 64 bits like tc_div_i64, without the
+	   sign handling. A dividend bit shifted out of the remainder R(d5:d4) means R >= 2^64 > B,
+	   so B is subtracted unconditionally then: tc_div_i64 never needs this, because its
+	   magnitudes stay below 2^63. Quotient in d1:d0 (from Q d7:d6), remainder in d5:d4;
+	   division by zero gives 0 and remainder 0, as tc_div_i64. */
+	fputs("\tmove.l\td3,d5\n\tor.l\td2,d5\n\tbne.s\ttc_udiv64_nz\n\tmoveq\t#0,d0\n\tmoveq\t#0,d1\n\tmoveq\t#0,d4\n\trts\n", out);
+	fputs("tc_udiv64_nz:\n\tmoveq\t#0,d4\n\tmoveq\t#0,d5\n\tmoveq\t#0,d6\n\tmoveq\t#0,d7\n\tmovea.l\t#64,a0\n", out);
+	fputs("tc_udiv64_loop:\n\tlsl.l\t#1,d6\n\troxl.l\t#1,d7\n", out);
+	fputs("\tlsl.l\t#1,d0\n\troxl.l\t#1,d1\n\troxl.l\t#1,d4\n\troxl.l\t#1,d5\n\tbcs.s\ttc_udiv64_force\n", out);
+	fputs("\tsub.l\td2,d4\n\tsubx.l\td3,d5\n\tbcs.s\ttc_udiv64_restore\n\taddq.l\t#1,d6\n\tbra.s\ttc_udiv64_next\n", out);
+	fputs("tc_udiv64_force:\n\tsub.l\td2,d4\n\tsubx.l\td3,d5\n\taddq.l\t#1,d6\n\tbra.s\ttc_udiv64_next\n", out);
+	fputs("tc_udiv64_restore:\n\tadd.l\td2,d4\n\taddx.l\td3,d5\n", out);
+	fputs("tc_udiv64_next:\n\tsubq.l\t#1,a0\n\tcmpa.l\t#0,a0\n\tbne.s\ttc_udiv64_loop\n", out);
+	fputs("\tmove.l\td6,d0\n\tmove.l\td7,d1\n\trts\n\n", out);
+
+	fputs("tc_umod_u64:\n", out);
+	/* Remainder of the unsigned division: tc_udiv_u64 leaves it in d5:d4. */
+	fputs("\tbsr\ttc_udiv_u64\n\tmove.l\td4,d0\n\tmove.l\td5,d1\n\trts\n\n", out);
 
 	fputs("tc_mod_i64:\n", out);
 	/* Remainder = A - (A/B)*B, the same derivation as tc_mod_i32 -- A and B
@@ -2433,7 +2481,8 @@ static int functionUsesFpu(const Function* fn) {
 		    strcmp(op, "LOADGD") == 0 || strcmp(op, "STOREGD") == 0 || strcmp(op, "LOADF") == 0 ||
 		    strcmp(op, "STOREF") == 0 || strcmp(op, "LOADGF") == 0 || strcmp(op, "STOREGF") == 0 ||
 		    strcmp(op, "FROUND") == 0 || strcmp(op, "I2D") == 0 || strcmp(op, "I2DUNDER") == 0 ||
-		    strcmp(op, "D2I") == 0 || strcmp(op, "D2Q") == 0 || strcmp(op, "Q2D") == 0) return 1;
+		    strcmp(op, "D2I") == 0 || strcmp(op, "D2Q") == 0 || strcmp(op, "Q2D") == 0 ||
+		    strcmp(op, "D2UQ") == 0 || strcmp(op, "UQ2D") == 0) return 1;
 		for (ai = 0; ai < x->argc && ai < MAX_ARGS; ai++)
 			if (strcmp(x->args[ai], "d") == 0 || strcmp(x->args[ai], "f") == 0) return 1;
 	}
@@ -2617,8 +2666,10 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		const char* mnem = strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QOR") == 0 ? "or" : "eor";
 		fprintf(out, "\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
 		             "\t%s.l\td2,d0\n\t%s.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", mnem, mnem);
-	} else if (strcmp(op, "QMUL") == 0 || strcmp(op, "QDIV") == 0 || strcmp(op, "QMOD") == 0) {
-		const char* fn2 = strcmp(op, "QMUL") == 0 ? "mul_i64" : strcmp(op, "QDIV") == 0 ? "div_i64" : "mod_i64";
+	} else if (strcmp(op, "QMUL") == 0 || strcmp(op, "QDIV") == 0 || strcmp(op, "QMOD") == 0 ||
+	           strcmp(op, "QUDIV") == 0 || strcmp(op, "QUMOD") == 0) {
+		const char* fn2 = strcmp(op, "QMUL") == 0 ? "mul_i64" : strcmp(op, "QDIV") == 0 ? "div_i64" :
+		                  strcmp(op, "QMOD") == 0 ? "mod_i64" : strcmp(op, "QUDIV") == 0 ? "udiv_u64" : "umod_u64";
 		char helperAsmName[24];
 		sprintf(helperAsmName, "tc_%s", fn2);
 		/* Calling convention of the own 64-bit helpers (see emitM68kCore):
@@ -2640,10 +2691,12 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		fputs("\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
 		fprintf(out, "\tbsr\t%s\n", helperAsmName);
 		fputs("\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
-	} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0) {
+	} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0 || strcmp(op, "QUSHR") == 0) {
 		int id = (*serial)++;
+		/* QUSHR (unsigned long long) shifts zeros into the high half (lsr), QSHR the sign. */
 		const char* body = strcmp(op, "QSHL") == 0
 			? "\tlsl.l\t#1,d0\n\troxl.l\t#1,d1\n"
+			: strcmp(op, "QUSHR") == 0 ? "\tlsr.l\t#1,d1\n\troxr.l\t#1,d0\n"
 			: "\tasr.l\t#1,d1\n\troxr.l\t#1,d0\n";
 		/* Variable shift count: the 68k has no native 64-bit shift, so it is
 		   done bit by bit in a loop -- the same basic idea as the division
@@ -2656,7 +2709,9 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		fprintf(out, "\tsubq.l\t#1,d2\n\tbra.s\ttc_qshift_loop_%d__%s\n", id, psectName);
 		fprintf(out, "tc_qshift_done_%d__%s:\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName);
 	} else if (strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPNE") == 0 || strcmp(op, "QCMPLT") == 0 ||
-	           strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0) {
+	           strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0 ||
+	           strcmp(op, "QCMPULT") == 0 || strcmp(op, "QCMPULE") == 0 || strcmp(op, "QCMPUGT") == 0 ||
+	           strcmp(op, "QCMPUGE") == 0) {
 		/* 64-bit comparison: compare HI first, decide by LO only if equal --
 		   the classic two-word compare (not via a subtraction, which could
 		   itself overflow for extreme values and falsify the sign of the
@@ -2666,8 +2721,13 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		   (the lower 32 bits carry no sign of their own) -- hence blt/bgt
 		   for HI, but bcs/bhi (unsigned) for LO. */
 		int id = (*serial)++;
-		const char* hiLt = "blt"; const char* hiGt = "bgt";
+		/* unsigned long long (QCMPU..): the HI half compares unsigned as well. The U forms
+		   map onto the signed names for the result table below. */
+		int uns = strncmp(op, "QCMPU", 5) == 0;
+		const char* hiLt = uns ? "bcs" : "blt"; const char* hiGt = uns ? "bhi" : "bgt";
 		const char* loLt = "bcs"; const char* loGt = "bhi";
+		if (uns) op = strcmp(op, "QCMPULT") == 0 ? "QCMPLT" : strcmp(op, "QCMPULE") == 0 ? "QCMPLE" :
+		              strcmp(op, "QCMPUGT") == 0 ? "QCMPGT" : "QCMPGE";
 		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n", out);
 		fputs("\tcmp.l\td1,d3\n", out);
 		fprintf(out, "\t%s\ttc_qcmp_lt_%d__%s\n\t%s\ttc_qcmp_gt_%d__%s\n", hiLt, id, psectName, hiGt, id, psectName);
@@ -2707,20 +2767,46 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 			fprintf(out, "\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_i2qu_pos_%d__%s\n\tmoveq\t#-1,d1\n"
 			        "tc_i2qu_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n\tmove.l\td3,-(a7)\n\tmove.l\td2,-(a7)\n", id, psectName, id, psectName);
 		}
+	} else if (strcmp(op, "U2Q") == 0) {
+		/* Zero extension 32->64 of an unsigned int: the high half is 0. */
+		fputs("\tmove.l\t(a7)+,d0\n\tmove.l\td0,-(a7)\n\tclr.l\t-(a7)\n", out);
+	} else if (strcmp(op, "U2QUNDER") == 0) {
+		/* The unsigned int lies below the long long, as for I2QUNDER. */
+		fputs("\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n\tmove.l\td0,-(a7)\n\tclr.l\t-(a7)\n"
+		      "\tmove.l\td3,-(a7)\n\tmove.l\td2,-(a7)\n", out);
+	} else if (strcmp(op, "UQ2D") == 0) {
+		/* unsigned long long -> double: as Q2D, but the HI half is unsigned too (+2^32 when it
+		   reads negative as int32). */
+		int id = (*serial)++;
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
+		fputs("\tmove.l\t#$00000000,-(a7)\n\tmove.l\t#$41F00000,-(a7)\n\tfmove.d\t(a7)+,fp2\n", out);
+		fprintf(out, "\tfmove.l\td1,fp0\n\ttst.l\td1\n\tbpl.s\ttc_uq2d_hipos_%d__%s\n\tfadd.x\tfp2,fp0\n", id, psectName);
+		fprintf(out, "tc_uq2d_hipos_%d__%s:\tfmul.x\tfp2,fp0\n", id, psectName);
+		fprintf(out, "\tfmove.l\td0,fp1\n\ttst.l\td0\n\tbpl.s\ttc_uq2d_lopos_%d__%s\n\tfadd.x\tfp2,fp1\n", id, psectName);
+		fprintf(out, "tc_uq2d_lopos_%d__%s:\tfadd.x\tfp1,fp0\n\tfmove.d\tfp0,-(a7)\n", id, psectName);
+	} else if (strcmp(op, "D2UQ") == 0) {
+		/* double -> unsigned long long over the full range (emitD2QSplit); a negative value
+		   is undefined in C. */
+		fputs("\tfmove.d\t(a7)+,fp0\n", out);
+		emitD2QSplit(out);
+		fputs("\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
 	} else if (strcmp(op, "Q2I") == 0) {
 		/* Lower 32 bits -- like D2I "without rounding", lossless within these
 		   32 bits anyway. No branch, so no label -- not affected by the
 		   serialization gap above. */
 		fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td1,-(a7)\n", out);
 	} else if (strcmp(op, "D2Q") == 0) {
-		/* double -> long long: truncate towards zero (fintrz), then extend
-		   the 32-bit result to 64 with the right sign -- fmove.l yields only
-		   32 bits, exactly as with D2I. Serialized label for the same reason
-		   as for I2Q. */
+		/* double -> long long, truncated towards zero, over the full range (2026-12-08; before,
+		   the result was limited to 32 bits): convert the magnitude with emitD2QSplit and
+		   negate the 64-bit result for a negative value. d3 keeps the sign. */
 		{
 			int id = (*serial)++;
-			fprintf(out, "\tfmove.d\t(a7)+,fp0\n\tfintrz.x\tfp0,fp0\n\tfmove.l\tfp0,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_d2q_pos_%d__%s\n\tmoveq\t#-1,d1\n"
-			        "tc_d2q_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName, id, psectName);
+			fputs("\tfmove.d\t(a7)+,fp0\n\tmoveq\t#0,d3\n\tftst.x\tfp0\n", out);
+			fprintf(out, "\tfbge\ttc_d2q_pos_%d__%s\n\tfneg.x\tfp0,fp0\n\tmoveq\t#1,d3\n", id, psectName);
+			fprintf(out, "tc_d2q_pos_%d__%s:\n", id, psectName);
+			emitD2QSplit(out);
+			fprintf(out, "\ttst.l\td3\n\tbeq.s\ttc_d2q_done_%d__%s\n\tneg.l\td0\n\tnegx.l\td1\n", id, psectName);
+			fprintf(out, "tc_d2q_done_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName);
 		}
 	} else if (strcmp(op, "Q2D") == 0) {
 		/* long long -> double: a 64-bit integer has no direct FPU load
