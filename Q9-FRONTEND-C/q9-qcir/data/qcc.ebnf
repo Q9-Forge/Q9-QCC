@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.62
+ * Version:     0.63
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -62,6 +62,7 @@
  * 26-12-07| 0.60| C99 inline function specifier and restrict pointer qualifier             | isa
  * 26-12-07| 0.61| C99 __func__ is resolved as a const function-name array                  | lucy
  * 26-12-07| 0.62| C99 _Bool spelling and stdbool type support                            | lucy
+ * 26-12-07| 0.63| C99 for-init declarations and loop-local scope                        | lucy
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -860,7 +861,13 @@ forClose  = ")" .
    alternatives and therefore also the same action (tc_forstep: assignment
    via tc_assign, otherwise the value of ++/-- is dropped). The init is
    emitted once in place before the condition label, as before. */
-forInit   = forInitItem { forComma forInitItem } .
+/* A declaration is tried before the expression form. If the first token is
+   an ordinary variable name (for example "x = 0"), forDecl cannot complete
+   its type-and-declarator sequence and the existing forInitItem path applies.
+   This keeps typedef names available without stealing assignment heads. The
+   forKw/forStmt actions bracket declarations with a loop-only local scope. */
+forInit   = forDecl | forInitItem { forComma forInitItem } .
+forDecl   = [ constKw ] [ volatileKw ] type varDeclarator { "," varDeclarator } .
 forInitItem = target assignop expr | postIncDec | preIncDec .
 forComma  = "," .
 forCond   = expr .

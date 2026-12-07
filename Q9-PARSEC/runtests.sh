@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.54
+# Version:     0.56
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -40,6 +40,7 @@
 # 26-12-07| 0.53| C99 __func__ name, size, indexing, call and const tests                  | lucy
 # 26-12-07| 0.54| C99 _Bool normalization, storage and stdbool integration                  | lucy
 # 26-12-07| 0.55| C99 _Bool cast disambiguation after minus, dereference and address       | lucy
+# 26-12-07| 0.56| C99 for-init declaration syntax and loop scope                          | lucy
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -460,6 +461,18 @@ if command -v python3 >/dev/null 2>&1; then
 		tc_check 'int len(const char *s){ int n=0; while(s[n]) n++; return n; } int main(){ const char *s=__func__; putint(__func__[0]); putint(s[3]); putint(len(__func__)); }' '109\n110\n4'
 		tc_check 'int bar(){ putint(__func__[0]); return sizeof(__func__); } int foo(){ putint(__func__[0]); return bar(); } int main(){ putint(foo()); }' '102\n98\n4'
 		tc_check '_Bool g=256; _Bool ret(int x){ return x; } int arg(_Bool b){ return b+1; } struct S{ _Bool flag; }; int main(){ int x=4; double d=0.5; _Bool a=256; _Bool p=&x; _Bool f=d; _Bool z=0.0; _Bool ar[4]; struct S s; _Bool m=2; _Bool n=3; s.flag=512; ar[1]=256; a=256; putint(sizeof(_Bool)); putint(g); putint(a); putint((_Bool)256); putint((_Bool)2); putint((_Bool)(-5)); putint((_Bool)0); putint(p); putint(f); putint(z); putint(arg(256)); putint(ret(256)); putint(s.flag); putint(ar[1]); putint(m+n); }' '1\n1\n1\n1\n1\n1\n0\n1\n1\n0\n2\n1\n1\n1\n2'
+		tc_check 'int main(){ int sum=0; for(int i=0;i<5;i++) sum+=i; putint(sum); }' '10'
+		tc_check 'int main(){ int sum=0; for(int i=0,j=10;i<3;i++,j--) sum+=i+j; putint(sum); }' '30'
+		tc_check 'int main(){ int sum=0; for(int i=0;i<2;i++) sum+=i; for(int i=10;i<12;i++) sum+=i; putint(sum); }' '22'
+		tc_check 'int main(){ int sum=0; for(int i=0;i<3;i++) for(int j=0;j<2;j++) sum+=i*10+j; putint(sum); }' '63'
+		tc_check 'int main(){ int i=99; int sum=0; for(int i=0;i<3;i++) sum+=i; putint(sum); putint(i); }' '3\n99'
+		tc_check 'int main(){ int sum=0; for(const char *p="abc";*p;p++) sum+=*p; putint(sum); }' '294'
+		tc_check 'typedef int Idx; int main(){ int sum=0; for(Idx i=0;i<3;i++) sum+=i; putint(sum); }' '3'
+		if build/qcc_p 'int main(){ for(int k=0;k<2;k++) {} return k; }' 2>&1 | grep -q '^SEMERR$'; then
+			echo 'ok    qcc: for declaration ends after the loop'
+		else
+			echo 'FAIL  qcc: for declaration is visible after the loop'; tcfail=1; fail=1
+		fi
 		tc_check 'int main(){ int x=5; int *p=&x; putint((_Bool)-5); putint((_Bool)*p); putint((_Bool)&x); }' '1\n1\n1'
 		tc_check 'int main(){ _Bool b=0; putint(b++); putint(b); putint(++b); putint(b); }' '0\n1\n1\n1'
 		if build/qcc_p 'int main(){ __func__ = "x"; }' 2>&1 | grep -q 'cannot assign to const variable'; then
