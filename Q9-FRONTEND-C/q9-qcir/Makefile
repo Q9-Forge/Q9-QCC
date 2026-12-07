@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.37
+# Version:     0.38
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -22,6 +22,7 @@
 # 26-12-07| 0.35| C99 _Bool casts after unary minus, dereference and address expressions   | lucy
 # 26-12-07| 0.36| C99 for-init declarations and block-scope smoke cases                   | lucy
 # 26-12-07| 0.37| C99 flexible array member layout, access and diagnostics                | lucy
+# 26-12-07| 0.38| C99 array designated initializers and trailing comma smoke cases        | gud
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -143,6 +144,21 @@ test: $(TARGET)
 	@$(TARGET) "$$(printf '#defmodel LP64\nlong g = 4294967296L; long h = -4294967297L; int main(){ return 0; }')" > $(BUILD)/long-init64.ir
 	@grep -q '^GINITQ g 0 1 0$$' $(BUILD)/long-init64.ir
 	@grep -q '^GINITQ h 0 4294967294 4294967295$$' $(BUILD)/long-init64.ir
+	@$(TARGET) 'int g[5] = { [1] = 10, 20, [4] = 40, }; int c[] = { [3] = 7 }; int d[3] = { [1] = 5, [1] = 8 }; int e[6] = { [1 + 2] = 55 }; int m[3] = { [1] = 5 }, b = 7; static const char *names[3] = { [2] = "hi", }; int main(){ static int s[] = { [2] = 7, [0] = 3, }; int a[5] = { [1] = 10, 20, [4] = 40, }; const char *p = names[2]; return g[1] + c[3] + d[1] + e[3] + m[1] + b + p[0] + s[0] + s[2] + a[3] + a[4]; }' > $(BUILD)/desig-init.ir
+	@grep -q '^GINIT g 1 10$$' $(BUILD)/desig-init.ir
+	@grep -q '^GINIT g 2 20$$' $(BUILD)/desig-init.ir
+	@grep -q '^GINIT g 4 40$$' $(BUILD)/desig-init.ir
+	@grep -q '^GARRAY c i 4 0$$' $(BUILD)/desig-init.ir
+	@grep -q '^GINIT d 1 8$$' $(BUILD)/desig-init.ir
+	@grep -q '^GINIT e 3 55$$' $(BUILD)/desig-init.ir
+	@grep -q '^GINITADDR names 2 __str0$$' $(BUILD)/desig-init.ir
+	@grep -q '^OK$$' $(BUILD)/desig-init.ir
+	@if $(TARGET) 'int bad[3] = { [3] = 1 }; int main(){ return 0; }' > $(BUILD)/desig-oob.ir 2> $(BUILD)/desig-oob.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/desig-oob.ir
+	@if $(TARGET) 'int bad2[3] = { [-1] = 1 }; int main(){ return 0; }' > $(BUILD)/desig-neg.ir 2> $(BUILD)/desig-neg.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/desig-neg.ir
+	@if $(TARGET) 'int bad3[3] = { 1, , 2 }; int main(){ return 0; }' > $(BUILD)/desig-dblcomma.ir 2> $(BUILD)/desig-dblcomma.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/desig-dblcomma.ir
 	@echo 'qcir smoke test: OK'
 
 clean:

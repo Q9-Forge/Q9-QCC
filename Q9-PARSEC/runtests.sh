@@ -2403,6 +2403,21 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 		tc_check 'const int k = 5; extern const int k2; volatile int v; extern volatile int v2; extern const char *msg(void); int main(){ putint(k); }' '5'
 		if build/qcc_p 'extern const int x; void f(void){ x = 1; } int main(){ return 0; }' 2>&1 | grep -q 'cannot assign to const'; then :
 		else echo "FAIL  qcc: assignment to an extern const variable not reported"; tcfail=1; fail=1; fi
+		# C99 array designated initializers ([idx] = val) and trailing comma (2026-12-07)
+		tc_check 'int g[5] = { [1] = 10, 20, [4] = 40, }; int main(){ putint(g[0]); putint(g[1]); putint(g[2]); putint(g[3]); putint(g[4]); }' '0\n10\n20\n0\n40'
+		tc_check 'int main(){ static int s[] = { [2] = 7, [0] = 3, }; putint(sizeof(s)); putint(s[0]); putint(s[1]); putint(s[2]); }' '12\n3\n0\n7'
+		tc_check 'int c[] = { [3] = 7 }; int main(){ putint(sizeof(c)); putint(c[0]); putint(c[3]); }' '16\n0\n7'
+		tc_check 'int d[3] = { [1] = 5, [1] = 8 }; int main(){ putint(d[0]); putint(d[1]); putint(d[2]); }' '0\n8\n0'
+		tc_check 'int e[6] = { [1 + 2] = 55 }; int main(){ putint(e[0]); putint(e[3]); putint(e[5]); }' '0\n55\n0'
+		tc_check 'int a[3] = { [1] = 5 }, b = 7; int main(){ putint(a[0]); putint(a[1]); putint(b); }' '0\n5\n7'
+		tc_check 'int main(){ int a[5] = { [1] = 10, 20, [4] = 40, }; putint(a[0]); putint(a[1]); putint(a[2]); putint(a[3]); putint(a[4]); }' '0\n10\n20\n0\n40'
+		tc_check 'static const char *names[3] = { [2] = "hi", }; int main(){ const char *p = names[2]; putint(names[0] == 0); putint(names[1] == 0); putint(p[0]); }' '1\n1\n104'
+		if build/qcc_p 'int bad[3] = { [3] = 1 }; int main(){ return 0; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: out-of-bounds array designator not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int bad2[3] = { [-1] = 1 }; int main(){ return 0; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: negative array designator not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int bad3[3] = { 1, , 2 }; int main(){ return 0; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: double comma in initializer list not reported"; tcfail=1; fail=1; fi
 		[ $tcfail -eq 0 ] && echo "ok    qcc: $tccount programs incl. pointers, for/do-while/break/continue, structs (mixed field types, anonymous in typedef, array fields incl. direct p.field[i] indexing, pointer fields incl. direct indexing THROUGH them, arrays of structs incl. arr[i].field and ptr[i].field, global struct variables/arrays/pointers)/typedef/enum, sizeof/++/--/switch/casts/const/static (incl. non-constant runtime initializer)/pointee constness/void/void*/multi-dimensional arrays (up to TC_MAXDIMS)/extern/string literals (incl. array initializers and direct indexing) -> qccvm correct"
 	else
 		echo "FAIL  qcc: build/qcc/qcc_p.c does not compile"; fail=1
