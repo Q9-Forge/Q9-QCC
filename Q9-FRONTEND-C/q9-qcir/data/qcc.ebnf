@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.60
+ * Version:     0.61
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -60,6 +60,7 @@
  *         |     | (aligned x-register loads; a 4-byte structure by value crashed qcir in   |
  *         |     | the ARM64 guest)                                                         |
  * 26-12-07| 0.60| C99 inline function specifier and restrict pointer qualifier             | isa
+ * 26-12-07| 0.61| C99 __func__ is resolved as a const function-name array                  | lucy
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -1213,6 +1214,10 @@ directTarget = ident [ index { index } ] [ member [ index { index } ] { member [
    been able to handle the chain -- a half state would be more confusing
    than none at all. */
 indirectTarget = "*" factor .
+/* In a function body, tcLookupGlobal supplies the implicit C99 __func__ array
+   as a synthetic constant global. Its ordinary identifier spelling here
+   deliberately reuses all existing array, pointer, indexing and sizeof paths.
+   At file scope it has no implicit binding. */
 varRef    = ident [ index { index } ] [ member [ index { index } ] { member [ index { index } ] } ] .
 /* CHAINED MEMBER ACCESSES (2026-09-16): "p->n->v" and "a.b->c" failed
    SILENTLY until then -- the rule allowed only ONE member, and the parser

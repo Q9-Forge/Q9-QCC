@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.32
+# Version:     0.33
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -17,6 +17,7 @@
 # 26-12-06| 0.31| Smoke cases from the review of Q9-QCC #67: float ++/--, float argument   | cla
 #         |     | classes, float subnormals, 64-bit long initializers                      |
 # 26-12-07| 0.32| C99 inline and restrict smoke cases                                        | isa
+# 26-12-07| 0.33| C99 __func__ function-name array smoke cases                               | lucy
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -70,6 +71,21 @@ test: $(TARGET)
 	@$(TARGET) 'struct S{ int * restrict p; }; typedef int * restrict IntPtr; extern int f(int * restrict p); int use(int * restrict p){ return *p; } int main(){ int x=4; int * restrict p; int * const restrict q=&x; p=&x; *p=*q; return use(p); }' > $(BUILD)/restrict.ir
 	@grep -q '^FUNC main ' $(BUILD)/restrict.ir
 	@grep -q '^OK$$' $(BUILD)/restrict.ir
+	@$(TARGET) 'int helper(){ return sizeof(__func__); } int main(){ putint(sizeof(__func__)); putint(helper()); }' > $(BUILD)/func-name-size.ir
+	@grep -q '^PUSH 5$$' $(BUILD)/func-name-size.ir
+	@grep -q '^PUSH 7$$' $(BUILD)/func-name-size.ir
+	@grep -q '^OK$$' $(BUILD)/func-name-size.ir
+	@$(TARGET) 'int len(const char *s){ int n=0; while(s[n]) n++; return n; } int main(){ const char *s=__func__; putint(__func__[0]); putint(s[3]); putint(len(__func__)); }' > $(BUILD)/func-name-access.ir
+	@grep -q '^PUSHADDR G __str' $(BUILD)/func-name-access.ir
+	@grep -q '^CALL len 1$$' $(BUILD)/func-name-access.ir
+	@grep -q '^OK$$' $(BUILD)/func-name-access.ir
+	@if $(TARGET) 'int main(){ const char *s=__func__; s[0]=97; }' > $(BUILD)/func-name-const.ir 2> $(BUILD)/func-name-const.err; then exit 1; fi
+	@grep -q 'cannot assign through pointer to const' $(BUILD)/func-name-const.err
+	@$(TARGET) 'int bar(){ putint(__func__[0]); return sizeof(__func__); } int foo(){ putint(__func__[0]); return bar(); } int main(){ putint(foo()); }' > $(BUILD)/func-name-multiple.ir
+	@grep -q '^OK$$' $(BUILD)/func-name-multiple.ir
+	@$(TARGET) 'int __func__; int main(){ return 0; }' > $(BUILD)/func-name-global.ir
+	@! grep -q '^GARRAY __str' $(BUILD)/func-name-global.ir
+	@grep -q '^OK$$' $(BUILD)/func-name-global.ir
 	@$(TARGET) 'int f(void){ static int a[2] = {1, -2}; static const char* s[] = { "x", "y" }; return a[1]; } int main(){ return f(); }' > $(BUILD)/static-local-list.ir
 	@grep -q '^GINIT a 1 -2$$' $(BUILD)/static-local-list.ir
 	@grep -q '^GARRAY s p 2 1$$' $(BUILD)/static-local-list.ir
