@@ -2979,7 +2979,7 @@ static int tcCEIdChar(char c) {
 static int tcIsTypeKeyword(const char* s, const char* e) {
 	return tcEqSpan(s, e, "unsigned") || tcEqSpan(s, e, "signed") || tcEqSpan(s, e, "int") ||
 	       tcEqSpan(s, e, "long") || tcEqSpan(s, e, "short") || tcEqSpan(s, e, "char") ||
-	       tcEqSpan(s, e, "bool") || tcEqSpan(s, e, "double") || tcEqSpan(s, e, "float") ||
+	       tcEqSpan(s, e, "_Bool") || tcEqSpan(s, e, "bool") || tcEqSpan(s, e, "double") || tcEqSpan(s, e, "float") ||
 	       tcEqSpan(s, e, "void") || tcEqSpan(s, e, "struct") || tcEqSpan(s, e, "union") ||
 	       tcEqSpan(s, e, "enum") || tcEqSpan(s, e, "va_list");
 }
