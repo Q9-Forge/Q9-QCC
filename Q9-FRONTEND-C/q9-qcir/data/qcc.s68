@@ -8835,138 +8835,156 @@ L967:	move.l	(a7),a0	; next alternative
 	bra	L962
 L968:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$62,(a0)	; 'b'
+	cmpi.b	#$5F,(a0)	; '_'
 	bne	L969
-	cmpi.b	#$6F,1(a0)	; 'o'
+	cmpi.b	#$42,1(a0)	; 'B'
 	bne	L969
 	cmpi.b	#$6F,2(a0)	; 'o'
 	bne	L969
-	cmpi.b	#$6C,3(a0)	; 'l'
+	cmpi.b	#$6F,3(a0)	; 'o'
 	bne	L969
-	move.b	4(a0),d1
+	cmpi.b	#$6C,4(a0)	; 'l'
+	bne	L969
+	move.b	5(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L969	; word boundary violated
-	addq.l	#4,a0
+	addq.l	#5,a0
 	bra	L962
 L969:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$64,(a0)	; 'd'
+	cmpi.b	#$62,(a0)	; 'b'
 	bne	L970
 	cmpi.b	#$6F,1(a0)	; 'o'
 	bne	L970
-	cmpi.b	#$75,2(a0)	; 'u'
+	cmpi.b	#$6F,2(a0)	; 'o'
 	bne	L970
-	cmpi.b	#$62,3(a0)	; 'b'
+	cmpi.b	#$6C,3(a0)	; 'l'
 	bne	L970
-	cmpi.b	#$6C,4(a0)	; 'l'
-	bne	L970
-	cmpi.b	#$65,5(a0)	; 'e'
-	bne	L970
-	move.b	6(a0),d1
+	move.b	4(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L970	; word boundary violated
-	addq.l	#6,a0
+	addq.l	#4,a0
 	bra	L962
 L970:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$66,(a0)	; 'f'
+	cmpi.b	#$64,(a0)	; 'd'
 	bne	L971
-	cmpi.b	#$6C,1(a0)	; 'l'
+	cmpi.b	#$6F,1(a0)	; 'o'
 	bne	L971
-	cmpi.b	#$6F,2(a0)	; 'o'
+	cmpi.b	#$75,2(a0)	; 'u'
 	bne	L971
-	cmpi.b	#$61,3(a0)	; 'a'
+	cmpi.b	#$62,3(a0)	; 'b'
 	bne	L971
-	cmpi.b	#$74,4(a0)	; 't'
+	cmpi.b	#$6C,4(a0)	; 'l'
 	bne	L971
-	move.b	5(a0),d1
-	bsr	idch
-	tst.b	d0
-	bne	L971	; word boundary violated
-	addq.l	#5,a0
-	bra	L962
-L971:	move.l	(a7),a0	; next alternative
-	bsr	ws
-	cmpi.b	#$73,(a0)	; 's'
-	bne	L972
-	cmpi.b	#$74,1(a0)	; 't'
-	bne	L972
-	cmpi.b	#$72,2(a0)	; 'r'
-	bne	L972
-	cmpi.b	#$75,3(a0)	; 'u'
-	bne	L972
-	cmpi.b	#$63,4(a0)	; 'c'
-	bne	L972
-	cmpi.b	#$74,5(a0)	; 't'
-	bne	L972
+	cmpi.b	#$65,5(a0)	; 'e'
+	bne	L971
 	move.b	6(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L972	; word boundary violated
+	bne	L971	; word boundary violated
 	addq.l	#6,a0
-	bsr	p_structTypeRef
-	tst.b	d0
-	beq	L972
 	bra	L962
-L972:	move.l	(a7),a0	; next alternative
+L971:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$75,(a0)	; 'u'
-	bne	L973
-	cmpi.b	#$6E,1(a0)	; 'n'
-	bne	L973
-	cmpi.b	#$69,2(a0)	; 'i'
-	bne	L973
-	cmpi.b	#$6F,3(a0)	; 'o'
-	bne	L973
-	cmpi.b	#$6E,4(a0)	; 'n'
-	bne	L973
+	cmpi.b	#$66,(a0)	; 'f'
+	bne	L972
+	cmpi.b	#$6C,1(a0)	; 'l'
+	bne	L972
+	cmpi.b	#$6F,2(a0)	; 'o'
+	bne	L972
+	cmpi.b	#$61,3(a0)	; 'a'
+	bne	L972
+	cmpi.b	#$74,4(a0)	; 't'
+	bne	L972
 	move.b	5(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L973	; word boundary violated
+	bne	L972	; word boundary violated
 	addq.l	#5,a0
-	bsr	p_unionTypeRef
+	bra	L962
+L972:	move.l	(a7),a0	; next alternative
+	bsr	ws
+	cmpi.b	#$73,(a0)	; 's'
+	bne	L973
+	cmpi.b	#$74,1(a0)	; 't'
+	bne	L973
+	cmpi.b	#$72,2(a0)	; 'r'
+	bne	L973
+	cmpi.b	#$75,3(a0)	; 'u'
+	bne	L973
+	cmpi.b	#$63,4(a0)	; 'c'
+	bne	L973
+	cmpi.b	#$74,5(a0)	; 't'
+	bne	L973
+	move.b	6(a0),d1
+	bsr	idch
+	tst.b	d0
+	bne	L973	; word boundary violated
+	addq.l	#6,a0
+	bsr	p_structTypeRef
 	tst.b	d0
 	beq	L973
 	bra	L962
 L973:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$65,(a0)	; 'e'
+	cmpi.b	#$75,(a0)	; 'u'
 	bne	L974
 	cmpi.b	#$6E,1(a0)	; 'n'
 	bne	L974
-	cmpi.b	#$75,2(a0)	; 'u'
+	cmpi.b	#$69,2(a0)	; 'i'
 	bne	L974
-	cmpi.b	#$6D,3(a0)	; 'm'
+	cmpi.b	#$6F,3(a0)	; 'o'
 	bne	L974
-	move.b	4(a0),d1
+	cmpi.b	#$6E,4(a0)	; 'n'
+	bne	L974
+	move.b	5(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L974	; word boundary violated
-	addq.l	#4,a0
-	bsr	p_enumTypeRef
+	addq.l	#5,a0
+	bsr	p_unionTypeRef
 	tst.b	d0
 	beq	L974
 	bra	L962
 L974:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$76,(a0)	; 'v'
+	cmpi.b	#$65,(a0)	; 'e'
 	bne	L975
-	cmpi.b	#$6F,1(a0)	; 'o'
+	cmpi.b	#$6E,1(a0)	; 'n'
 	bne	L975
-	cmpi.b	#$69,2(a0)	; 'i'
+	cmpi.b	#$75,2(a0)	; 'u'
 	bne	L975
-	cmpi.b	#$64,3(a0)	; 'd'
+	cmpi.b	#$6D,3(a0)	; 'm'
 	bne	L975
 	move.b	4(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L975	; word boundary violated
 	addq.l	#4,a0
+	bsr	p_enumTypeRef
+	tst.b	d0
+	beq	L975
 	bra	L962
-L975:	move.l	(a7)+,a0	; choice failed
+L975:	move.l	(a7),a0	; next alternative
+	bsr	ws
+	cmpi.b	#$76,(a0)	; 'v'
+	bne	L976
+	cmpi.b	#$6F,1(a0)	; 'o'
+	bne	L976
+	cmpi.b	#$69,2(a0)	; 'i'
+	bne	L976
+	cmpi.b	#$64,3(a0)	; 'd'
+	bne	L976
+	move.b	4(a0),d1
+	bsr	idch
+	tst.b	d0
+	bne	L976	; word boundary violated
+	addq.l	#4,a0
+	bra	L962
+L976:	move.l	(a7)+,a0	; choice failed
 	bra	L961
 L962:	addq.l	#4,a7
 	addq.l	#4,a7
@@ -8980,26 +8998,26 @@ L961:	move.l	(a7)+,a0	; rule failed, restore position
 ; Rule: sizeofVarName
 p_sizeofVarName:
 	move.l	a0,-(a7)	; backtrack point of rule
-L977:	move.l	a0,-(a7)	; reset point repetition
+L978:	move.l	a0,-(a7)	; reset point repetition
 	bsr	ws
 	cmpi.b	#$2A,(a0)	; '*'
-	bne	L978
-	cmpi.b	#$3D,1(a0)	; Longest-Match '='
 	bne	L979
-	bra	L978	; reject shorter operator token
-L979:
+	cmpi.b	#$3D,1(a0)	; Longest-Match '='
+	bne	L980
+	bra	L979	; reject shorter operator token
+L980:
 	addq.l	#1,a0
 	addq.l	#4,a7
-	bra	L977
-L978:	move.l	(a7)+,a0	; repetition finished
+	bra	L978
+L979:	move.l	(a7)+,a0	; repetition finished
 	bsr	ws
 	bsr	p_ident
 	tst.b	d0
-	beq	L976
+	beq	L977
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L976:	move.l	(a7)+,a0	; rule failed, restore position
+L977:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9009,21 +9027,21 @@ p_sizeofStringLit:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	p_stringPiece
 	tst.b	d0
-	beq	L980
-L981:	move.l	a0,-(a7)	; reset point repetition
+	beq	L981
+L982:	move.l	a0,-(a7)	; reset point repetition
 	bsr	p_stringSep
 	tst.b	d0
-	beq	L982
+	beq	L983
 	bsr	p_stringPiece
 	tst.b	d0
-	beq	L982
+	beq	L983
 	addq.l	#4,a7
-	bra	L981
-L982:	move.l	(a7)+,a0	; repetition finished
+	bra	L982
+L983:	move.l	(a7)+,a0	; repetition finished
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L980:	move.l	(a7)+,a0	; rule failed, restore position
+L981:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9033,40 +9051,16 @@ p_castExpr:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	cmpi.b	#$28,(a0)	; '('
-	bne	L983
+	bne	L984
 	addq.l	#1,a0
 	bsr	p_castType
 	tst.b	d0
-	beq	L983
+	beq	L984
 	bsr	ws
 	cmpi.b	#$29,(a0)	; ')'
-	bne	L983
+	bne	L984
 	addq.l	#1,a0
 	bsr	p_castOperand
-	tst.b	d0
-	beq	L983
-	addq.l	#4,a7
-	moveq	#1,d0
-	rts
-L983:	move.l	(a7)+,a0	; rule failed, restore position
-	moveq	#0,d0
-	rts
-
-;---------------------------------------------------------------------------
-; Rule: castType
-p_castType:
-	move.l	a0,-(a7)	; backtrack point of rule
-L985:	move.l	a0,-(a7)	; reset point repetition
-	bsr	p_castQualKw
-	tst.b	d0
-	beq	L986
-	addq.l	#4,a7
-	bra	L985
-L986:	move.l	(a7)+,a0	; repetition finished
-	bsr	p_type
-	tst.b	d0
-	beq	L984
-	bsr	p_pointerDecl
 	tst.b	d0
 	beq	L984
 	addq.l	#4,a7
@@ -9077,58 +9071,82 @@ L984:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
+; Rule: castType
+p_castType:
+	move.l	a0,-(a7)	; backtrack point of rule
+L986:	move.l	a0,-(a7)	; reset point repetition
+	bsr	p_castQualKw
+	tst.b	d0
+	beq	L987
+	addq.l	#4,a7
+	bra	L986
+L987:	move.l	(a7)+,a0	; repetition finished
+	bsr	p_type
+	tst.b	d0
+	beq	L985
+	bsr	p_pointerDecl
+	tst.b	d0
+	beq	L985
+	addq.l	#4,a7
+	moveq	#1,d0
+	rts
+L985:	move.l	(a7)+,a0	; rule failed, restore position
+	moveq	#0,d0
+	rts
+
+;---------------------------------------------------------------------------
 ; Rule: castQualKw
 p_castQualKw:
 	move.l	a0,-(a7)	; backtrack point of rule
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	ws
 	cmpi.b	#$63,(a0)	; 'c'
-	bne	L989
+	bne	L990
 	cmpi.b	#$6F,1(a0)	; 'o'
-	bne	L989
+	bne	L990
 	cmpi.b	#$6E,2(a0)	; 'n'
-	bne	L989
+	bne	L990
 	cmpi.b	#$73,3(a0)	; 's'
-	bne	L989
+	bne	L990
 	cmpi.b	#$74,4(a0)	; 't'
-	bne	L989
+	bne	L990
 	move.b	5(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L989	; word boundary violated
+	bne	L990	; word boundary violated
 	addq.l	#5,a0
-	bra	L988
-L989:	move.l	(a7),a0	; next alternative
+	bra	L989
+L990:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	cmpi.b	#$76,(a0)	; 'v'
-	bne	L990
+	bne	L991
 	cmpi.b	#$6F,1(a0)	; 'o'
-	bne	L990
+	bne	L991
 	cmpi.b	#$6C,2(a0)	; 'l'
-	bne	L990
+	bne	L991
 	cmpi.b	#$61,3(a0)	; 'a'
-	bne	L990
+	bne	L991
 	cmpi.b	#$74,4(a0)	; 't'
-	bne	L990
+	bne	L991
 	cmpi.b	#$69,5(a0)	; 'i'
-	bne	L990
+	bne	L991
 	cmpi.b	#$6C,6(a0)	; 'l'
-	bne	L990
+	bne	L991
 	cmpi.b	#$65,7(a0)	; 'e'
-	bne	L990
+	bne	L991
 	move.b	8(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L990	; word boundary violated
+	bne	L991	; word boundary violated
 	addq.l	#8,a0
+	bra	L989
+L991:	move.l	(a7)+,a0	; choice failed
 	bra	L988
-L990:	move.l	(a7)+,a0	; choice failed
-	bra	L987
-L988:	addq.l	#4,a7
+L989:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L987:	move.l	(a7)+,a0	; rule failed, restore position
+L988:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9139,129 +9157,129 @@ p_castOperand:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	p_sizeofExpr
 	tst.b	d0
-	beq	L993
-	bra	L992
-L993:	move.l	(a7),a0	; next alternative
+	beq	L994
+	bra	L993
+L994:	move.l	(a7),a0	; next alternative
 	bsr	p_vaArgExpr
 	tst.b	d0
-	beq	L994
-	bra	L992
-L994:	move.l	(a7),a0	; next alternative
+	beq	L995
+	bra	L993
+L995:	move.l	(a7),a0	; next alternative
 	bsr	p_castExpr
 	tst.b	d0
-	beq	L995
-	bra	L992
-L995:	move.l	(a7),a0	; next alternative
-	bsr	p_preIncDec
-	tst.b	d0
 	beq	L996
-	bra	L992
+	bra	L993
 L996:	move.l	(a7),a0	; next alternative
-	bsr	p_postIncDec
+	bsr	p_negFactor
 	tst.b	d0
 	beq	L997
-	bra	L992
+	bra	L993
 L997:	move.l	(a7),a0	; next alternative
-	bsr	p_parenOpen
+	bsr	p_preIncDec
 	tst.b	d0
 	beq	L998
-	bsr	p_commaExpr
-	tst.b	d0
-	beq	L998
-	bsr	p_parenClose
-	tst.b	d0
-	beq	L998
-	bra	L992
+	bra	L993
 L998:	move.l	(a7),a0	; next alternative
-	bsr	p_call
+	bsr	p_postIncDec
 	tst.b	d0
 	beq	L999
-	move.l	a0,-(a7)	; reset point option
-	bsr	p_postfixIndex
+	bra	L993
+L999:	move.l	(a7),a0	; next alternative
+	bsr	p_parenOpen
 	tst.b	d0
 	beq	L1000
-	addq.l	#4,a7
-	bra	L1001
-L1000:	move.l	(a7)+,a0	; option skipped
-L1001:
+	bsr	p_commaExpr
+	tst.b	d0
+	beq	L1000
+	bsr	p_parenClose
+	tst.b	d0
+	beq	L1000
+	bra	L993
+L1000:	move.l	(a7),a0	; next alternative
+	bsr	p_call
+	tst.b	d0
+	beq	L1001
 	move.l	a0,-(a7)	; reset point option
-	bsr	p_callMember
+	bsr	p_postfixIndex
 	tst.b	d0
 	beq	L1002
 	addq.l	#4,a7
 	bra	L1003
 L1002:	move.l	(a7)+,a0	; option skipped
 L1003:
-	bra	L992
-L999:	move.l	(a7),a0	; next alternative
-	bsr	p_indirectCall
+	move.l	a0,-(a7)	; reset point option
+	bsr	p_callMember
 	tst.b	d0
 	beq	L1004
-	bra	L992
-L1004:	move.l	(a7),a0	; next alternative
-	bsr	p_boolLit
-	tst.b	d0
-	beq	L1005
-	bra	L992
-L1005:	move.l	(a7),a0	; next alternative
-	bsr	p_addressRef
+	addq.l	#4,a7
+	bra	L1005
+L1004:	move.l	(a7)+,a0	; option skipped
+L1005:
+	bra	L993
+L1001:	move.l	(a7),a0	; next alternative
+	bsr	p_indirectCall
 	tst.b	d0
 	beq	L1006
-	bra	L992
+	bra	L993
 L1006:	move.l	(a7),a0	; next alternative
-	bsr	p_derefRef
+	bsr	p_boolLit
 	tst.b	d0
 	beq	L1007
-	bra	L992
+	bra	L993
 L1007:	move.l	(a7),a0	; next alternative
-	bsr	p_varRef
+	bsr	p_addressRef
 	tst.b	d0
 	beq	L1008
-	bra	L992
+	bra	L993
 L1008:	move.l	(a7),a0	; next alternative
+	bsr	p_derefRef
+	tst.b	d0
+	beq	L1009
+	bra	L993
+L1009:	move.l	(a7),a0	; next alternative
+	bsr	p_varRef
+	tst.b	d0
+	beq	L1010
+	bra	L993
+L1010:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	bsr	p_charLit
 	tst.b	d0
-	beq	L1009
-	bra	L992
-L1009:	move.l	(a7),a0	; next alternative
+	beq	L1011
+	bra	L993
+L1011:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	bsr	p_floatLit
 	tst.b	d0
-	beq	L1010
-	bra	L992
-L1010:	move.l	(a7),a0	; next alternative
+	beq	L1012
+	bra	L993
+L1012:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	bsr	p_number
 	tst.b	d0
-	beq	L1011
-	bra	L992
-L1011:	move.l	(a7),a0	; next alternative
+	beq	L1013
+	bra	L993
+L1013:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	bsr	p_stringLit
 	tst.b	d0
-	beq	L1012
+	beq	L1014
 	move.l	a0,-(a7)	; reset point option
 	bsr	p_postfixIndex
 	tst.b	d0
-	beq	L1013
-	addq.l	#4,a7
-	bra	L1014
-L1013:	move.l	(a7)+,a0	; option skipped
-L1014:
-	bra	L992
-L1012:	move.l	(a7),a0	; next alternative
-	bsr	p_negFactor
-	tst.b	d0
 	beq	L1015
+	addq.l	#4,a7
+	bra	L1016
+L1015:	move.l	(a7)+,a0	; option skipped
+L1016:
+	bra	L993
+L1014:	move.l	(a7)+,a0	; choice failed
 	bra	L992
-L1015:	move.l	(a7)+,a0	; choice failed
-	bra	L991
-L992:	addq.l	#4,a7
+L993:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L991:	move.l	(a7)+,a0	; rule failed, restore position
+L992:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9272,43 +9290,43 @@ p_preIncDec:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	p_incdecOp
 	tst.b	d0
-	beq	L1018
+	beq	L1019
 	bsr	p_derefIncTarget
 	tst.b	d0
-	beq	L1018
-	bra	L1017
-L1018:	move.l	(a7),a0	; next alternative
-	bsr	p_incdecOp
-	tst.b	d0
 	beq	L1019
-	bsr	p_memberIncTarget
-	tst.b	d0
-	beq	L1019
-	bra	L1017
+	bra	L1018
 L1019:	move.l	(a7),a0	; next alternative
 	bsr	p_incdecOp
 	tst.b	d0
 	beq	L1020
-	bsr	p_indexIncTarget
+	bsr	p_memberIncTarget
 	tst.b	d0
 	beq	L1020
-	bra	L1017
+	bra	L1018
 L1020:	move.l	(a7),a0	; next alternative
 	bsr	p_incdecOp
 	tst.b	d0
 	beq	L1021
+	bsr	p_indexIncTarget
+	tst.b	d0
+	beq	L1021
+	bra	L1018
+L1021:	move.l	(a7),a0	; next alternative
+	bsr	p_incdecOp
+	tst.b	d0
+	beq	L1022
 	bsr	ws
 	bsr	p_ident
 	tst.b	d0
-	beq	L1021
+	beq	L1022
+	bra	L1018
+L1022:	move.l	(a7)+,a0	; choice failed
 	bra	L1017
-L1021:	move.l	(a7)+,a0	; choice failed
-	bra	L1016
-L1017:	addq.l	#4,a7
+L1018:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1016:	move.l	(a7)+,a0	; rule failed, restore position
+L1017:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9319,43 +9337,43 @@ p_postIncDec:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	p_derefIncTarget
 	tst.b	d0
-	beq	L1024
+	beq	L1025
 	bsr	p_incdecOp
 	tst.b	d0
-	beq	L1024
-	bra	L1023
-L1024:	move.l	(a7),a0	; next alternative
+	beq	L1025
+	bra	L1024
+L1025:	move.l	(a7),a0	; next alternative
 	bsr	p_memberIncTarget
 	tst.b	d0
-	beq	L1025
+	beq	L1026
 	bsr	p_incdecOp
 	tst.b	d0
-	beq	L1025
-	bra	L1023
-L1025:	move.l	(a7),a0	; next alternative
+	beq	L1026
+	bra	L1024
+L1026:	move.l	(a7),a0	; next alternative
 	bsr	p_indexIncTarget
 	tst.b	d0
-	beq	L1026
+	beq	L1027
 	bsr	p_incdecOp
 	tst.b	d0
-	beq	L1026
-	bra	L1023
-L1026:	move.l	(a7),a0	; next alternative
+	beq	L1027
+	bra	L1024
+L1027:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	bsr	p_ident
 	tst.b	d0
-	beq	L1027
+	beq	L1028
 	bsr	p_incdecOp
 	tst.b	d0
-	beq	L1027
+	beq	L1028
+	bra	L1024
+L1028:	move.l	(a7)+,a0	; choice failed
 	bra	L1023
-L1027:	move.l	(a7)+,a0	; choice failed
-	bra	L1022
-L1023:	addq.l	#4,a7
+L1024:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1022:	move.l	(a7)+,a0	; rule failed, restore position
+L1023:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9366,22 +9384,22 @@ p_memberIncTarget:
 	bsr	ws
 	bsr	p_ident
 	tst.b	d0
-	beq	L1028
+	beq	L1029
 	bsr	p_member
 	tst.b	d0
-	beq	L1028
+	beq	L1029
 	move.l	a0,-(a7)	; reset point option
 	bsr	p_index
 	tst.b	d0
-	beq	L1029
+	beq	L1030
 	addq.l	#4,a7
-	bra	L1030
-L1029:	move.l	(a7)+,a0	; option skipped
-L1030:
+	bra	L1031
+L1030:	move.l	(a7)+,a0	; option skipped
+L1031:
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1028:	move.l	(a7)+,a0	; rule failed, restore position
+L1029:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9392,14 +9410,14 @@ p_indexIncTarget:
 	bsr	ws
 	bsr	p_ident
 	tst.b	d0
-	beq	L1031
+	beq	L1032
 	bsr	p_index
 	tst.b	d0
-	beq	L1031
+	beq	L1032
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1031:	move.l	(a7)+,a0	; rule failed, restore position
+L1032:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9409,28 +9427,28 @@ p_derefIncTarget:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	cmpi.b	#$28,(a0)	; '('
-	bne	L1032
+	bne	L1033
 	addq.l	#1,a0
 	bsr	ws
 	cmpi.b	#$2A,(a0)	; '*'
-	bne	L1032
-	cmpi.b	#$3D,1(a0)	; Longest-Match '='
 	bne	L1033
-	bra	L1032	; reject shorter operator token
-L1033:
+	cmpi.b	#$3D,1(a0)	; Longest-Match '='
+	bne	L1034
+	bra	L1033	; reject shorter operator token
+L1034:
 	addq.l	#1,a0
 	bsr	ws
 	bsr	p_ident
 	tst.b	d0
-	beq	L1032
+	beq	L1033
 	bsr	ws
 	cmpi.b	#$29,(a0)	; ')'
-	bne	L1032
+	bne	L1033
 	addq.l	#1,a0
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1032:	move.l	(a7)+,a0	; rule failed, restore position
+L1033:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9441,26 +9459,26 @@ p_incdecOp:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	ws
 	cmpi.b	#$2B,(a0)	; '+'
-	bne	L1036
+	bne	L1037
 	cmpi.b	#$2B,1(a0)	; '+'
-	bne	L1036
+	bne	L1037
 	addq.l	#2,a0
-	bra	L1035
-L1036:	move.l	(a7),a0	; next alternative
+	bra	L1036
+L1037:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	cmpi.b	#$2D,(a0)	; '-'
-	bne	L1037
+	bne	L1038
 	cmpi.b	#$2D,1(a0)	; '-'
-	bne	L1037
+	bne	L1038
 	addq.l	#2,a0
+	bra	L1036
+L1038:	move.l	(a7)+,a0	; choice failed
 	bra	L1035
-L1037:	move.l	(a7)+,a0	; choice failed
-	bra	L1034
-L1035:	addq.l	#4,a7
+L1036:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1034:	move.l	(a7)+,a0	; rule failed, restore position
+L1035:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9471,28 +9489,28 @@ p_incDecStmt:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	p_preIncDec
 	tst.b	d0
-	beq	L1040
-	bsr	ws
-	cmpi.b	#$3B,(a0)	; ';'
-	bne	L1040
-	addq.l	#1,a0
-	bra	L1039
-L1040:	move.l	(a7),a0	; next alternative
-	bsr	p_postIncDec
-	tst.b	d0
 	beq	L1041
 	bsr	ws
 	cmpi.b	#$3B,(a0)	; ';'
 	bne	L1041
 	addq.l	#1,a0
+	bra	L1040
+L1041:	move.l	(a7),a0	; next alternative
+	bsr	p_postIncDec
+	tst.b	d0
+	beq	L1042
+	bsr	ws
+	cmpi.b	#$3B,(a0)	; ';'
+	bne	L1042
+	addq.l	#1,a0
+	bra	L1040
+L1042:	move.l	(a7)+,a0	; choice failed
 	bra	L1039
-L1041:	move.l	(a7)+,a0	; choice failed
-	bra	L1038
-L1039:	addq.l	#4,a7
+L1040:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1038:	move.l	(a7)+,a0	; rule failed, restore position
+L1039:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9502,19 +9520,19 @@ p_derefRef:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	cmpi.b	#$2A,(a0)	; '*'
-	bne	L1042
-	cmpi.b	#$3D,1(a0)	; Longest-Match '='
 	bne	L1043
-	bra	L1042	; reject shorter operator token
-L1043:
+	cmpi.b	#$3D,1(a0)	; Longest-Match '='
+	bne	L1044
+	bra	L1043	; reject shorter operator token
+L1044:
 	addq.l	#1,a0
 	bsr	p_factor
 	tst.b	d0
-	beq	L1042
+	beq	L1043
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1042:	move.l	(a7)+,a0	; rule failed, restore position
+L1043:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9524,22 +9542,22 @@ p_call:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	p_funcName
 	tst.b	d0
-	beq	L1044
+	beq	L1045
 	bsr	ws
 	cmpi.b	#$28,(a0)	; '('
-	bne	L1044
+	bne	L1045
 	addq.l	#1,a0
 	bsr	p_argList
 	tst.b	d0
-	beq	L1044
+	beq	L1045
 	bsr	ws
 	cmpi.b	#$29,(a0)	; ')'
-	bne	L1044
+	bne	L1045
 	addq.l	#1,a0
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1044:	move.l	(a7)+,a0	; rule failed, restore position
+L1045:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9549,19 +9567,19 @@ p_callMember:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	p_member
 	tst.b	d0
-	beq	L1045
+	beq	L1046
 	move.l	a0,-(a7)	; reset point option
 	bsr	p_index
 	tst.b	d0
-	beq	L1046
+	beq	L1047
 	addq.l	#4,a7
-	bra	L1047
-L1046:	move.l	(a7)+,a0	; option skipped
-L1047:
+	bra	L1048
+L1047:	move.l	(a7)+,a0	; option skipped
+L1048:
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1045:	move.l	(a7)+,a0	; rule failed, restore position
+L1046:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9571,30 +9589,15 @@ p_indirectCall:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	p_varRef
 	tst.b	d0
-	beq	L1048
+	beq	L1049
 	bsr	p_indCallOpen
 	tst.b	d0
-	beq	L1048
+	beq	L1049
 	bsr	p_argList
 	tst.b	d0
-	beq	L1048
+	beq	L1049
 	bsr	ws
 	cmpi.b	#$29,(a0)	; ')'
-	bne	L1048
-	addq.l	#1,a0
-	addq.l	#4,a7
-	moveq	#1,d0
-	rts
-L1048:	move.l	(a7)+,a0	; rule failed, restore position
-	moveq	#0,d0
-	rts
-
-;---------------------------------------------------------------------------
-; Rule: indCallOpen
-p_indCallOpen:
-	move.l	a0,-(a7)	; backtrack point of rule
-	bsr	ws
-	cmpi.b	#$28,(a0)	; '('
 	bne	L1049
 	addq.l	#1,a0
 	addq.l	#4,a7
@@ -9605,32 +9608,47 @@ L1049:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
+; Rule: indCallOpen
+p_indCallOpen:
+	move.l	a0,-(a7)	; backtrack point of rule
+	bsr	ws
+	cmpi.b	#$28,(a0)	; '('
+	bne	L1050
+	addq.l	#1,a0
+	addq.l	#4,a7
+	moveq	#1,d0
+	rts
+L1050:	move.l	(a7)+,a0	; rule failed, restore position
+	moveq	#0,d0
+	rts
+
+;---------------------------------------------------------------------------
 ; Rule: argList
 p_argList:
 	move.l	a0,-(a7)	; backtrack point of rule
 	move.l	a0,-(a7)	; reset point option
 	bsr	p_arg
 	tst.b	d0
-	beq	L1051
-L1053:	move.l	a0,-(a7)	; reset point repetition
+	beq	L1052
+L1054:	move.l	a0,-(a7)	; reset point repetition
 	bsr	ws
 	cmpi.b	#$2C,(a0)	; ','
-	bne	L1054
+	bne	L1055
 	addq.l	#1,a0
 	bsr	p_arg
 	tst.b	d0
-	beq	L1054
+	beq	L1055
+	addq.l	#4,a7
+	bra	L1054
+L1055:	move.l	(a7)+,a0	; repetition finished
 	addq.l	#4,a7
 	bra	L1053
-L1054:	move.l	(a7)+,a0	; repetition finished
-	addq.l	#4,a7
-	bra	L1052
-L1051:	move.l	(a7)+,a0	; option skipped
-L1052:
+L1052:	move.l	(a7)+,a0	; option skipped
+L1053:
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1050:	move.l	(a7)+,a0	; rule failed, restore position
+L1051:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9640,11 +9658,11 @@ p_arg:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	p_expr
 	tst.b	d0
-	beq	L1055
+	beq	L1056
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1055:	move.l	(a7)+,a0	; rule failed, restore position
+L1056:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9655,20 +9673,20 @@ p_target:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	p_directTarget
 	tst.b	d0
-	beq	L1058
-	bra	L1057
-L1058:	move.l	(a7),a0	; next alternative
+	beq	L1059
+	bra	L1058
+L1059:	move.l	(a7),a0	; next alternative
 	bsr	p_indirectTarget
 	tst.b	d0
-	beq	L1059
+	beq	L1060
+	bra	L1058
+L1060:	move.l	(a7)+,a0	; choice failed
 	bra	L1057
-L1059:	move.l	(a7)+,a0	; choice failed
-	bra	L1056
-L1057:	addq.l	#4,a7
+L1058:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1056:	move.l	(a7)+,a0	; rule failed, restore position
+L1057:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9679,71 +9697,71 @@ p_directTarget:
 	bsr	ws
 	bsr	p_ident
 	tst.b	d0
-	beq	L1060
-	move.l	a0,-(a7)	; reset point option
-	bsr	p_index
-	tst.b	d0
 	beq	L1061
-L1063:	move.l	a0,-(a7)	; reset point repetition
+	move.l	a0,-(a7)	; reset point option
 	bsr	p_index
 	tst.b	d0
-	beq	L1064
-	addq.l	#4,a7
-	bra	L1063
-L1064:	move.l	(a7)+,a0	; repetition finished
-	addq.l	#4,a7
-	bra	L1062
-L1061:	move.l	(a7)+,a0	; option skipped
-L1062:
-	move.l	a0,-(a7)	; reset point option
-	bsr	p_member
+	beq	L1062
+L1064:	move.l	a0,-(a7)	; reset point repetition
+	bsr	p_index
 	tst.b	d0
 	beq	L1065
+	addq.l	#4,a7
+	bra	L1064
+L1065:	move.l	(a7)+,a0	; repetition finished
+	addq.l	#4,a7
+	bra	L1063
+L1062:	move.l	(a7)+,a0	; option skipped
+L1063:
 	move.l	a0,-(a7)	; reset point option
-	bsr	p_index
-	tst.b	d0
-	beq	L1067
-L1069:	move.l	a0,-(a7)	; reset point repetition
-	bsr	p_index
-	tst.b	d0
-	beq	L1070
-	addq.l	#4,a7
-	bra	L1069
-L1070:	move.l	(a7)+,a0	; repetition finished
-	addq.l	#4,a7
-	bra	L1068
-L1067:	move.l	(a7)+,a0	; option skipped
-L1068:
-L1071:	move.l	a0,-(a7)	; reset point repetition
 	bsr	p_member
 	tst.b	d0
-	beq	L1072
+	beq	L1066
 	move.l	a0,-(a7)	; reset point option
 	bsr	p_index
 	tst.b	d0
-	beq	L1073
-L1075:	move.l	a0,-(a7)	; reset point repetition
+	beq	L1068
+L1070:	move.l	a0,-(a7)	; reset point repetition
 	bsr	p_index
 	tst.b	d0
-	beq	L1076
+	beq	L1071
+	addq.l	#4,a7
+	bra	L1070
+L1071:	move.l	(a7)+,a0	; repetition finished
+	addq.l	#4,a7
+	bra	L1069
+L1068:	move.l	(a7)+,a0	; option skipped
+L1069:
+L1072:	move.l	a0,-(a7)	; reset point repetition
+	bsr	p_member
+	tst.b	d0
+	beq	L1073
+	move.l	a0,-(a7)	; reset point option
+	bsr	p_index
+	tst.b	d0
+	beq	L1074
+L1076:	move.l	a0,-(a7)	; reset point repetition
+	bsr	p_index
+	tst.b	d0
+	beq	L1077
+	addq.l	#4,a7
+	bra	L1076
+L1077:	move.l	(a7)+,a0	; repetition finished
 	addq.l	#4,a7
 	bra	L1075
-L1076:	move.l	(a7)+,a0	; repetition finished
+L1074:	move.l	(a7)+,a0	; option skipped
+L1075:
 	addq.l	#4,a7
-	bra	L1074
-L1073:	move.l	(a7)+,a0	; option skipped
-L1074:
+	bra	L1072
+L1073:	move.l	(a7)+,a0	; repetition finished
 	addq.l	#4,a7
-	bra	L1071
-L1072:	move.l	(a7)+,a0	; repetition finished
-	addq.l	#4,a7
-	bra	L1066
-L1065:	move.l	(a7)+,a0	; option skipped
-L1066:
+	bra	L1067
+L1066:	move.l	(a7)+,a0	; option skipped
+L1067:
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1060:	move.l	(a7)+,a0	; rule failed, restore position
+L1061:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9753,19 +9771,19 @@ p_indirectTarget:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	cmpi.b	#$2A,(a0)	; '*'
-	bne	L1077
-	cmpi.b	#$3D,1(a0)	; Longest-Match '='
 	bne	L1078
-	bra	L1077	; reject shorter operator token
-L1078:
+	cmpi.b	#$3D,1(a0)	; Longest-Match '='
+	bne	L1079
+	bra	L1078	; reject shorter operator token
+L1079:
 	addq.l	#1,a0
 	bsr	p_factor
 	tst.b	d0
-	beq	L1077
+	beq	L1078
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1077:	move.l	(a7)+,a0	; rule failed, restore position
+L1078:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9776,71 +9794,71 @@ p_varRef:
 	bsr	ws
 	bsr	p_ident
 	tst.b	d0
-	beq	L1079
-	move.l	a0,-(a7)	; reset point option
-	bsr	p_index
-	tst.b	d0
 	beq	L1080
-L1082:	move.l	a0,-(a7)	; reset point repetition
+	move.l	a0,-(a7)	; reset point option
 	bsr	p_index
 	tst.b	d0
-	beq	L1083
-	addq.l	#4,a7
-	bra	L1082
-L1083:	move.l	(a7)+,a0	; repetition finished
-	addq.l	#4,a7
-	bra	L1081
-L1080:	move.l	(a7)+,a0	; option skipped
-L1081:
-	move.l	a0,-(a7)	; reset point option
-	bsr	p_member
+	beq	L1081
+L1083:	move.l	a0,-(a7)	; reset point repetition
+	bsr	p_index
 	tst.b	d0
 	beq	L1084
+	addq.l	#4,a7
+	bra	L1083
+L1084:	move.l	(a7)+,a0	; repetition finished
+	addq.l	#4,a7
+	bra	L1082
+L1081:	move.l	(a7)+,a0	; option skipped
+L1082:
 	move.l	a0,-(a7)	; reset point option
-	bsr	p_index
-	tst.b	d0
-	beq	L1086
-L1088:	move.l	a0,-(a7)	; reset point repetition
-	bsr	p_index
-	tst.b	d0
-	beq	L1089
-	addq.l	#4,a7
-	bra	L1088
-L1089:	move.l	(a7)+,a0	; repetition finished
-	addq.l	#4,a7
-	bra	L1087
-L1086:	move.l	(a7)+,a0	; option skipped
-L1087:
-L1090:	move.l	a0,-(a7)	; reset point repetition
 	bsr	p_member
 	tst.b	d0
-	beq	L1091
+	beq	L1085
 	move.l	a0,-(a7)	; reset point option
 	bsr	p_index
 	tst.b	d0
-	beq	L1092
-L1094:	move.l	a0,-(a7)	; reset point repetition
+	beq	L1087
+L1089:	move.l	a0,-(a7)	; reset point repetition
 	bsr	p_index
 	tst.b	d0
-	beq	L1095
+	beq	L1090
+	addq.l	#4,a7
+	bra	L1089
+L1090:	move.l	(a7)+,a0	; repetition finished
+	addq.l	#4,a7
+	bra	L1088
+L1087:	move.l	(a7)+,a0	; option skipped
+L1088:
+L1091:	move.l	a0,-(a7)	; reset point repetition
+	bsr	p_member
+	tst.b	d0
+	beq	L1092
+	move.l	a0,-(a7)	; reset point option
+	bsr	p_index
+	tst.b	d0
+	beq	L1093
+L1095:	move.l	a0,-(a7)	; reset point repetition
+	bsr	p_index
+	tst.b	d0
+	beq	L1096
+	addq.l	#4,a7
+	bra	L1095
+L1096:	move.l	(a7)+,a0	; repetition finished
 	addq.l	#4,a7
 	bra	L1094
-L1095:	move.l	(a7)+,a0	; repetition finished
+L1093:	move.l	(a7)+,a0	; option skipped
+L1094:
 	addq.l	#4,a7
-	bra	L1093
-L1092:	move.l	(a7)+,a0	; option skipped
-L1093:
+	bra	L1091
+L1092:	move.l	(a7)+,a0	; repetition finished
 	addq.l	#4,a7
-	bra	L1090
-L1091:	move.l	(a7)+,a0	; repetition finished
-	addq.l	#4,a7
-	bra	L1085
-L1084:	move.l	(a7)+,a0	; option skipped
-L1085:
+	bra	L1086
+L1085:	move.l	(a7)+,a0	; option skipped
+L1086:
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1079:	move.l	(a7)+,a0	; rule failed, restore position
+L1080:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -9850,27 +9868,12 @@ p_index:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	p_indexOpen
 	tst.b	d0
-	beq	L1096
+	beq	L1097
 	bsr	p_expr
 	tst.b	d0
-	beq	L1096
+	beq	L1097
 	bsr	ws
 	cmpi.b	#$5D,(a0)	; ']'
-	bne	L1096
-	addq.l	#1,a0
-	addq.l	#4,a7
-	moveq	#1,d0
-	rts
-L1096:	move.l	(a7)+,a0	; rule failed, restore position
-	moveq	#0,d0
-	rts
-
-;---------------------------------------------------------------------------
-; Rule: indexOpen
-p_indexOpen:
-	move.l	a0,-(a7)	; backtrack point of rule
-	bsr	ws
-	cmpi.b	#$5B,(a0)	; '['
 	bne	L1097
 	addq.l	#1,a0
 	addq.l	#4,a7
@@ -9881,38 +9884,13 @@ L1097:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
-; Rule: member
-p_member:
+; Rule: indexOpen
+p_indexOpen:
 	move.l	a0,-(a7)	; backtrack point of rule
-	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	ws
-	cmpi.b	#$2E,(a0)	; '.'
-	bne	L1100
-	cmpi.b	#$2E,1(a0)	; Longest-Match '.'
-	bne	L1101
-	cmpi.b	#$2E,2(a0)	; Longest-Match '.'
-	bne	L1101
-	bra	L1100	; reject shorter operator token
-L1101:
+	cmpi.b	#$5B,(a0)	; '['
+	bne	L1098
 	addq.l	#1,a0
-	bsr	p_fieldName
-	tst.b	d0
-	beq	L1100
-	bra	L1099
-L1100:	move.l	(a7),a0	; next alternative
-	bsr	ws
-	cmpi.b	#$2D,(a0)	; '-'
-	bne	L1102
-	cmpi.b	#$3E,1(a0)	; '>'
-	bne	L1102
-	addq.l	#2,a0
-	bsr	p_fieldName
-	tst.b	d0
-	beq	L1102
-	bra	L1099
-L1102:	move.l	(a7)+,a0	; choice failed
-	bra	L1098
-L1099:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
@@ -9921,23 +9899,48 @@ L1098:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
-; Rule: defName
-p_defName:
+; Rule: member
+p_member:
 	move.l	a0,-(a7)	; backtrack point of rule
+	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	ws
-	bsr	p_ident
+	cmpi.b	#$2E,(a0)	; '.'
+	bne	L1101
+	cmpi.b	#$2E,1(a0)	; Longest-Match '.'
+	bne	L1102
+	cmpi.b	#$2E,2(a0)	; Longest-Match '.'
+	bne	L1102
+	bra	L1101	; reject shorter operator token
+L1102:
+	addq.l	#1,a0
+	bsr	p_fieldName
+	tst.b	d0
+	beq	L1101
+	bra	L1100
+L1101:	move.l	(a7),a0	; next alternative
+	bsr	ws
+	cmpi.b	#$2D,(a0)	; '-'
+	bne	L1103
+	cmpi.b	#$3E,1(a0)	; '>'
+	bne	L1103
+	addq.l	#2,a0
+	bsr	p_fieldName
 	tst.b	d0
 	beq	L1103
+	bra	L1100
+L1103:	move.l	(a7)+,a0	; choice failed
+	bra	L1099
+L1100:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1103:	move.l	(a7)+,a0	; rule failed, restore position
+L1099:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
 ;---------------------------------------------------------------------------
-; Rule: paramName
-p_paramName:
+; Rule: defName
+p_defName:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	bsr	p_ident
@@ -9951,8 +9954,8 @@ L1104:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
-; Rule: localName
-p_localName:
+; Rule: paramName
+p_paramName:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	bsr	p_ident
@@ -9966,8 +9969,8 @@ L1105:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
-; Rule: globalName
-p_globalName:
+; Rule: localName
+p_localName:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	bsr	p_ident
@@ -9981,8 +9984,8 @@ L1106:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
-; Rule: funcName
-p_funcName:
+; Rule: globalName
+p_globalName:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	bsr	p_ident
@@ -9996,300 +9999,333 @@ L1107:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
+; Rule: funcName
+p_funcName:
+	move.l	a0,-(a7)	; backtrack point of rule
+	bsr	ws
+	bsr	p_ident
+	tst.b	d0
+	beq	L1108
+	addq.l	#4,a7
+	moveq	#1,d0
+	rts
+L1108:	move.l	(a7)+,a0	; rule failed, restore position
+	moveq	#0,d0
+	rts
+
+;---------------------------------------------------------------------------
 ; Rule: type
 p_type:
 	move.l	a0,-(a7)	; backtrack point of rule
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	ws
 	cmpi.b	#$75,(a0)	; 'u'
-	bne	L1110
+	bne	L1111
 	cmpi.b	#$6E,1(a0)	; 'n'
-	bne	L1110
+	bne	L1111
 	cmpi.b	#$73,2(a0)	; 's'
-	bne	L1110
+	bne	L1111
 	cmpi.b	#$69,3(a0)	; 'i'
-	bne	L1110
+	bne	L1111
 	cmpi.b	#$67,4(a0)	; 'g'
-	bne	L1110
+	bne	L1111
 	cmpi.b	#$6E,5(a0)	; 'n'
-	bne	L1110
+	bne	L1111
 	cmpi.b	#$65,6(a0)	; 'e'
-	bne	L1110
+	bne	L1111
 	cmpi.b	#$64,7(a0)	; 'd'
-	bne	L1110
+	bne	L1111
 	move.b	8(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1110	; word boundary violated
+	bne	L1111	; word boundary violated
 	addq.l	#8,a0
 	bsr	p_unsignedInt
 	tst.b	d0
-	beq	L1110
-	bra	L1109
-L1110:	move.l	(a7),a0	; next alternative
+	beq	L1111
+	bra	L1110
+L1111:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	cmpi.b	#$73,(a0)	; 's'
-	bne	L1111
+	bne	L1112
 	cmpi.b	#$69,1(a0)	; 'i'
-	bne	L1111
+	bne	L1112
 	cmpi.b	#$67,2(a0)	; 'g'
-	bne	L1111
+	bne	L1112
 	cmpi.b	#$6E,3(a0)	; 'n'
-	bne	L1111
+	bne	L1112
 	cmpi.b	#$65,4(a0)	; 'e'
-	bne	L1111
+	bne	L1112
 	cmpi.b	#$64,5(a0)	; 'd'
-	bne	L1111
+	bne	L1112
 	move.b	6(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1111	; word boundary violated
+	bne	L1112	; word boundary violated
 	addq.l	#6,a0
 	bsr	p_unsignedInt
 	tst.b	d0
-	beq	L1111
-	bra	L1109
-L1111:	move.l	(a7),a0	; next alternative
+	beq	L1112
+	bra	L1110
+L1112:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	cmpi.b	#$69,(a0)	; 'i'
-	bne	L1112
+	bne	L1113
 	cmpi.b	#$6E,1(a0)	; 'n'
-	bne	L1112
+	bne	L1113
 	cmpi.b	#$74,2(a0)	; 't'
-	bne	L1112
+	bne	L1113
 	move.b	3(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1112	; word boundary violated
+	bne	L1113	; word boundary violated
 	addq.l	#3,a0
-	bra	L1109
-L1112:	move.l	(a7),a0	; next alternative
+	bra	L1110
+L1113:	move.l	(a7),a0	; next alternative
 	bsr	p_longLongType
 	tst.b	d0
-	beq	L1113
-	bra	L1109
-L1113:	move.l	(a7),a0	; next alternative
+	beq	L1114
+	bra	L1110
+L1114:	move.l	(a7),a0	; next alternative
 	bsr	p_longDoubleType
 	tst.b	d0
-	beq	L1114
-	bra	L1109
-L1114:	move.l	(a7),a0	; next alternative
-	bsr	ws
-	cmpi.b	#$6C,(a0)	; 'l'
-	bne	L1115
-	cmpi.b	#$6F,1(a0)	; 'o'
-	bne	L1115
-	cmpi.b	#$6E,2(a0)	; 'n'
-	bne	L1115
-	cmpi.b	#$67,3(a0)	; 'g'
-	bne	L1115
-	move.b	4(a0),d1
-	bsr	idch
-	tst.b	d0
-	bne	L1115	; word boundary violated
-	addq.l	#4,a0
-	bra	L1109
+	beq	L1115
+	bra	L1110
 L1115:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$73,(a0)	; 's'
+	cmpi.b	#$6C,(a0)	; 'l'
 	bne	L1116
-	cmpi.b	#$68,1(a0)	; 'h'
+	cmpi.b	#$6F,1(a0)	; 'o'
 	bne	L1116
-	cmpi.b	#$6F,2(a0)	; 'o'
+	cmpi.b	#$6E,2(a0)	; 'n'
 	bne	L1116
-	cmpi.b	#$72,3(a0)	; 'r'
+	cmpi.b	#$67,3(a0)	; 'g'
 	bne	L1116
-	cmpi.b	#$74,4(a0)	; 't'
-	bne	L1116
-	move.b	5(a0),d1
+	move.b	4(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L1116	; word boundary violated
-	addq.l	#5,a0
-	bra	L1109
+	addq.l	#4,a0
+	bra	L1110
 L1116:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$63,(a0)	; 'c'
+	cmpi.b	#$73,(a0)	; 's'
 	bne	L1117
 	cmpi.b	#$68,1(a0)	; 'h'
 	bne	L1117
-	cmpi.b	#$61,2(a0)	; 'a'
+	cmpi.b	#$6F,2(a0)	; 'o'
 	bne	L1117
 	cmpi.b	#$72,3(a0)	; 'r'
 	bne	L1117
-	move.b	4(a0),d1
+	cmpi.b	#$74,4(a0)	; 't'
+	bne	L1117
+	move.b	5(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L1117	; word boundary violated
-	addq.l	#4,a0
-	bra	L1109
+	addq.l	#5,a0
+	bra	L1110
 L1117:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$62,(a0)	; 'b'
+	cmpi.b	#$63,(a0)	; 'c'
 	bne	L1118
-	cmpi.b	#$6F,1(a0)	; 'o'
+	cmpi.b	#$68,1(a0)	; 'h'
 	bne	L1118
-	cmpi.b	#$6F,2(a0)	; 'o'
+	cmpi.b	#$61,2(a0)	; 'a'
 	bne	L1118
-	cmpi.b	#$6C,3(a0)	; 'l'
+	cmpi.b	#$72,3(a0)	; 'r'
 	bne	L1118
 	move.b	4(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L1118	; word boundary violated
 	addq.l	#4,a0
-	bra	L1109
+	bra	L1110
 L1118:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$64,(a0)	; 'd'
+	cmpi.b	#$5F,(a0)	; '_'
 	bne	L1119
-	cmpi.b	#$6F,1(a0)	; 'o'
+	cmpi.b	#$42,1(a0)	; 'B'
 	bne	L1119
-	cmpi.b	#$75,2(a0)	; 'u'
+	cmpi.b	#$6F,2(a0)	; 'o'
 	bne	L1119
-	cmpi.b	#$62,3(a0)	; 'b'
+	cmpi.b	#$6F,3(a0)	; 'o'
 	bne	L1119
 	cmpi.b	#$6C,4(a0)	; 'l'
 	bne	L1119
-	cmpi.b	#$65,5(a0)	; 'e'
-	bne	L1119
-	move.b	6(a0),d1
+	move.b	5(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L1119	; word boundary violated
-	addq.l	#6,a0
-	bra	L1109
+	addq.l	#5,a0
+	bra	L1110
 L1119:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$66,(a0)	; 'f'
+	cmpi.b	#$62,(a0)	; 'b'
 	bne	L1120
-	cmpi.b	#$6C,1(a0)	; 'l'
+	cmpi.b	#$6F,1(a0)	; 'o'
 	bne	L1120
 	cmpi.b	#$6F,2(a0)	; 'o'
 	bne	L1120
-	cmpi.b	#$61,3(a0)	; 'a'
+	cmpi.b	#$6C,3(a0)	; 'l'
 	bne	L1120
-	cmpi.b	#$74,4(a0)	; 't'
-	bne	L1120
-	move.b	5(a0),d1
+	move.b	4(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L1120	; word boundary violated
-	addq.l	#5,a0
-	bra	L1109
+	addq.l	#4,a0
+	bra	L1110
 L1120:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$76,(a0)	; 'v'
+	cmpi.b	#$64,(a0)	; 'd'
 	bne	L1121
-	cmpi.b	#$61,1(a0)	; 'a'
+	cmpi.b	#$6F,1(a0)	; 'o'
 	bne	L1121
-	cmpi.b	#$5F,2(a0)	; '_'
+	cmpi.b	#$75,2(a0)	; 'u'
 	bne	L1121
-	cmpi.b	#$6C,3(a0)	; 'l'
+	cmpi.b	#$62,3(a0)	; 'b'
 	bne	L1121
-	cmpi.b	#$69,4(a0)	; 'i'
+	cmpi.b	#$6C,4(a0)	; 'l'
 	bne	L1121
-	cmpi.b	#$73,5(a0)	; 's'
+	cmpi.b	#$65,5(a0)	; 'e'
 	bne	L1121
-	cmpi.b	#$74,6(a0)	; 't'
-	bne	L1121
-	move.b	7(a0),d1
-	bsr	idch
-	tst.b	d0
-	bne	L1121	; word boundary violated
-	addq.l	#7,a0
-	bra	L1109
-L1121:	move.l	(a7),a0	; next alternative
-	bsr	ws
-	cmpi.b	#$73,(a0)	; 's'
-	bne	L1122
-	cmpi.b	#$74,1(a0)	; 't'
-	bne	L1122
-	cmpi.b	#$72,2(a0)	; 'r'
-	bne	L1122
-	cmpi.b	#$75,3(a0)	; 'u'
-	bne	L1122
-	cmpi.b	#$63,4(a0)	; 'c'
-	bne	L1122
-	cmpi.b	#$74,5(a0)	; 't'
-	bne	L1122
 	move.b	6(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1122	; word boundary violated
+	bne	L1121	; word boundary violated
 	addq.l	#6,a0
-	bsr	p_structTypeRef
-	tst.b	d0
-	beq	L1122
-	bra	L1109
-L1122:	move.l	(a7),a0	; next alternative
+	bra	L1110
+L1121:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$75,(a0)	; 'u'
-	bne	L1123
-	cmpi.b	#$6E,1(a0)	; 'n'
-	bne	L1123
-	cmpi.b	#$69,2(a0)	; 'i'
-	bne	L1123
-	cmpi.b	#$6F,3(a0)	; 'o'
-	bne	L1123
-	cmpi.b	#$6E,4(a0)	; 'n'
-	bne	L1123
+	cmpi.b	#$66,(a0)	; 'f'
+	bne	L1122
+	cmpi.b	#$6C,1(a0)	; 'l'
+	bne	L1122
+	cmpi.b	#$6F,2(a0)	; 'o'
+	bne	L1122
+	cmpi.b	#$61,3(a0)	; 'a'
+	bne	L1122
+	cmpi.b	#$74,4(a0)	; 't'
+	bne	L1122
 	move.b	5(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1123	; word boundary violated
+	bne	L1122	; word boundary violated
 	addq.l	#5,a0
-	bsr	p_unionTypeRef
+	bra	L1110
+L1122:	move.l	(a7),a0	; next alternative
+	bsr	ws
+	cmpi.b	#$76,(a0)	; 'v'
+	bne	L1123
+	cmpi.b	#$61,1(a0)	; 'a'
+	bne	L1123
+	cmpi.b	#$5F,2(a0)	; '_'
+	bne	L1123
+	cmpi.b	#$6C,3(a0)	; 'l'
+	bne	L1123
+	cmpi.b	#$69,4(a0)	; 'i'
+	bne	L1123
+	cmpi.b	#$73,5(a0)	; 's'
+	bne	L1123
+	cmpi.b	#$74,6(a0)	; 't'
+	bne	L1123
+	move.b	7(a0),d1
+	bsr	idch
 	tst.b	d0
-	beq	L1123
-	bra	L1109
+	bne	L1123	; word boundary violated
+	addq.l	#7,a0
+	bra	L1110
 L1123:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$65,(a0)	; 'e'
+	cmpi.b	#$73,(a0)	; 's'
 	bne	L1124
-	cmpi.b	#$6E,1(a0)	; 'n'
+	cmpi.b	#$74,1(a0)	; 't'
 	bne	L1124
-	cmpi.b	#$75,2(a0)	; 'u'
+	cmpi.b	#$72,2(a0)	; 'r'
 	bne	L1124
-	cmpi.b	#$6D,3(a0)	; 'm'
+	cmpi.b	#$75,3(a0)	; 'u'
 	bne	L1124
-	move.b	4(a0),d1
+	cmpi.b	#$63,4(a0)	; 'c'
+	bne	L1124
+	cmpi.b	#$74,5(a0)	; 't'
+	bne	L1124
+	move.b	6(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L1124	; word boundary violated
-	addq.l	#4,a0
-	bsr	p_enumTypeRef
+	addq.l	#6,a0
+	bsr	p_structTypeRef
 	tst.b	d0
 	beq	L1124
-	bra	L1109
+	bra	L1110
 L1124:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$76,(a0)	; 'v'
+	cmpi.b	#$75,(a0)	; 'u'
 	bne	L1125
-	cmpi.b	#$6F,1(a0)	; 'o'
+	cmpi.b	#$6E,1(a0)	; 'n'
 	bne	L1125
 	cmpi.b	#$69,2(a0)	; 'i'
 	bne	L1125
-	cmpi.b	#$64,3(a0)	; 'd'
+	cmpi.b	#$6F,3(a0)	; 'o'
 	bne	L1125
-	move.b	4(a0),d1
+	cmpi.b	#$6E,4(a0)	; 'n'
+	bne	L1125
+	move.b	5(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L1125	; word boundary violated
-	addq.l	#4,a0
-	bra	L1109
+	addq.l	#5,a0
+	bsr	p_unionTypeRef
+	tst.b	d0
+	beq	L1125
+	bra	L1110
 L1125:	move.l	(a7),a0	; next alternative
-	bsr	p_typedefRef
+	bsr	ws
+	cmpi.b	#$65,(a0)	; 'e'
+	bne	L1126
+	cmpi.b	#$6E,1(a0)	; 'n'
+	bne	L1126
+	cmpi.b	#$75,2(a0)	; 'u'
+	bne	L1126
+	cmpi.b	#$6D,3(a0)	; 'm'
+	bne	L1126
+	move.b	4(a0),d1
+	bsr	idch
+	tst.b	d0
+	bne	L1126	; word boundary violated
+	addq.l	#4,a0
+	bsr	p_enumTypeRef
 	tst.b	d0
 	beq	L1126
+	bra	L1110
+L1126:	move.l	(a7),a0	; next alternative
+	bsr	ws
+	cmpi.b	#$76,(a0)	; 'v'
+	bne	L1127
+	cmpi.b	#$6F,1(a0)	; 'o'
+	bne	L1127
+	cmpi.b	#$69,2(a0)	; 'i'
+	bne	L1127
+	cmpi.b	#$64,3(a0)	; 'd'
+	bne	L1127
+	move.b	4(a0),d1
+	bsr	idch
+	tst.b	d0
+	bne	L1127	; word boundary violated
+	addq.l	#4,a0
+	bra	L1110
+L1127:	move.l	(a7),a0	; next alternative
+	bsr	p_typedefRef
+	tst.b	d0
+	beq	L1128
+	bra	L1110
+L1128:	move.l	(a7)+,a0	; choice failed
 	bra	L1109
-L1126:	move.l	(a7)+,a0	; choice failed
-	bra	L1108
-L1109:	addq.l	#4,a7
+L1110:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1108:	move.l	(a7)+,a0	; rule failed, restore position
+L1109:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10299,40 +10335,40 @@ p_longDoubleType:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	cmpi.b	#$6C,(a0)	; 'l'
-	bne	L1127
+	bne	L1129
 	cmpi.b	#$6F,1(a0)	; 'o'
-	bne	L1127
+	bne	L1129
 	cmpi.b	#$6E,2(a0)	; 'n'
-	bne	L1127
+	bne	L1129
 	cmpi.b	#$67,3(a0)	; 'g'
-	bne	L1127
+	bne	L1129
 	move.b	4(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1127	; word boundary violated
+	bne	L1129	; word boundary violated
 	addq.l	#4,a0
 	bsr	ws
 	cmpi.b	#$64,(a0)	; 'd'
-	bne	L1127
+	bne	L1129
 	cmpi.b	#$6F,1(a0)	; 'o'
-	bne	L1127
+	bne	L1129
 	cmpi.b	#$75,2(a0)	; 'u'
-	bne	L1127
+	bne	L1129
 	cmpi.b	#$62,3(a0)	; 'b'
-	bne	L1127
+	bne	L1129
 	cmpi.b	#$6C,4(a0)	; 'l'
-	bne	L1127
+	bne	L1129
 	cmpi.b	#$65,5(a0)	; 'e'
-	bne	L1127
+	bne	L1129
 	move.b	6(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1127	; word boundary violated
+	bne	L1129	; word boundary violated
 	addq.l	#6,a0
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1127:	move.l	(a7)+,a0	; rule failed, restore position
+L1129:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10342,62 +10378,32 @@ p_longLongType:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	cmpi.b	#$6C,(a0)	; 'l'
-	bne	L1128
+	bne	L1130
 	cmpi.b	#$6F,1(a0)	; 'o'
-	bne	L1128
+	bne	L1130
 	cmpi.b	#$6E,2(a0)	; 'n'
-	bne	L1128
+	bne	L1130
 	cmpi.b	#$67,3(a0)	; 'g'
-	bne	L1128
+	bne	L1130
 	move.b	4(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1128	; word boundary violated
+	bne	L1130	; word boundary violated
 	addq.l	#4,a0
 	bsr	ws
 	cmpi.b	#$6C,(a0)	; 'l'
-	bne	L1128
+	bne	L1130
 	cmpi.b	#$6F,1(a0)	; 'o'
-	bne	L1128
+	bne	L1130
 	cmpi.b	#$6E,2(a0)	; 'n'
-	bne	L1128
+	bne	L1130
 	cmpi.b	#$67,3(a0)	; 'g'
-	bne	L1128
+	bne	L1130
 	move.b	4(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1128	; word boundary violated
+	bne	L1130	; word boundary violated
 	addq.l	#4,a0
-	addq.l	#4,a7
-	moveq	#1,d0
-	rts
-L1128:	move.l	(a7)+,a0	; rule failed, restore position
-	moveq	#0,d0
-	rts
-
-;---------------------------------------------------------------------------
-; Rule: unionTypeRef
-p_unionTypeRef:
-	move.l	a0,-(a7)	; backtrack point of rule
-	bsr	ws
-	bsr	p_ident
-	tst.b	d0
-	beq	L1129
-	addq.l	#4,a7
-	moveq	#1,d0
-	rts
-L1129:	move.l	(a7)+,a0	; rule failed, restore position
-	moveq	#0,d0
-	rts
-
-;---------------------------------------------------------------------------
-; Rule: structTypeRef
-p_structTypeRef:
-	move.l	a0,-(a7)	; backtrack point of rule
-	bsr	ws
-	bsr	p_ident
-	tst.b	d0
-	beq	L1130
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
@@ -10406,8 +10412,8 @@ L1130:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
-; Rule: enumTypeRef
-p_enumTypeRef:
+; Rule: unionTypeRef
+p_unionTypeRef:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	bsr	p_ident
@@ -10421,8 +10427,8 @@ L1131:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
-; Rule: typedefRef
-p_typedefRef:
+; Rule: structTypeRef
+p_structTypeRef:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	bsr	p_ident
@@ -10436,27 +10442,57 @@ L1132:	move.l	(a7)+,a0	; rule failed, restore position
 	rts
 
 ;---------------------------------------------------------------------------
-; Rule: pointerDecl
-p_pointerDecl:
+; Rule: enumTypeRef
+p_enumTypeRef:
 	move.l	a0,-(a7)	; backtrack point of rule
-L1134:	move.l	a0,-(a7)	; reset point repetition
-	bsr	p_pointerStar
+	bsr	ws
+	bsr	p_ident
 	tst.b	d0
-	beq	L1135
-L1136:	move.l	a0,-(a7)	; reset point repetition
-	bsr	p_ptrQualKw
-	tst.b	d0
-	beq	L1137
-	addq.l	#4,a7
-	bra	L1136
-L1137:	move.l	(a7)+,a0	; repetition finished
-	addq.l	#4,a7
-	bra	L1134
-L1135:	move.l	(a7)+,a0	; repetition finished
+	beq	L1133
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
 L1133:	move.l	(a7)+,a0	; rule failed, restore position
+	moveq	#0,d0
+	rts
+
+;---------------------------------------------------------------------------
+; Rule: typedefRef
+p_typedefRef:
+	move.l	a0,-(a7)	; backtrack point of rule
+	bsr	ws
+	bsr	p_ident
+	tst.b	d0
+	beq	L1134
+	addq.l	#4,a7
+	moveq	#1,d0
+	rts
+L1134:	move.l	(a7)+,a0	; rule failed, restore position
+	moveq	#0,d0
+	rts
+
+;---------------------------------------------------------------------------
+; Rule: pointerDecl
+p_pointerDecl:
+	move.l	a0,-(a7)	; backtrack point of rule
+L1136:	move.l	a0,-(a7)	; reset point repetition
+	bsr	p_pointerStar
+	tst.b	d0
+	beq	L1137
+L1138:	move.l	a0,-(a7)	; reset point repetition
+	bsr	p_ptrQualKw
+	tst.b	d0
+	beq	L1139
+	addq.l	#4,a7
+	bra	L1138
+L1139:	move.l	(a7)+,a0	; repetition finished
+	addq.l	#4,a7
+	bra	L1136
+L1137:	move.l	(a7)+,a0	; repetition finished
+	addq.l	#4,a7
+	moveq	#1,d0
+	rts
+L1135:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10466,16 +10502,16 @@ p_pointerStar:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	ws
 	cmpi.b	#$2A,(a0)	; '*'
-	bne	L1138
+	bne	L1140
 	cmpi.b	#$3D,1(a0)	; Longest-Match '='
-	bne	L1139
-	bra	L1138	; reject shorter operator token
-L1139:
+	bne	L1141
+	bra	L1140	; reject shorter operator token
+L1141:
 	addq.l	#1,a0
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1138:	move.l	(a7)+,a0	; rule failed, restore position
+L1140:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10486,76 +10522,76 @@ p_ptrQualKw:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	ws
 	cmpi.b	#$63,(a0)	; 'c'
-	bne	L1142
+	bne	L1144
 	cmpi.b	#$6F,1(a0)	; 'o'
-	bne	L1142
+	bne	L1144
 	cmpi.b	#$6E,2(a0)	; 'n'
-	bne	L1142
+	bne	L1144
 	cmpi.b	#$73,3(a0)	; 's'
-	bne	L1142
+	bne	L1144
 	cmpi.b	#$74,4(a0)	; 't'
-	bne	L1142
+	bne	L1144
 	move.b	5(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1142	; word boundary violated
+	bne	L1144	; word boundary violated
 	addq.l	#5,a0
-	bra	L1141
-L1142:	move.l	(a7),a0	; next alternative
+	bra	L1143
+L1144:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	cmpi.b	#$76,(a0)	; 'v'
-	bne	L1143
+	bne	L1145
 	cmpi.b	#$6F,1(a0)	; 'o'
-	bne	L1143
+	bne	L1145
 	cmpi.b	#$6C,2(a0)	; 'l'
-	bne	L1143
+	bne	L1145
 	cmpi.b	#$61,3(a0)	; 'a'
-	bne	L1143
+	bne	L1145
 	cmpi.b	#$74,4(a0)	; 't'
-	bne	L1143
+	bne	L1145
 	cmpi.b	#$69,5(a0)	; 'i'
-	bne	L1143
+	bne	L1145
 	cmpi.b	#$6C,6(a0)	; 'l'
-	bne	L1143
+	bne	L1145
 	cmpi.b	#$65,7(a0)	; 'e'
-	bne	L1143
+	bne	L1145
 	move.b	8(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1143	; word boundary violated
+	bne	L1145	; word boundary violated
 	addq.l	#8,a0
-	bra	L1141
-L1143:	move.l	(a7),a0	; next alternative
+	bra	L1143
+L1145:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	cmpi.b	#$72,(a0)	; 'r'
-	bne	L1144
+	bne	L1146
 	cmpi.b	#$65,1(a0)	; 'e'
-	bne	L1144
+	bne	L1146
 	cmpi.b	#$73,2(a0)	; 's'
-	bne	L1144
+	bne	L1146
 	cmpi.b	#$74,3(a0)	; 't'
-	bne	L1144
+	bne	L1146
 	cmpi.b	#$72,4(a0)	; 'r'
-	bne	L1144
+	bne	L1146
 	cmpi.b	#$69,5(a0)	; 'i'
-	bne	L1144
+	bne	L1146
 	cmpi.b	#$63,6(a0)	; 'c'
-	bne	L1144
+	bne	L1146
 	cmpi.b	#$74,7(a0)	; 't'
-	bne	L1144
+	bne	L1146
 	move.b	8(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1144	; word boundary violated
+	bne	L1146	; word boundary violated
 	addq.l	#8,a0
-	bra	L1141
-L1144:	move.l	(a7)+,a0	; choice failed
-	bra	L1140
-L1141:	addq.l	#4,a7
+	bra	L1143
+L1146:	move.l	(a7)+,a0	; choice failed
+	bra	L1142
+L1143:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1140:	move.l	(a7)+,a0	; rule failed, restore position
+L1142:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10566,74 +10602,74 @@ p_unsignedInt:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	ws
 	cmpi.b	#$69,(a0)	; 'i'
-	bne	L1147
+	bne	L1149
 	cmpi.b	#$6E,1(a0)	; 'n'
-	bne	L1147
+	bne	L1149
 	cmpi.b	#$74,2(a0)	; 't'
-	bne	L1147
+	bne	L1149
 	move.b	3(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1147	; word boundary violated
-	addq.l	#3,a0
-	bra	L1146
-L1147:	move.l	(a7),a0	; next alternative
-	bsr	ws
-	cmpi.b	#$63,(a0)	; 'c'
-	bne	L1148
-	cmpi.b	#$68,1(a0)	; 'h'
-	bne	L1148
-	cmpi.b	#$61,2(a0)	; 'a'
-	bne	L1148
-	cmpi.b	#$72,3(a0)	; 'r'
-	bne	L1148
-	move.b	4(a0),d1
-	bsr	idch
-	tst.b	d0
-	bne	L1148	; word boundary violated
-	addq.l	#4,a0
-	bra	L1146
-L1148:	move.l	(a7),a0	; next alternative
-	bsr	ws
-	cmpi.b	#$6C,(a0)	; 'l'
-	bne	L1149
-	cmpi.b	#$6F,1(a0)	; 'o'
-	bne	L1149
-	cmpi.b	#$6E,2(a0)	; 'n'
-	bne	L1149
-	cmpi.b	#$67,3(a0)	; 'g'
-	bne	L1149
-	move.b	4(a0),d1
-	bsr	idch
-	tst.b	d0
 	bne	L1149	; word boundary violated
-	addq.l	#4,a0
-	bra	L1146
+	addq.l	#3,a0
+	bra	L1148
 L1149:	move.l	(a7),a0	; next alternative
 	bsr	ws
-	cmpi.b	#$73,(a0)	; 's'
+	cmpi.b	#$63,(a0)	; 'c'
 	bne	L1150
 	cmpi.b	#$68,1(a0)	; 'h'
 	bne	L1150
-	cmpi.b	#$6F,2(a0)	; 'o'
+	cmpi.b	#$61,2(a0)	; 'a'
 	bne	L1150
 	cmpi.b	#$72,3(a0)	; 'r'
 	bne	L1150
-	cmpi.b	#$74,4(a0)	; 't'
-	bne	L1150
-	move.b	5(a0),d1
+	move.b	4(a0),d1
 	bsr	idch
 	tst.b	d0
 	bne	L1150	; word boundary violated
+	addq.l	#4,a0
+	bra	L1148
+L1150:	move.l	(a7),a0	; next alternative
+	bsr	ws
+	cmpi.b	#$6C,(a0)	; 'l'
+	bne	L1151
+	cmpi.b	#$6F,1(a0)	; 'o'
+	bne	L1151
+	cmpi.b	#$6E,2(a0)	; 'n'
+	bne	L1151
+	cmpi.b	#$67,3(a0)	; 'g'
+	bne	L1151
+	move.b	4(a0),d1
+	bsr	idch
+	tst.b	d0
+	bne	L1151	; word boundary violated
+	addq.l	#4,a0
+	bra	L1148
+L1151:	move.l	(a7),a0	; next alternative
+	bsr	ws
+	cmpi.b	#$73,(a0)	; 's'
+	bne	L1152
+	cmpi.b	#$68,1(a0)	; 'h'
+	bne	L1152
+	cmpi.b	#$6F,2(a0)	; 'o'
+	bne	L1152
+	cmpi.b	#$72,3(a0)	; 'r'
+	bne	L1152
+	cmpi.b	#$74,4(a0)	; 't'
+	bne	L1152
+	move.b	5(a0),d1
+	bsr	idch
+	tst.b	d0
+	bne	L1152	; word boundary violated
 	addq.l	#5,a0
-	bra	L1146
-L1150:	move.l	(a7)+,a0	; choice failed
-	bra	L1145
-L1146:	addq.l	#4,a7
+	bra	L1148
+L1152:	move.l	(a7)+,a0	; choice failed
+	bra	L1147
+L1148:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1145:	move.l	(a7)+,a0	; rule failed, restore position
+L1147:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10644,44 +10680,44 @@ p_boolLit:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	ws
 	cmpi.b	#$74,(a0)	; 't'
-	bne	L1153
+	bne	L1155
 	cmpi.b	#$72,1(a0)	; 'r'
-	bne	L1153
+	bne	L1155
 	cmpi.b	#$75,2(a0)	; 'u'
-	bne	L1153
+	bne	L1155
 	cmpi.b	#$65,3(a0)	; 'e'
-	bne	L1153
+	bne	L1155
 	move.b	4(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1153	; word boundary violated
+	bne	L1155	; word boundary violated
 	addq.l	#4,a0
-	bra	L1152
-L1153:	move.l	(a7),a0	; next alternative
+	bra	L1154
+L1155:	move.l	(a7),a0	; next alternative
 	bsr	ws
 	cmpi.b	#$66,(a0)	; 'f'
-	bne	L1154
+	bne	L1156
 	cmpi.b	#$61,1(a0)	; 'a'
-	bne	L1154
+	bne	L1156
 	cmpi.b	#$6C,2(a0)	; 'l'
-	bne	L1154
+	bne	L1156
 	cmpi.b	#$73,3(a0)	; 's'
-	bne	L1154
+	bne	L1156
 	cmpi.b	#$65,4(a0)	; 'e'
-	bne	L1154
+	bne	L1156
 	move.b	5(a0),d1
 	bsr	idch
 	tst.b	d0
-	bne	L1154	; word boundary violated
+	bne	L1156	; word boundary violated
 	addq.l	#5,a0
-	bra	L1152
-L1154:	move.l	(a7)+,a0	; choice failed
-	bra	L1151
-L1152:	addq.l	#4,a7
+	bra	L1154
+L1156:	move.l	(a7)+,a0	; choice failed
+	bra	L1153
+L1154:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1151:	move.l	(a7)+,a0	; rule failed, restore position
+L1153:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10691,28 +10727,28 @@ p_ident:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	p_letter
 	tst.b	d0
-	beq	L1155
-L1156:	move.l	a0,-(a7)	; reset point repetition
+	beq	L1157
+L1158:	move.l	a0,-(a7)	; reset point repetition
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	p_letter
 	tst.b	d0
-	beq	L1159
-	bra	L1158
-L1159:	move.l	(a7),a0	; next alternative
+	beq	L1161
+	bra	L1160
+L1161:	move.l	(a7),a0	; next alternative
 	bsr	p_digit
 	tst.b	d0
-	beq	L1160
-	bra	L1158
-L1160:	move.l	(a7)+,a0	; choice failed
-	bra	L1157
-L1158:	addq.l	#4,a7
+	beq	L1162
+	bra	L1160
+L1162:	move.l	(a7)+,a0	; choice failed
+	bra	L1159
+L1160:	addq.l	#4,a7
 	addq.l	#4,a7
-	bra	L1156
-L1157:	move.l	(a7)+,a0	; repetition finished
+	bra	L1158
+L1159:	move.l	(a7)+,a0	; repetition finished
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1155:	move.l	(a7)+,a0	; rule failed, restore position
+L1157:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10723,28 +10759,28 @@ p_number:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	p_hexNumber
 	tst.b	d0
-	beq	L1163
-	bra	L1162
-L1163:	move.l	(a7),a0	; next alternative
+	beq	L1165
+	bra	L1164
+L1165:	move.l	(a7),a0	; next alternative
 	bsr	p_decNumber
 	tst.b	d0
-	beq	L1164
-	bra	L1162
-L1164:	move.l	(a7)+,a0	; choice failed
-	bra	L1161
-L1162:	addq.l	#4,a7
+	beq	L1166
+	bra	L1164
+L1166:	move.l	(a7)+,a0	; choice failed
+	bra	L1163
+L1164:	addq.l	#4,a7
 	move.l	a0,-(a7)	; reset point option
 	bsr	p_integerSuffix
 	tst.b	d0
-	beq	L1165
+	beq	L1167
 	addq.l	#4,a7
-	bra	L1166
-L1165:	move.l	(a7)+,a0	; option skipped
-L1166:
+	bra	L1168
+L1167:	move.l	(a7)+,a0	; option skipped
+L1168:
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1161:	move.l	(a7)+,a0	; rule failed, restore position
+L1163:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10754,123 +10790,123 @@ p_integerSuffix:
 	move.l	a0,-(a7)	; backtrack point of rule
 	move.l	a0,-(a7)	; backtrack point of choice
 	cmpi.b	#$75,(a0)	; 'u'
-	bne	L1169
+	bne	L1171
 	addq.l	#1,a0
-	cmpi.b	#$6C,(a0)	; 'l'
-	bne	L1169
-	addq.l	#1,a0
-	cmpi.b	#$6C,(a0)	; 'l'
-	bne	L1169
-	addq.l	#1,a0
-	bra	L1168
-L1169:	move.l	(a7),a0	; next alternative
-	cmpi.b	#$55,(a0)	; 'U'
-	bne	L1170
-	addq.l	#1,a0
-	cmpi.b	#$4C,(a0)	; 'L'
-	bne	L1170
-	addq.l	#1,a0
-	cmpi.b	#$4C,(a0)	; 'L'
-	bne	L1170
-	addq.l	#1,a0
-	bra	L1168
-L1170:	move.l	(a7),a0	; next alternative
 	cmpi.b	#$6C,(a0)	; 'l'
 	bne	L1171
 	addq.l	#1,a0
 	cmpi.b	#$6C,(a0)	; 'l'
 	bne	L1171
 	addq.l	#1,a0
-	cmpi.b	#$75,(a0)	; 'u'
-	bne	L1171
-	addq.l	#1,a0
-	bra	L1168
+	bra	L1170
 L1171:	move.l	(a7),a0	; next alternative
-	cmpi.b	#$4C,(a0)	; 'L'
-	bne	L1172
-	addq.l	#1,a0
-	cmpi.b	#$4C,(a0)	; 'L'
-	bne	L1172
-	addq.l	#1,a0
 	cmpi.b	#$55,(a0)	; 'U'
 	bne	L1172
 	addq.l	#1,a0
-	bra	L1168
+	cmpi.b	#$4C,(a0)	; 'L'
+	bne	L1172
+	addq.l	#1,a0
+	cmpi.b	#$4C,(a0)	; 'L'
+	bne	L1172
+	addq.l	#1,a0
+	bra	L1170
 L1172:	move.l	(a7),a0	; next alternative
+	cmpi.b	#$6C,(a0)	; 'l'
+	bne	L1173
+	addq.l	#1,a0
+	cmpi.b	#$6C,(a0)	; 'l'
+	bne	L1173
+	addq.l	#1,a0
 	cmpi.b	#$75,(a0)	; 'u'
 	bne	L1173
 	addq.l	#1,a0
-	cmpi.b	#$6C,(a0)	; 'l'
-	bne	L1173
-	addq.l	#1,a0
-	bra	L1168
+	bra	L1170
 L1173:	move.l	(a7),a0	; next alternative
+	cmpi.b	#$4C,(a0)	; 'L'
+	bne	L1174
+	addq.l	#1,a0
+	cmpi.b	#$4C,(a0)	; 'L'
+	bne	L1174
+	addq.l	#1,a0
 	cmpi.b	#$55,(a0)	; 'U'
 	bne	L1174
 	addq.l	#1,a0
-	cmpi.b	#$4C,(a0)	; 'L'
-	bne	L1174
-	addq.l	#1,a0
-	bra	L1168
+	bra	L1170
 L1174:	move.l	(a7),a0	; next alternative
-	cmpi.b	#$6C,(a0)	; 'l'
+	cmpi.b	#$75,(a0)	; 'u'
 	bne	L1175
 	addq.l	#1,a0
 	cmpi.b	#$6C,(a0)	; 'l'
 	bne	L1175
 	addq.l	#1,a0
-	bra	L1168
+	bra	L1170
 L1175:	move.l	(a7),a0	; next alternative
-	cmpi.b	#$4C,(a0)	; 'L'
+	cmpi.b	#$55,(a0)	; 'U'
 	bne	L1176
 	addq.l	#1,a0
 	cmpi.b	#$4C,(a0)	; 'L'
 	bne	L1176
 	addq.l	#1,a0
-	bra	L1168
+	bra	L1170
 L1176:	move.l	(a7),a0	; next alternative
 	cmpi.b	#$6C,(a0)	; 'l'
 	bne	L1177
 	addq.l	#1,a0
-	cmpi.b	#$75,(a0)	; 'u'
+	cmpi.b	#$6C,(a0)	; 'l'
 	bne	L1177
 	addq.l	#1,a0
-	bra	L1168
+	bra	L1170
 L1177:	move.l	(a7),a0	; next alternative
 	cmpi.b	#$4C,(a0)	; 'L'
 	bne	L1178
 	addq.l	#1,a0
-	cmpi.b	#$55,(a0)	; 'U'
+	cmpi.b	#$4C,(a0)	; 'L'
 	bne	L1178
 	addq.l	#1,a0
-	bra	L1168
+	bra	L1170
 L1178:	move.l	(a7),a0	; next alternative
+	cmpi.b	#$6C,(a0)	; 'l'
+	bne	L1179
+	addq.l	#1,a0
 	cmpi.b	#$75,(a0)	; 'u'
 	bne	L1179
 	addq.l	#1,a0
-	bra	L1168
+	bra	L1170
 L1179:	move.l	(a7),a0	; next alternative
+	cmpi.b	#$4C,(a0)	; 'L'
+	bne	L1180
+	addq.l	#1,a0
 	cmpi.b	#$55,(a0)	; 'U'
 	bne	L1180
 	addq.l	#1,a0
-	bra	L1168
+	bra	L1170
 L1180:	move.l	(a7),a0	; next alternative
-	cmpi.b	#$6C,(a0)	; 'l'
+	cmpi.b	#$75,(a0)	; 'u'
 	bne	L1181
 	addq.l	#1,a0
-	bra	L1168
+	bra	L1170
 L1181:	move.l	(a7),a0	; next alternative
-	cmpi.b	#$4C,(a0)	; 'L'
+	cmpi.b	#$55,(a0)	; 'U'
 	bne	L1182
 	addq.l	#1,a0
-	bra	L1168
-L1182:	move.l	(a7)+,a0	; choice failed
-	bra	L1167
-L1168:	addq.l	#4,a7
+	bra	L1170
+L1182:	move.l	(a7),a0	; next alternative
+	cmpi.b	#$6C,(a0)	; 'l'
+	bne	L1183
+	addq.l	#1,a0
+	bra	L1170
+L1183:	move.l	(a7),a0	; next alternative
+	cmpi.b	#$4C,(a0)	; 'L'
+	bne	L1184
+	addq.l	#1,a0
+	bra	L1170
+L1184:	move.l	(a7)+,a0	; choice failed
+	bra	L1169
+L1170:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1167:	move.l	(a7)+,a0	; rule failed, restore position
+L1169:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10879,25 +10915,25 @@ L1167:	move.l	(a7)+,a0	; rule failed, restore position
 p_hexNumber:
 	move.l	a0,-(a7)	; backtrack point of rule
 	cmpi.b	#$30,(a0)	; '0'
-	bne	L1183
+	bne	L1185
 	addq.l	#1,a0
 	bsr	p_hexMark
 	tst.b	d0
-	beq	L1183
-	bsr	p_hexDigit
-	tst.b	d0
-	beq	L1183
-L1184:	move.l	a0,-(a7)	; reset point repetition
+	beq	L1185
 	bsr	p_hexDigit
 	tst.b	d0
 	beq	L1185
+L1186:	move.l	a0,-(a7)	; reset point repetition
+	bsr	p_hexDigit
+	tst.b	d0
+	beq	L1187
 	addq.l	#4,a7
-	bra	L1184
-L1185:	move.l	(a7)+,a0	; repetition finished
+	bra	L1186
+L1187:	move.l	(a7)+,a0	; repetition finished
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1183:	move.l	(a7)+,a0	; rule failed, restore position
+L1185:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10907,21 +10943,21 @@ p_hexMark:
 	move.l	a0,-(a7)	; backtrack point of rule
 	move.l	a0,-(a7)	; backtrack point of choice
 	cmpi.b	#$78,(a0)	; 'x'
-	bne	L1188
+	bne	L1190
 	addq.l	#1,a0
-	bra	L1187
-L1188:	move.l	(a7),a0	; next alternative
+	bra	L1189
+L1190:	move.l	(a7),a0	; next alternative
 	cmpi.b	#$58,(a0)	; 'X'
-	bne	L1189
+	bne	L1191
 	addq.l	#1,a0
-	bra	L1187
-L1189:	move.l	(a7)+,a0	; choice failed
-	bra	L1186
-L1187:	addq.l	#4,a7
+	bra	L1189
+L1191:	move.l	(a7)+,a0	; choice failed
+	bra	L1188
+L1189:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1186:	move.l	(a7)+,a0	; rule failed, restore position
+L1188:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10932,31 +10968,31 @@ p_hexDigit:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	p_digit
 	tst.b	d0
-	beq	L1192
-	bra	L1191
-L1192:	move.l	(a7),a0	; next alternative
+	beq	L1194
+	bra	L1193
+L1194:	move.l	(a7),a0	; next alternative
 	move.b	(a0),d1
 	cmpi.b	#$61,d1	; 'a'
-	blo	L1193
+	blo	L1195
 	cmpi.b	#$66,d1	; 'f'
-	bhi	L1193
+	bhi	L1195
 	addq.l	#1,a0
-	bra	L1191
-L1193:	move.l	(a7),a0	; next alternative
+	bra	L1193
+L1195:	move.l	(a7),a0	; next alternative
 	move.b	(a0),d1
 	cmpi.b	#$41,d1	; 'A'
-	blo	L1194
+	blo	L1196
 	cmpi.b	#$46,d1	; 'F'
-	bhi	L1194
+	bhi	L1196
 	addq.l	#1,a0
-	bra	L1191
-L1194:	move.l	(a7)+,a0	; choice failed
-	bra	L1190
-L1191:	addq.l	#4,a7
+	bra	L1193
+L1196:	move.l	(a7)+,a0	; choice failed
+	bra	L1192
+L1193:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1190:	move.l	(a7)+,a0	; rule failed, restore position
+L1192:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10966,18 +11002,18 @@ p_decNumber:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	p_digit
 	tst.b	d0
-	beq	L1195
-L1196:	move.l	a0,-(a7)	; reset point repetition
+	beq	L1197
+L1198:	move.l	a0,-(a7)	; reset point repetition
 	bsr	p_digit
 	tst.b	d0
-	beq	L1197
+	beq	L1199
 	addq.l	#4,a7
-	bra	L1196
-L1197:	move.l	(a7)+,a0	; repetition finished
+	bra	L1198
+L1199:	move.l	(a7)+,a0	; repetition finished
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1195:	move.l	(a7)+,a0	; rule failed, restore position
+L1197:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -10987,21 +11023,21 @@ p_floatLit:
 	move.l	a0,-(a7)	; backtrack point of rule
 	bsr	p_digit
 	tst.b	d0
-	beq	L1198
-L1199:	move.l	a0,-(a7)	; reset point repetition
+	beq	L1200
+L1201:	move.l	a0,-(a7)	; reset point repetition
 	bsr	p_digit
+	tst.b	d0
+	beq	L1202
+	addq.l	#4,a7
+	bra	L1201
+L1202:	move.l	(a7)+,a0	; repetition finished
+	bsr	p_floatTail
 	tst.b	d0
 	beq	L1200
 	addq.l	#4,a7
-	bra	L1199
-L1200:	move.l	(a7)+,a0	; repetition finished
-	bsr	p_floatTail
-	tst.b	d0
-	beq	L1198
-	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1198:	move.l	(a7)+,a0	; rule failed, restore position
+L1200:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -11012,20 +11048,20 @@ p_floatTail:
 	move.l	a0,-(a7)	; backtrack point of choice
 	bsr	p_floatDotTail
 	tst.b	d0
-	beq	L1203
-	bra	L1202
-L1203:	move.l	(a7),a0	; next alternative
+	beq	L1205
+	bra	L1204
+L1205:	move.l	(a7),a0	; next alternative
 	bsr	p_floatExp
 	tst.b	d0
-	beq	L1204
-	bra	L1202
-L1204:	move.l	(a7)+,a0	; choice failed
-	bra	L1201
-L1202:	addq.l	#4,a7
+	beq	L1206
+	bra	L1204
+L1206:	move.l	(a7)+,a0	; choice failed
+	bra	L1203
+L1204:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1201:	move.l	(a7)+,a0	; rule failed, restore position
+L1203:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -11034,27 +11070,27 @@ L1201:	move.l	(a7)+,a0	; rule failed, restore position
 p_floatDotTail:
 	move.l	a0,-(a7)	; backtrack point of rule
 	cmpi.b	#$2E,(a0)	; '.'
-	bne	L1205
+	bne	L1207
 	addq.l	#1,a0
-L1206:	move.l	a0,-(a7)	; reset point repetition
+L1208:	move.l	a0,-(a7)	; reset point repetition
 	bsr	p_digit
 	tst.b	d0
-	beq	L1207
+	beq	L1209
 	addq.l	#4,a7
-	bra	L1206
-L1207:	move.l	(a7)+,a0	; repetition finished
+	bra	L1208
+L1209:	move.l	(a7)+,a0	; repetition finished
 	move.l	a0,-(a7)	; reset point option
 	bsr	p_floatExp
 	tst.b	d0
-	beq	L1208
+	beq	L1210
 	addq.l	#4,a7
-	bra	L1209
-L1208:	move.l	(a7)+,a0	; option skipped
-L1209:
+	bra	L1211
+L1210:	move.l	(a7)+,a0	; option skipped
+L1211:
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1205:	move.l	(a7)+,a0	; rule failed, restore position
+L1207:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -11064,39 +11100,39 @@ p_floatExp:
 	move.l	a0,-(a7)	; backtrack point of rule
 	move.l	a0,-(a7)	; backtrack point of choice
 	cmpi.b	#$65,(a0)	; 'e'
-	bne	L1212
+	bne	L1214
 	addq.l	#1,a0
-	bra	L1211
-L1212:	move.l	(a7),a0	; next alternative
+	bra	L1213
+L1214:	move.l	(a7),a0	; next alternative
 	cmpi.b	#$45,(a0)	; 'E'
-	bne	L1213
+	bne	L1215
 	addq.l	#1,a0
-	bra	L1211
-L1213:	move.l	(a7)+,a0	; choice failed
-	bra	L1210
-L1211:	addq.l	#4,a7
+	bra	L1213
+L1215:	move.l	(a7)+,a0	; choice failed
+	bra	L1212
+L1213:	addq.l	#4,a7
 	move.l	a0,-(a7)	; reset point option
 	bsr	p_floatExpSign
 	tst.b	d0
-	beq	L1214
+	beq	L1216
 	addq.l	#4,a7
-	bra	L1215
-L1214:	move.l	(a7)+,a0	; option skipped
-L1215:
+	bra	L1217
+L1216:	move.l	(a7)+,a0	; option skipped
+L1217:
 	bsr	p_digit
 	tst.b	d0
-	beq	L1210
-L1216:	move.l	a0,-(a7)	; reset point repetition
+	beq	L1212
+L1218:	move.l	a0,-(a7)	; reset point repetition
 	bsr	p_digit
 	tst.b	d0
-	beq	L1217
+	beq	L1219
 	addq.l	#4,a7
-	bra	L1216
-L1217:	move.l	(a7)+,a0	; repetition finished
+	bra	L1218
+L1219:	move.l	(a7)+,a0	; repetition finished
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1210:	move.l	(a7)+,a0	; rule failed, restore position
+L1212:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -11106,21 +11142,21 @@ p_floatExpSign:
 	move.l	a0,-(a7)	; backtrack point of rule
 	move.l	a0,-(a7)	; backtrack point of choice
 	cmpi.b	#$2B,(a0)	; '+'
-	bne	L1220
+	bne	L1222
 	addq.l	#1,a0
-	bra	L1219
-L1220:	move.l	(a7),a0	; next alternative
+	bra	L1221
+L1222:	move.l	(a7),a0	; next alternative
 	cmpi.b	#$2D,(a0)	; '-'
-	bne	L1221
+	bne	L1223
 	addq.l	#1,a0
-	bra	L1219
-L1221:	move.l	(a7)+,a0	; choice failed
-	bra	L1218
-L1219:	addq.l	#4,a7
+	bra	L1221
+L1223:	move.l	(a7)+,a0	; choice failed
+	bra	L1220
+L1221:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1218:	move.l	(a7)+,a0	; rule failed, restore position
+L1220:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -11131,31 +11167,31 @@ p_letter:
 	move.l	a0,-(a7)	; backtrack point of choice
 	move.b	(a0),d1
 	cmpi.b	#$61,d1	; 'a'
-	blo	L1224
+	blo	L1226
 	cmpi.b	#$7A,d1	; 'z'
-	bhi	L1224
+	bhi	L1226
 	addq.l	#1,a0
-	bra	L1223
-L1224:	move.l	(a7),a0	; next alternative
+	bra	L1225
+L1226:	move.l	(a7),a0	; next alternative
 	move.b	(a0),d1
 	cmpi.b	#$41,d1	; 'A'
-	blo	L1225
+	blo	L1227
 	cmpi.b	#$5A,d1	; 'Z'
-	bhi	L1225
+	bhi	L1227
 	addq.l	#1,a0
-	bra	L1223
-L1225:	move.l	(a7),a0	; next alternative
+	bra	L1225
+L1227:	move.l	(a7),a0	; next alternative
 	cmpi.b	#$5F,(a0)	; '_'
-	bne	L1226
+	bne	L1228
 	addq.l	#1,a0
-	bra	L1223
-L1226:	move.l	(a7)+,a0	; choice failed
-	bra	L1222
-L1223:	addq.l	#4,a7
+	bra	L1225
+L1228:	move.l	(a7)+,a0	; choice failed
+	bra	L1224
+L1225:	addq.l	#4,a7
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1222:	move.l	(a7)+,a0	; rule failed, restore position
+L1224:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 
@@ -11165,14 +11201,14 @@ p_digit:
 	move.l	a0,-(a7)	; backtrack point of rule
 	move.b	(a0),d1
 	cmpi.b	#$30,d1	; '0'
-	blo	L1227
+	blo	L1229
 	cmpi.b	#$39,d1	; '9'
-	bhi	L1227
+	bhi	L1229
 	addq.l	#1,a0
 	addq.l	#4,a7
 	moveq	#1,d0
 	rts
-L1227:	move.l	(a7)+,a0	; rule failed, restore position
+L1229:	move.l	(a7)+,a0	; rule failed, restore position
 	moveq	#0,d0
 	rts
 

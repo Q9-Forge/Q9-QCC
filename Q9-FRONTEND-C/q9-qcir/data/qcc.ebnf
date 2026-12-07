@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.61
+ * Version:     0.62
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -61,6 +61,7 @@
  *         |     | the ARM64 guest)                                                         |
  * 26-12-07| 0.60| C99 inline function specifier and restrict pointer qualifier             | isa
  * 26-12-07| 0.61| C99 __func__ is resolved as a const function-name array                  | lucy
+ * 26-12-07| 0.62| C99 _Bool spelling and stdbool type support                            | lucy
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -1096,7 +1097,7 @@ sizeofType = sizeofBaseType pointerDecl .
    "(long long)x" as a cast already went through the full "type" rule --
    two independent copies of the same type list, the same class of error as
    when double was added ("the type text is read in several places"). */
-sizeofBaseType = "unsigned" unsignedInt | "int" | longLongType | "long" | "char" | "short" | "bool" | "double" | "float" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" .
+sizeofBaseType = "unsigned" unsignedInt | "int" | longLongType | "long" | "char" | "short" | "_Bool" | "bool" | "double" | "float" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" .
 sizeofVarName = { "*" } ident .
 /* sizeof on a string literal is a constant char array size including the
    terminating null byte. A rule of its own carrying an action instead of
@@ -1122,6 +1123,7 @@ castQualKw = "const" | "volatile" .
 castOperand = sizeofExpr
           | vaArgExpr
           | castExpr
+          | negFactor
           | preIncDec
           | postIncDec
           | parenOpen commaExpr parenClose
@@ -1134,8 +1136,7 @@ castOperand = sizeofExpr
           | charLit
           | floatLit
           | number
-          | stringLit [ postfixIndex ]
-          | negFactor .
+          | stringLit [ postfixIndex ] .
 
 /* "(*p)++" -- increment THROUGH a pointer. An alternative of its own,
    because the operand here is not a bare identifier. The actions recognize
@@ -1260,7 +1261,7 @@ funcName  = ident .
    to the user, as C89 3.7 requires). Comes BEFORE typedefRef so that it
    does not count as a typedef name (the same pattern as longLongType before
    "long"). */
-type      = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType | longDoubleType | "long" | "short" | "char" | "bool" | "double" | "float" | "va_list" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" | typedefRef .
+type      = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType | longDoubleType | "long" | "short" | "char" | "_Bool" | "bool" | "double" | "float" | "va_list" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" | typedefRef .
 /* "signed" (2026-09-16): failed SILENTLY. It shares unsignedInt with
    "unsigned" -- the rule describes the following words
    (char/short/int/long), not the sign; only the action tells them apart. A
