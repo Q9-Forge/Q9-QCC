@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.35
+# Version:     0.36
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -20,6 +20,7 @@
 # 26-12-07| 0.33| C99 __func__ function-name array smoke cases                               | lucy
 # 26-12-07| 0.34| C99 _Bool size, normalization, promotion and stdbool preprocessing cases   | lucy
 # 26-12-07| 0.35| C99 _Bool casts after unary minus, dereference and address expressions   | lucy
+# 26-12-07| 0.36| C99 for-init declarations and block-scope smoke cases                   | lucy
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -94,6 +95,12 @@ test: $(TARGET)
 	@grep -q '^NEG$$' $(BUILD)/bool-cast-ambiguous.ir
 	@grep -q '^PCMPNE$$' $(BUILD)/bool-cast-ambiguous.ir
 	@grep -q '^OK$$' $(BUILD)/bool-cast-ambiguous.ir
+	@$(TARGET) 'typedef int Idx; int main(){ int sum=0; for(int i=0,j=10;i<3;i++,j--) sum+=i+j; for(int i=0;i<2;i++) sum+=i; for(int i=0;i<2;i++) for(int j=0;j<2;j++) sum+=i*10+j; for(const char *p="abc";*p;p++) sum+=*p; for(Idx k=0;k<2;k++) sum+=k; return sum; }' > $(BUILD)/for-decl.ir
+	@grep -q '^OK$$' $(BUILD)/for-decl.ir
+	@$(TARGET) 'int main(){ int i=99; int sum=0; for(int i=0;i<3;i++) sum+=i; putint(sum); putint(i); }' > $(BUILD)/for-decl-scope.ir
+	@grep -q '^OK$$' $(BUILD)/for-decl-scope.ir
+	@if $(TARGET) 'int main(){ for(int k=0;k<2;k++) {} return k; }' > $(BUILD)/for-decl-outside.ir 2> $(BUILD)/for-decl-outside.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/for-decl-outside.ir
 	@$(TARGET) 'int __func__; int main(){ return 0; }' > $(BUILD)/func-name-global.ir
 	@! grep -q '^GARRAY __str' $(BUILD)/func-name-global.ir
 	@grep -q '^OK$$' $(BUILD)/func-name-global.ir

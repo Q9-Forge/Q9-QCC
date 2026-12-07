@@ -526,7 +526,9 @@
 
  <forClose>                       = ")" .
 
- <forInit>                        = <forInitItem> { <forComma> <forInitItem> } .
+ <forInit>                        = <forDecl> | <forInitItem> { <forComma> <forInitItem> } .
+
+ <forDecl>                         = [ <constKw> ] [ <volatileKw> ] <type> <varDeclarator> { "," <varDeclarator> } .
 
  <forInitItem>                    = <target> <assignop> <expr> 
                                   | <postIncDec> 
@@ -4170,6 +4172,8 @@ static int  tcLocalConst[MAX_LOCALS];        /* 1 = declared with "const" (also 
 static int  tcLocalDead[MAX_LOCALS];         /* 1 = slot belongs to a block that has been left */
 static int  tcScopeMark[MAX_BLOCK_DEPTH];    /* tcLocalCount when entering block N */
 static int  tcScopeDepth = 0;
+static int  tcForScopeMark[MAX_BLOCK_DEPTH];
+static int  tcForScopeDepth = 0;
 static char tcGlobalNames[MAX_GLOBALS][32];   /* global variables of the program */
 static int  tcGlobalCount = 0;
 static TCType tcGlobalTypes[MAX_GLOBALS];
@@ -13148,6 +13152,8 @@ void tc_forbegin(const char* start, const char* end) {
 	endLabel = tcNextLabel++;
 	bodyLabel = tcNextLabel++;
 	tcPushCtrl('f', condLabel, stepLabel, endLabel, bodyLabel);
+	if (tcForScopeDepth < MAX_BLOCK_DEPTH) tcForScopeMark[tcForScopeDepth++] = tcLocalCount;
+	else { tcErrAt(start); fprintf(stderr, "for loops nested too deeply\n"); actionErrors++; }
 }
 END
 ROUTINE C tc_forsep1
@@ -13220,6 +13226,7 @@ void tc_forend(const char* start, const char* end) {
 	if (!tcNeedCtrl('f')) return;
 	printf("JMP L%d\nLABEL L%d\n", tcCtrlCont[tcCtrlDepth - 1], tcCtrlEnd[tcCtrlDepth - 1]);
 	tcCtrlDepth--;
+	if (tcForScopeDepth > 0) { int mark = tcForScopeMark[--tcForScopeDepth]; int i; for (i = mark; i < tcLocalCount; i++) tcLocalDead[i] = 1; }
 }
 END
 ROUTINE C tc_dobegin
