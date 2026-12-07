@@ -2418,6 +2418,19 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 		else echo "FAIL  qcc: negative array designator not reported"; tcfail=1; fail=1; fi
 		if build/qcc_p 'int bad3[3] = { 1, , 2 }; int main(){ return 0; }' 2>&1 | grep -q '^SEMERR$'; then :
 		else echo "FAIL  qcc: double comma in initializer list not reported"; tcfail=1; fail=1; fi
+		# C99 struct designated initializers (.field = val) (2026-12-07)
+		tc_check 'struct P { int x; int y; }; int main(){ struct P p = { .y = 20, .x = 10, }; putint(p.x); putint(p.y); }' '10\n20'
+		tc_check 'struct S { int a; int b; int c; }; int main(){ struct S s = { .b = 7 }; putint(s.a); putint(s.b); putint(s.c); }' '0\n7\n0'
+		tc_check 'struct S { int a; int b; int c; }; int main(){ struct S t = { .b = 2, 3 }; putint(t.a); putint(t.b); putint(t.c); }' '0\n2\n3'
+		tc_check 'struct P { int x; int y; }; int main(){ struct P q = { .x = 1, .x = 9 }; putint(q.x); putint(q.y); }' '9\n0'
+		tc_check 'struct Item { const char *name; int val; }; struct Item g = { .val = 42, .name = "ok", }; int main(){ const char *s = g.name; putint(g.val); putint(s[0]); putint(s[1]); }' '42\n111\n107'
+		tc_check 'struct Item { const char *name; int val; }; int main(){ struct Item it = { .val = 42, .name = "ok", }; const char *s = it.name; putint(it.val); putint(s[0]); putint(s[1]); }' '42\n111\n107'
+		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = { .nope = 1 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: unknown field designator not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int main(){ int a[2] = { .x = 1 }; return a[0]; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: field designator on array not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = { [0] = 1 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: array designator on struct not reported"; tcfail=1; fail=1; fi
 		[ $tcfail -eq 0 ] && echo "ok    qcc: $tccount programs incl. pointers, for/do-while/break/continue, structs (mixed field types, anonymous in typedef, array fields incl. direct p.field[i] indexing, pointer fields incl. direct indexing THROUGH them, arrays of structs incl. arr[i].field and ptr[i].field, global struct variables/arrays/pointers)/typedef/enum, sizeof/++/--/switch/casts/const/static (incl. non-constant runtime initializer)/pointee constness/void/void*/multi-dimensional arrays (up to TC_MAXDIMS)/extern/string literals (incl. array initializers and direct indexing) -> qccvm correct"
 	else
 		echo "FAIL  qcc: build/qcc/qcc_p.c does not compile"; fail=1
