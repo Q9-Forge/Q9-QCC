@@ -5,7 +5,7 @@
  *              optimizer, the assembler and the linker as one configurable pipeline, either on a
  *              development host or natively on Q9.
  * Owner:       afoe / cla
- * Version:     0.37
+ * Version:     0.38
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -37,6 +37,7 @@
  *         |     | docs/PLAN_REGISTER_ABI.md); without it the backend call is unchanged     |
  * 26-12-06| 0.37| --regabi removed: the register convention is the only 68k mode of qir68k | cla
  *         |     | (step 8 of docs/PLAN_REGISTER_ABI.md)                                    |
+ * 26-12-07| 0.38| -ansi and -std=c89/c90/c99 are passed to qcpp (__STDC_VERSION__)         | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -407,6 +408,8 @@ static void usage(const char *name)
 	printf("  -o FILE, -o=FILE output file (module default: output.mod next to the C file)\n");
 	printf("  --stack SIZE     module stack size (default: 8K), e.g. 512K\n");
 	printf("  --largedata      large data model for big programs\n");
+	printf("  -ansi, -std=c89  set __STDC__ in the preprocessor\n");
+	printf("  -std=c99         also set __STDC_VERSION__ to 199901L\n");
 	printf("  -E               preprocess only\n  -S               generate assembly only\n  -c               generate object file only\n");
 	printf("  --no-optimizer   skip the optimizer\n");
 	printf("  --help, --version\n");
@@ -648,6 +651,13 @@ int main(int argc, char **argv)
                 if (i + 1 >= argc) { fprintf(stderr, "qcc: preprocessor option needs a value\n"); return 2; }
                 cpp_options[cpp_count++] = argv[++i];
             }
+            continue;
+        }
+        /* Language level: qcpp sets __STDC__ and, with c99, __STDC_VERSION__. */
+        if (strcmp(argv[i], "-ansi") == 0 || strcmp(argv[i], "-std=c89") == 0 ||
+            strcmp(argv[i], "-std=c90") == 0 || strcmp(argv[i], "-std=c99") == 0) {
+            if (cpp_count >= 62) { fprintf(stderr, "qcc: too many preprocessor options\n"); return 2; }
+            cpp_options[cpp_count++] = argv[i];
             continue;
         }
 		if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) { usage(argv[0]); return 0; }

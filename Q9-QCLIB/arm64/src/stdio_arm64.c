@@ -6,7 +6,7 @@
  *              Q9-OS ARM64 I/O system calls (Q9A_I_OPEN, Q9A_I_CREATE, Q9A_I_READ, Q9A_I_WRITE,
  *              Q9A_I_SEEK, Q9A_I_CLOSE).
  * Owner:       afoe / cla
- * Version:     0.16
+ * Version:     0.17
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -22,6 +22,7 @@
  *         |     | va_arg (AAPCS64 va_list), no raw-slot workaround (KNOWN_BUGS 33)         |
  * 26-12-05| 0.15| vfprintf, vprintf, vsprintf                                              | cla
  * 26-12-07| 0.16| Add bounded snprintf and vsnprintf output                         | lucy
+ * 26-12-07| 0.17| q9_va_copy for the C99 va_copy of stdarg.h                               | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
@@ -972,4 +973,34 @@ int vsprintf(char *buf, const char *fmt, va_list ap) {
  *-------------------------------------------------------------------------------------------------*/
 int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
 	return q9a_vformat(NULL, buf, size, fmt, ap);
+}
+
+/* Copy blocks of va_copy (stdarg.h). A va_list is the address of an AAPCS64 va_list block
+   (__stack, __gr_top, __vr_top: 8 bytes each; __gr_offs, __vr_offs: 4 bytes each), which
+   va_arg advances in place, so a copy needs a block of its own. The blocks are used in turn;
+   Q9_VA_COPIES in stdarg.h names their number. */
+#define Q9A_VA_BLOCK_BYTES 32
+#define Q9A_VA_COPIES      16
+static char q9a_va_blocks[512];   /* Q9A_VA_COPIES * Q9A_VA_BLOCK_BYTES */
+static int q9a_va_next;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9_va_copy
+ * Description: Copy a va_list for the C99 va_copy: the AAPCS64 block is copied into the next copy
+ *              block; both lists then advance independently.
+ * Parameter:   va_list src                           list to copy (address of its block)
+ * Return:      va_list                               address of the copy
+ *-------------------------------------------------------------------------------------------------*/
+va_list q9_va_copy(va_list src) {
+	char *from;
+	char *to;
+	va_list dst;
+
+	memcpy(&from, &src, sizeof(from));
+	to = &q9a_va_blocks[q9a_va_next * Q9A_VA_BLOCK_BYTES];
+	q9a_va_next = q9a_va_next + 1;
+	if (q9a_va_next >= Q9A_VA_COPIES) q9a_va_next = 0;
+	memcpy(to, from, Q9A_VA_BLOCK_BYTES);
+	memcpy(&dst, &to, sizeof(dst));
+	return dst;
 }

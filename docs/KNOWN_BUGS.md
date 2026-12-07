@@ -34,6 +34,8 @@ entries stay **silent**.
 | 32 | `long long` and `double` parameters and results go through globals | `static int f(long long v)` in two object files of one program | 68k/x86 only (Q9-ARM64 passes them by value since LP64): duplicate global symbol `__llArg_0` (also `__dblArg_N`, `__llRet`); the globals also make such functions non-reentrant. Workaround: pass a pointer | reported |
 | 34 | Address constant in an initializer | `int *p = &v;`, `int *q = &t[1];`, `int *r = t;`, `fnptr f = add;` | Q9-ARM64: supported for a single global pointer since 2026-12-05; still open in array and structure initializers. 68k/x86: message "address constant in an initializer is only supported on Q9-ARM64 in this version" | reported |
 | 37 | Array of pointers indexed twice | `const char *u[2] = {"a", "b"}; u[1][0]` | message "array is not two-dimensional"; workaround `const char *v = u[1]; v[0]` | reported |
+| 38 | `long long` argument of an extern call (68k, x86) | `printf("%lld\n", v);`, `extern long long f(long long); f(v);` | `CALLEXT` gives the argument the width 4 instead of 8 (`CALLEXT printf 5 1 44484`), so the 68k back end moves the wrong cells and the stack no longer balances. The library works around it: `stdlib.h` declares `llabs`/`strtoll` without `extern` (QCC's own convention), and `Q9-QCLIB/68k/tests/c99.c` checks `%lld` through `vsnprintf` with a cell array (2026-12-07) | **silent** |
+| 39 | `unsigned int` widened to 64 bits (Q9-ARM64) | `size_t z = 4000000000U;`, `uint64_t q = u;` with `unsigned int u` | `I2Q` extends with the sign: 0xFFFFFFFFEE6B2800 instead of 4000000000; a zero extension is needed (2026-12-07) | **silent** |
 
 ## Notes
 

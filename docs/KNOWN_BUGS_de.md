@@ -34,6 +34,8 @@ deshalb bleiben diese Einträge **still**.
 | 32 | `long long`- und `double`-Parameter und -Ergebnisse laufen über globale Variablen | `static int f(long long v)` in zwei Objektdateien eines Programms | nur noch 68k/x86 (Q9-ARM64 übergibt sie seit LP64 als Wert): doppeltes globales Symbol `__llArg_0` (auch `__dblArg_N`, `__llRet`); die Globals machen solche Funktionen außerdem nicht wiedereintrittsfähig. Umweg: Zeiger übergeben | gemeldet |
 | 34 | Adresskonstante in einer Initialisierung | `int *p = &v;`, `int *q = &t[1];`, `int *r = t;`, `fnptr f = add;` | Q9-ARM64: für einen einzelnen globalen Zeiger seit 05.12.2026 unterstützt; in Feld- und Struktur-Initialisierungen noch offen. 68k/x86: Meldung „address constant in an initializer is only supported on Q9-ARM64 in this version“ | gemeldet |
 | 37 | Zeiger-Feld doppelt indiziert | `const char *u[2] = {"a", "b"}; u[1][0]` | Meldung „array is not two-dimensional“; Umweg `const char *v = u[1]; v[0]` | gemeldet |
+| 38 | `long long`-Argument eines externen Aufrufs (68k, x86) | `printf("%lld\n", v);`, `extern long long f(long long); f(v);` | `CALLEXT` gibt dem Argument die Breite 4 statt 8 (`CALLEXT printf 5 1 44484`), das 68k-Backend verschiebt dadurch die falschen Zellen und der Stack stimmt nicht mehr. Die Bibliothek umgeht es: `stdlib.h` deklariert `llabs`/`strtoll` ohne `extern` (QCCs eigene Konvention), und `Q9-QCLIB/68k/tests/c99.c` prüft `%lld` über `vsnprintf` mit einem Zellenfeld (2026-12-07) | **still** |
+| 39 | `unsigned int` auf 64 Bit erweitert (Q9-ARM64) | `size_t z = 4000000000U;`, `uint64_t q = u;` mit `unsigned int u` | `I2Q` erweitert mit Vorzeichen: 0xFFFFFFFFEE6B2800 statt 4000000000; nötig ist eine Null-Erweiterung (2026-12-07) | **still** |
 
 ## Hinweise
 

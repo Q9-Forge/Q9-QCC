@@ -6,7 +6,7 @@
  *              extension and the Q9 directives #defos, #defmodul, #org and #section. Usage: qcpp
  *              [options] <input.c> <output.i>
  * Owner:       afoe / cla
- * Version:     0.23
+ * Version:     0.24
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -24,6 +24,9 @@
  * 26-12-05| 0.21| Allocate source text and interned strings in reusable 4 KiB blocks       | luc
  * 26-12-05| 0.22| Use 8 KiB blocks for tokens up to 8192 bytes                         | luc
  * 26-12-07| 0.23| Support C99 variadic macros                                           | lucy
+ * 26-12-07| 0.24| -std=c99 (__STDC_VERSION__ 199901L), -std=c89/c90 as -ansi, _Pragma    | ada
+ *         |     | operator, placemarkers for empty ## operands, no empty line after a     |
+ *         |     | macro at the end of a line                                               |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* --------------------------------------------------------------- libc ---- */
@@ -150,6 +153,9 @@ static int TK_OTHER = 6;
 static int TK_NL = 7;
 static int TK_ENDMAC = 8;
 static int TK_ARGEND = 9;
+/* Placemarker of an empty ## operand (C99 6.10.3.3); it exists only inside
+   substitute() and never reaches the token stream. */
+static int TK_PLACE = 10;
 
 /* Current token. */
 static int tkKind;
@@ -190,6 +196,7 @@ static int textFile;   /* pool index of "__FILE__" etc., set in setupBuiltins */
 static int textLine;
 static int textDefined;
 static int textEndasm;
+static int textPragmaOp;    /* "_Pragma" (C99 6.10.9). */
 
 /* =========================================================== Characters === */
 /*-------------------------------------------------------------------------------------------------
@@ -1494,6 +1501,7 @@ static void substitute(int m, int nargs, int line, int file, int leadWs)
 		if (kind == TK_PUNCT && poolEq(text, "##") && exTop > exBase &&
 		    i + 1 < bn) {
 			int rt;
+			int rk;
 			int last;
 
 			i++;
@@ -1522,20 +1530,31 @@ static void substitute(int m, int nargs, int line, int file, int leadWs)
 					continue;
 				}
 				if (myLen[p] == 0) {
-					continue;   /* Empty argument: append nothing. */
+					/* Empty right operand: the left operand stays as it
+					   is, a placemarker included (C99 6.10.3.3). */
+					continue;
 				}
 				rt = agText[myAt[p]];
+				rk = agKind[myAt[p]];
+			} else {
+				rk = mtKind[bi + i];
 			}
 			last = exTop - 1;
-			exText[last] = pasteText(exText[last], rt);
-			if (!pasteCheck(exText[last]))
-				fatal("## does not yield a single token: ",
-				      poolAt(exText[last]));
-			exKind[last] = TK_OTHER;
-			if (isAlphaCh(poolByte(exText[last])))
-				exKind[last] = TK_ID;
-			else if (isDigitCh(poolByte(exText[last])))
-				exKind[last] = TK_NUM;
+			if (exKind[last] == TK_PLACE) {
+				/* Placemarker ## token yields the token unchanged. */
+				exKind[last] = rk;
+				exText[last] = rt;
+			} else {
+				exText[last] = pasteText(exText[last], rt);
+				if (!pasteCheck(exText[last]))
+					fatal("## does not yield a single token: ",
+					      poolAt(exText[last]));
+				exKind[last] = TK_OTHER;
+				if (isAlphaCh(poolByte(exText[last])))
+					exKind[last] = TK_ID;
+				else if (isDigitCh(poolByte(exText[last])))
+					exKind[last] = TK_NUM;
+			}
 			if (p >= 0) {
 				/* Append the remaining argument tokens. */
 				for (k = 1; k < myLen[p]; k++) {
@@ -1566,6 +1585,17 @@ static void substitute(int m, int nargs, int line, int file, int leadWs)
 			if (pasteNext) {
 				at = myAt[p];
 				cnt = myLen[p];
+				if (cnt == 0) {
+					/* Empty left operand of ##: keep a placemarker so
+					   that the paste does not reach the token before. */
+					if (exTop >= EX_MAX)
+						fatal("expansion buffer full (EX_MAX)", "");
+					exKind[exTop] = TK_PLACE;
+					exText[exTop] = intern("");
+					exWs[exTop] = ws;
+					exTop++;
+					continue;
+				}
 			} else {
 				at = prescanArg(myAt[p], myLen[p], line, file);
 				cnt = preLen;
@@ -1592,6 +1622,23 @@ static void substitute(int m, int nargs, int line, int file, int leadWs)
 	}
 
 	agTop = saveAg;
+
+	/* Drop the placemarkers that remained after all pastes. A dropped
+	   marker hands its leading white space to the next token. */
+	k = exBase;
+	ws = 0;
+	for (i = exBase; i < exTop; i++) {
+		if (exKind[i] == TK_PLACE) {
+			ws = ws | exWs[i];
+			continue;
+		}
+		exKind[k] = exKind[i];
+		exText[k] = exText[i];
+		exWs[k] = exWs[i] | ws;
+		ws = 0;
+		k++;
+	}
+	exTop = k;
 
 	/* Push the end marker first so it is read last. The macro remains locked
 	   while its replacement is in the token stream (C89 3.8.3.4). */
@@ -3226,6 +3273,132 @@ static void doPragma(void)
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    nextPragmaTok
+ * Description: Reads the next expanded token of a _Pragma operator; line ends between its parts
+ *              are skipped.
+ * Parameter:   none
+ * Return:      void                                  Nothing; updates the current token
+ *-------------------------------------------------------------------------------------------------*/
+static void nextPragmaTok(void)
+{
+	while (1) {
+		nextExpanded();
+		if (tkKind != TK_NL)
+			return;
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    doPragmaOp
+ * Description: Handles the C99 _Pragma operator (6.10.9) after the _Pragma name has been read:
+ *              takes "( string-literal )", removes the string quoting and treats the content
+ *              like the rest of a #pragma line. The pragma is emitted on a line of its own.
+ * Parameter:   none
+ * Return:      void                                  Nothing
+ *-------------------------------------------------------------------------------------------------*/
+static void doPragmaOp(void)
+{
+	int line;
+	int file;
+	int i;
+	int n;
+	int k;
+	int st;
+	int en;
+	int str;
+	int cur;
+	const char *s;
+
+	line = tkLine;
+	file = tkFile;
+	nextPragmaTok();
+	if (tkKind != TK_PUNCT || !poolEq(tkText, "("))
+		fatal("_Pragma requires ( string-literal )", "");
+	nextPragmaTok();
+	/* The lexer reads the prefix of a wide literal L"..." as a name of its
+	   own; the content is the same for the pragma. */
+	if (tkKind == TK_ID && poolEq(tkText, "L"))
+		nextPragmaTok();
+	if (tkKind != TK_STR)
+		fatal("_Pragma requires ( string-literal )", "");
+	str = tkText;
+	nextPragmaTok();
+	if (tkKind != TK_PUNCT || !poolEq(tkText, ")"))
+		fatal("_Pragma requires ( string-literal )", "");
+
+	/* Reading ")" used lxTmp, so destringize only now. */
+	s = poolAt(str);
+	k = strLen(s);
+	/* Destringize: drop the quotes (and an L prefix should one be part of
+	   the token), turn \" into " and
+	   \\ into \ (C99 6.10.9). */
+	st = 0;
+	if (s[0] == 'L')
+		st = 1;
+	st++;
+	en = k - 1;
+	n = 0;
+	for (i = st; i < en; i++) {
+		if (s[i] == 92 && i + 1 < en && (s[i + 1] == '"' || s[i + 1] == 92))
+			i++;
+		n = lexAppend(n, s[i]);
+	}
+	lxTmp[n] = 0;
+
+	/* Skip leading and trailing blanks of the content. */
+	st = 0;
+	while (st < n && (lxTmp[st] == ' ' || lxTmp[st] == 9))
+		st++;
+	while (n > st && (lxTmp[n - 1] == ' ' || lxTmp[n - 1] == 9))
+		n--;
+	lxTmp[n] = 0;
+
+	/* "once" behaves as in #pragma once. */
+	if (n - st == 4 && lxTmp[st] == 'o' && lxTmp[st + 1] == 'n' &&
+	    lxTmp[st + 2] == 'c' && lxTmp[st + 3] == 'e') {
+		flOnce[file] = 1;
+		return;
+	}
+
+	/* Bring the output to the source line of the operator first, as
+	   outTok() does, so that the pragma keeps its place in the line count. */
+	if (file != lastFile) {
+		if (optLines)
+			outLineMarker(file, line);
+		else if (!atOutBOL)
+			outCh(10);
+		lastFile = file;
+		lastLine = line;
+	} else if (line > lastLine) {
+		k = line - lastLine;
+		if (optMin && k > 1)
+			k = 1;
+		for (i = 0; i < k; i++)
+			outCh(10);
+		lastLine = line;
+	}
+	/* cur counts the source line that the current output line stands for:
+	   the pragma takes one line of its own, plus one more when it starts in
+	   the middle of a line. */
+	cur = lastLine;
+	if (!atOutBOL) {
+		outCh(10);
+		cur++;
+	}
+	outStr("#pragma");
+	if (n > st) {
+		outCh(' ');
+		outStr(&lxTmp[st]);
+	}
+	outCh(10);
+	lastLine = cur + 1;
+	/* With -lines, let the next token emit a fresh marker; the pragma
+	   line shifts the following text otherwise. */
+	if (optLines)
+		lastFile = -1;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    doPassthroughDir
  * Description: Emits a passthrough directive line to output for downstream compiler stages.
  * Parameter:   const char *keyword                   Canonical lowercase directive keyword
@@ -3613,7 +3786,8 @@ static void directive(void)
 /*-------------------------------------------------------------------------------------------------
  * Function:    setupBuiltins
  * Description: Initializes predefined macros and fixed date/time values.
- * Parameter:   int wantAnsi                          Enables __STDC__
+ * Parameter:   int wantAnsi                          Enables __STDC__; 99 also defines
+ *                                                    __STDC_VERSION__ as 199901L
  *              int noPredef                          Disables target defaults
  *              int dateText                          Replacement date and time strings
  *              int timeText                          Replacement date and time strings
@@ -3627,6 +3801,7 @@ static void setupBuiltins(int wantAnsi, int noPredef, int dateText, int timeText
 	textLine = intern("__LINE__");
 	textDefined = intern("defined");
 	textEndasm = intern("endasm");
+	textPragmaOp = intern("_Pragma");
 
 	defineMacro(textFile, 0, 0, 0, 0, 0, 1);
 	defineMacro(textLine, 0, 0, 0, 0, 0, 2);
@@ -3670,6 +3845,14 @@ static void setupBuiltins(int wantAnsi, int noPredef, int dateText, int timeText
 		mtWs[mtTop] = 0;
 		mtTop++;
 		defineMacro(intern("__STDC__"), 0, 0, 0, at, 1, 0);
+	}
+	if (wantAnsi == 99) {
+		at = mtTop;
+		mtKind[mtTop] = TK_NUM;
+		mtText[mtTop] = intern("199901L");
+		mtWs[mtTop] = 0;
+		mtTop++;
+		defineMacro(intern("__STDC_VERSION__"), 0, 0, 0, at, 1, 0);
 	}
 }
 
@@ -3803,6 +3986,8 @@ static void usage(void)
 	printf("  -I<directory>      search path for #include\n");
 	printf("  -ansi              set __STDC__ to 1 (system headers then provide\n");
 	printf("                     prototypes instead of K&R declarations)\n");
+	printf("  -std=c89, -std=c90 same as -ansi\n");
+	printf("  -std=c99           as -ansi, plus __STDC_VERSION__ 199901L\n");
 	printf("  -nopredef          do not predefine the target macros\n");
 	printf("  -lines             emit #line markers\n");
 	printf("  -min               do not fill skipped lines\n");
@@ -3929,8 +4114,13 @@ int main(int argc, char **argv)
 			timeText = internN(lxTmp, n);
 			continue;
 		}
-		if (argEq(a, "-ansi")) {
+		if (argEq(a, "-ansi") || argEq(a, "-std=c89") ||
+		    argEq(a, "-std=c90")) {
 			wantAnsi = 1;
+			continue;
+		}
+		if (argEq(a, "-std=c99")) {
+			wantAnsi = 99;
 			continue;
 		}
 		if (argEq(a, "-nopredef")) {
@@ -3957,6 +4147,9 @@ int main(int argc, char **argv)
 		if (argStarts(a, "-ftime=") > 0)
 			continue;
 		if (argEq(a, "-ansi") || argEq(a, "-nopredef"))
+			continue;
+		if (argEq(a, "-std=c89") || argEq(a, "-std=c90") ||
+		    argEq(a, "-std=c99"))
 			continue;
 		if (argEq(a, "-lines")) {
 			optLines = 1;
@@ -4066,6 +4259,17 @@ int main(int argc, char **argv)
 			continue;
 		pbPushCur();
 		nextExpanded();
+		if (tkKind == TK_NL || tkKind == TK_EOF) {
+			/* The end marker of a macro at the end of a line was read
+			   first; hand the line end back to the loop instead of
+			   emitting it as a token, which added an empty line. */
+			pbPushCur();
+			continue;
+		}
+		if (tkKind == TK_ID && tkText == textPragmaOp) {
+			doPragmaOp();
+			continue;
+		}
 		outTok();
 	}
 

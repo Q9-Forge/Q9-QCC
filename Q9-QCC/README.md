@@ -28,6 +28,10 @@ qcpp -> .i -> qcir -> .ir -> qir68k -> .s68k -> qo68k (optional) -> qr68k -> .r 
 the assembly output and the object file. `--dry-run` only shows the pipeline,
 `--print-config` the effective configuration.
 
+`-I`, `-D` and `-U` go to the preprocessor, and so do `-ansi`, `-std=c89`,
+`-std=c90` (they set `__STDC__`) and `-std=c99` (also `__STDC_VERSION__` as
+`199901L`).
+
 ## Configuration
 
 `qcc` reads the first configuration it finds: `$QCC_CONFIG`,
