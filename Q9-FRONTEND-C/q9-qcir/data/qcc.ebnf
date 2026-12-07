@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.59
+ * Version:     0.60
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -59,6 +59,7 @@
  * 26-12-05| 0.59| LP64: argument and return buffers of structures rounded up to 8 bytes    | cla
  *         |     | (aligned x-register loads; a 4-byte structure by value crashed qcir in   |
  *         |     | the ARM64 guest)                                                         |
+ * 26-12-07| 0.60| C99 inline function specifier and restrict pointer qualifier             | isa
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -191,7 +192,7 @@ syscallArchetype = "CALL_D" | "CALL_DA" | "CALL_FORK" .
 /* "extern const char *f(void);" (2026-12-01) failed silently: the
    qualifiers before the return type are read and dropped, as in funcHead
    (retConstKw/volatileKw carry no action). */
-externDecl      = "extern" [ retConstKw ] [ volatileKw ] type pointerDecl externName externParams ";" .
+externDecl      = "extern" [ inlineKw ] [ retConstKw ] [ volatileKw ] type pointerDecl externName externParams ";" .
 externName      = ident .
 /* "(void)" needs the same two-alternative form as funcParams (see there)
    -- an alternation whose second branch starts with an optional group does
@@ -483,7 +484,11 @@ protoEnd      = ";" .
    tcPendingConst -- the flag is consumed only by the next parameter or
    local and would wrongly force constness there. Return constness has no
    meaning in QCC anyway. */
-funcHead  = [ staticKw ] [ modulKw ] [ retConstKw ] type pointerDecl defName funcParams .
+funcHead  = [ funcSpec ] [ modulKw ] [ retConstKw ] type pointerDecl defName funcParams .
+funcSpec = staticInlineSpec | inlineStaticSpec | staticKw | inlineKw .
+staticInlineSpec = staticKw inlineKw .
+inlineStaticSpec = inlineKw staticKw .
+inlineKw = "inline" .
 retConstKw = "const" .
 /* K&R definitions (C89 6.7.1, "old" form):  int f(a, b) int a; char *b; { }
    A third alternative NEXT TO voidParams/normalParams -- i.e. exactly where
@@ -1276,7 +1281,7 @@ typedefRef = ident .
    function pointer forms ("(*name)") -- those use pointerStar directly. */
 pointerDecl = { pointerStar { ptrQualKw } } .
 pointerStar = "*" .
-ptrQualKw   = "const" | "volatile" .
+ptrQualKw   = "const" | "volatile" | "restrict" .
 /* "unsigned char" is mapped onto QCC's char: the 68k code generator loads
    a char zero-extended anyway ("moveq #0,d0 / move.b"), so QCC's char
    already behaves as unsigned. "unsigned long" analogous to unsigned int.
