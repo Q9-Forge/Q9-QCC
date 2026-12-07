@@ -16,7 +16,8 @@ beiden byte-identische Ausgaben.
 
 ## Sprachumfang
 
-Vollständiger ISO-C89-Abschnitt 3.8: `#define` (Objekt- und Funktionsmakros),
+ISO-C89-Abschnitt 3.8 sowie variadische Makros nach C99: `#define` (Objekt-,
+Funktions- und variadische Makros),
 `#undef`, `#include` (`"…"` und `<…>`), `#if` / `#ifdef` / `#ifndef` / `#elif` /
 `#else` / `#endif`, `#line`, `#error`, `#pragma`, die Operatoren `#` und `##`,
 `defined`, `__FILE__` / `__LINE__` / `__DATE__` / `__TIME__` / `__STDC__`.
@@ -81,7 +82,9 @@ Kompatibilitätsmakros für bestehende Zielquellen. `__STDC__` wird nur mit
 ## Bekannte Grenzen
 
 - `#if` rechnet mit 32 Bit, der Zielbreite von Q9/68k.
-- Keine variadischen Makros nach C99; `#define` mit `...` bricht mit Diagnose ab.
+- **Variadische Makros nach C99** – `...`/`__VA_ARGS__`, Stringification und
+  Token-Pasting werden unterstützt. Das GNU-Verhalten `, ##__VA_ARGS__`
+  entfernt außerdem das Komma bei leerem variadischem Argument.
 - `-Dx=a+b` wird als ein Token behandelt.
 - Ein Makroaufruf, dessen öffnende Klammer erst hinter der Argumentgrenze
   folgt, wird abgebrochen.

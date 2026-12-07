@@ -6,7 +6,7 @@
  *              extension and the Q9 directives #defos, #defmodul, #org and #section. Usage: qcpp
  *              [options] <input.c> <output.i>
  * Owner:       afoe / cla
- * Version:     0.22
+ * Version:     0.23
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -23,6 +23,7 @@
  *         |     | in English                                                               |
  * 26-12-05| 0.21| Allocate source text and interned strings in reusable 4 KiB blocks       | luc
  * 26-12-05| 0.22| Use 8 KiB blocks for tokens up to 8192 bytes                         | luc
+ * 26-12-07| 0.23| Support C99 variadic macros                                           | lucy
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* --------------------------------------------------------------- libc ---- */
@@ -73,6 +74,7 @@ static int pbN;
 #define MAC_MAX 4096
 static int macName[4096];
 static int macFunc[4096];
+static int macVariadic[4096];
 static int macNPar[4096];
 static int macParAt[4096];
 static int macBodyAt[4096];
@@ -1258,6 +1260,12 @@ static int collectArgs(int m)
 	int startTop;
 	int pendingWs;
 	int expect;
+	int actualAt[64];
+	int actualLen[64];
+	int fixed;
+	int vaAt;
+	int a;
+	int j;
 
 	expect = macNPar[m];
 	depth = 0;
@@ -1316,15 +1324,46 @@ static int collectArgs(int m)
 	}
 
 	/* With exactly one expected parameter, "F()" is an empty argument. */
-	if (nargs == 0 && expect == 1) {
+	if (nargs == 0 && expect == 1 && !macVariadic[m]) {
 		nargs = 1;
 		argAt[0] = startTop;
 		argLen[0] = 0;
 	}
-	if (nargs != expect) {
+	if (!macVariadic[m] && nargs != expect) {
 		if (nargs < expect)
 			fatal("too few arguments for macro ", poolAt(macName[m]));
 		fatal("too many arguments for macro ", poolAt(macName[m]));
+	}
+	if (macVariadic[m]) {
+		fixed = expect;
+		if (nargs < fixed)
+			fatal("too few arguments for macro ", poolAt(macName[m]));
+		for (a = 0; a < nargs; a++) {
+			actualAt[a] = argAt[a];
+			actualLen[a] = argLen[a];
+		}
+		vaAt = agTop;
+		for (a = fixed; a < nargs; a++) {
+			if (a > fixed) {
+				if (agTop >= AG_MAX)
+					fatal("argument buffer full (AG_MAX)", "");
+				agKind[agTop] = TK_PUNCT;
+				agText[agTop] = intern(",");
+				agWs[agTop] = 0;
+				agTop++;
+			}
+			for (j = 0; j < actualLen[a]; j++) {
+				if (agTop >= AG_MAX)
+					fatal("argument buffer full (AG_MAX)", "");
+				agKind[agTop] = agKind[actualAt[a] + j];
+				agText[agTop] = agText[actualAt[a] + j];
+				agWs[agTop] = agWs[actualAt[a] + j];
+				agTop++;
+			}
+		}
+		argAt[fixed] = vaAt;
+		argLen[fixed] = agTop - vaAt;
+		nargs = fixed + 1;
 	}
 	return nargs;
 }
@@ -1437,6 +1476,8 @@ static void substitute(int m, int nargs, int line, int file, int leadWs)
 		if (macFunc[m] && kind == TK_PUNCT && poolEq(text, "#") &&
 		    i + 1 < bn) {
 			p = macIsParam(m, mtText[bi + i + 1]);
+			if (macVariadic[m] && poolEq(mtText[bi + i + 1], "__VA_ARGS__"))
+				p = macNPar[m];
 			if (p >= 0) {
 				if (exTop >= EX_MAX)
 					fatal("expansion buffer full (EX_MAX)", "");
@@ -1460,9 +1501,29 @@ static void substitute(int m, int nargs, int line, int file, int leadWs)
 			p = -1;
 			if (macFunc[m])
 				p = macIsParam(m, rt);
+			if (macVariadic[m] && poolEq(rt, "__VA_ARGS__"))
+				p = macNPar[m];
 			if (p >= 0) {
-				if (myLen[p] == 0)
+				if (macVariadic[m] && p == macNPar[m] && exTop > exBase &&
+				    exKind[exTop - 1] == TK_PUNCT &&
+				    poolEq(exText[exTop - 1], ",")) {
+					if (myLen[p] == 0) {
+						exTop--;
+						continue;
+					}
+					for (k = 0; k < myLen[p]; k++) {
+						if (exTop >= EX_MAX)
+							fatal("expansion buffer full (EX_MAX)", "");
+						exKind[exTop] = agKind[myAt[p] + k];
+						exText[exTop] = agText[myAt[p] + k];
+						exWs[exTop] = agWs[myAt[p] + k];
+						exTop++;
+					}
+					continue;
+				}
+				if (myLen[p] == 0) {
 					continue;   /* Empty argument: append nothing. */
+				}
 				rt = agText[myAt[p]];
 			}
 			last = exTop - 1;
@@ -1493,6 +1554,8 @@ static void substitute(int m, int nargs, int line, int file, int leadWs)
 		p = -1;
 		if (macFunc[m] && kind == TK_ID)
 			p = macIsParam(m, text);
+		if (macVariadic[m] && kind == TK_ID && poolEq(text, "__VA_ARGS__"))
+			p = macNPar[m];
 		if (p >= 0) {
 			/* Operand of a following ##: use the raw argument. */
 			pasteNext = 0;
@@ -2675,6 +2738,8 @@ static void doDefine(void)
 	int bodyAt;
 	int bodyN;
 	int wsBefore;
+	int isVariadic;
+	int m;
 
 	if (!nextDirTok())
 		fatal("#define without name", "");
@@ -2683,6 +2748,7 @@ static void doDefine(void)
 	name = tkText;
 
 	isFunc = 0;
+	isVariadic = 0;
 	nPar = 0;
 	parAt = parTop;
 
@@ -2703,8 +2769,12 @@ static void doDefine(void)
 					fatal("#define: comma before the first parameter", "");
 				continue;
 			}
-			if (tkKind == TK_PUNCT && poolEq(tkText, "..."))
-				fatal("#define: \"...\" in macros requires C99", "");
+			if (tkKind == TK_PUNCT && poolEq(tkText, "...")) {
+				if (!nextDirTok() || tkKind != TK_PUNCT || !poolEq(tkText, ")"))
+					fatal("#define: ... must be the final parameter", "");
+				isVariadic = 1;
+				break;
+			}
 			if (tkKind != TK_ID)
 				fatal("#define: parameter name expected, found ",
 				      poolAt(tkText));
@@ -2740,7 +2810,11 @@ static void doDefine(void)
 			fatal("#define: body ends with ##", "");
 	}
 
+	m = macFind(name);
+	if (m >= 0 && macVariadic[m] != isVariadic)
+		fatal("incompatible macro redefinition: ", poolAt(name));
 	defineMacro(name, isFunc, nPar, parAt, bodyAt, bodyN, 0);
+	macVariadic[macFind(name)] = isVariadic;
 }
 
 /*-------------------------------------------------------------------------------------------------

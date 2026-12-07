@@ -15,8 +15,8 @@ produces byte-identical output on both.
 
 ## Language scope
 
-Complete ISO C89 (ANSI X3.159-1989) section 3.8: `#define` (object-like and
-function-like), `#undef`, `#include` (`"…"` and `<…>`), `#if` / `#ifdef` /
+ISO C89 (ANSI X3.159-1989) section 3.8 plus C99 variadic macros: `#define`
+(object-like, function-like and variadic), `#undef`, `#include` (`"…"` and `<…>`), `#if` / `#ifdef` /
 `#ifndef` / `#elif` / `#else` / `#endif`, `#line`, `#error`, `#pragma`, the
 operators `#` and `##`, `defined`, `__FILE__` / `__LINE__` / `__DATE__` /
 `__TIME__` / `__STDC__`.
@@ -96,7 +96,9 @@ prototype branch. `-nopredef` removes all four target macros.
   preprocessor says true. Unsignedness is carried as C89 3.8.1 requires
   (`0xFFFFFFFF > 0`, `0x80000000 / 2 == 0x40000000`); without an unsigned
   operand the arithmetic stays signed (`-7 / 2 == -3`, `-8 >> 1 == -4`).
-- **No `#define` with `...`** (C99 variadic macros) – abort with a diagnostic.
+- **C99 variadic macros** – `...`/`__VA_ARGS__`, argument stringification and
+  token pasting are supported. GNU-style `, ##__VA_ARGS__` also removes the
+  comma when the variadic argument is empty.
 - **`-Dx=a+b` is taken as one token.** Numbers and names work; a composite
   value would need a second lexer pass over the command line.
 - **The prescan of an argument ends at the argument boundary.** A macro call
