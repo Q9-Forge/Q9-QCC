@@ -4,7 +4,7 @@
 # Description: Host build of qclib.l, the C library of the Q9 tool chain, and of the startup module
 #              q9_start.r.
 # Owner:       afoe / cla
-# Version:     0.35
+# Version:     0.36
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -33,6 +33,7 @@
 # 26-12-06| 0.34| No -regabi any more: the register convention is the only mode of qir68k | cla
 # 26-12-06| 0.35| assert failure handler from ../common/assert.c; _os_getime, _os_setcrc,  | cla
 #         |     | _os_gs_fdaddr, sethostname (extra_*.a via the wildcard, net_netdb.c)     |
+# 26-12-07| 0.36| Add the bounded formatting target test                                | lucy
 #---------+-----+--------------------------------------------------------------------------+------
 #
 #   make        build qclib.l and q9_start.r with qcpp, qcir, qir68k and qr68k
@@ -136,6 +137,7 @@ REFTESTS = tests/vsclib.sh tests/lineend68k.sh
 TARGETTESTS = tests/hello68k.sh tests/fgets68k.sh tests/fprun68k.sh tests/longlong68k.sh tests/mem68k.sh \
 	tests/double68k.sh tests/printf_float_68k.sh tests/callext_double_68k.sh tests/dec2ieee68k.sh \
 	tests/ptrtab68k.sh tests/libc68k.sh+tests/memcmp.c tests/libc68k.sh+tests/strpbrk.c tests/libc68k.sh+tests/callback.c \
+	tests/libc68k.sh+tests/snprintf.c \
 	tests/qcpp_68k.sh tests/ql68_68k.sh tests/qccb_68k.sh tests/parsec_68k.sh tests/qr68_68k.sh \
 	tests/kette_68k.sh tests/clibgaps68k.sh
 LONGTESTS = tests/qcc_68k.sh

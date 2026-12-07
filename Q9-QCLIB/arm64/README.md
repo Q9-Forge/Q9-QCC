@@ -7,9 +7,10 @@ German version: [README_de.md](README_de.md)
 
 The library is built with QCC in the data model LP64 (`datamodel=LP64` in `qcc.conf`): `long`,
 `size_t` and pointers have 64 bits, and calls follow AAPCS64, so clang code can call it.
-`va_list` is the AAPCS64 `va_list`; `printf`, `fprintf`, `sprintf`, `vprintf`, `vfprintf` and
-`vsprintf` read `%l`, `%ll`, `%z`, `%t`, `%j` as 64-bit values. Rebuild the library after every
-change of the data model or the calling convention in QCC.
+`va_list` is the AAPCS64 `va_list`; `printf`, `fprintf`, `sprintf`, `snprintf`, `vprintf`,
+`vfprintf`, `vsprintf` and `vsnprintf` read `%l`, `%ll`, `%z`, `%t`, `%j` as 64-bit values.
+The bounded formatters return the full output length and terminate every nonzero-sized buffer.
+Rebuild the library after every change of the data model or the calling convention in QCC.
 
 ---
 

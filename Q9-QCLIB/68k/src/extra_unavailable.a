@@ -12,7 +12,6 @@ clock:
          rts
 vprintf:
 vfprintf:
-vsprintf:
          moveq #-1,d0
          rts
 localeconv:

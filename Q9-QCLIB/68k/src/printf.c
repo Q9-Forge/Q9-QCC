@@ -4,7 +4,7 @@
  * Description: Formatted output (printf, fprintf, sprintf) for the Q9 68k runtime without relying on
  *              compiler varargs support.
  * Owner:       afoe / cla
- * Version:     0.41
+ * Version:     0.42
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,7 @@
  *         |     | of their own, printf.a removed; the "..." arguments are always on the    |
  *         |     | stack, so the special case of a double as first argument is gone        |
  * 26-12-06| 0.41| Comments: -regabi is gone, the register convention is the only mode      | cla
+ * 26-12-07| 0.42| Add bounded snprintf and vsnprintf output                         | lucy
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* printf, fprintf, and sprintf implementation for qclib.
@@ -43,6 +44,8 @@
  * The source remains within the QCC subset: no string concatenation, nested
  * indexing through pointer fields, or function-local static storage. */
 
+#include <stddef.h>
+
 /* Output and FILE resolution live in file.c (terminal LF handling). */
 extern int qf_out(int p, char *buf, int n);
 extern int qf_pathof(int fp);
@@ -61,6 +64,9 @@ int qp_sink;                    /* 0 = system path, 1 = string buffer. */
 int qp_path;                    /* Destination path when qp_sink == 0. */
 char *qp_dst;                   /* Write position when qp_sink == 1. */
 int qp_cnt;                     /* Emitted characters; the return value. */
+int qp_bounded;                 /* 1 when the string sink has a size limit. */
+size_t qp_limit;                /* Maximum characters before the terminating NUL. */
+size_t qp_stored;               /* Characters stored in the destination buffer. */
 
 char qp_buf[QP_BUF];            /* Buffer for pending output. */
 int qp_len;                     /* Bytes currently used. */
@@ -114,8 +120,11 @@ void qp_putc(int c)
 {
 	qp_cnt = qp_cnt + 1;
 	if (qp_sink != 0) {
+		if (qp_bounded && qp_stored >= qp_limit)
+			return;
 		*qp_dst = c;
 		qp_dst++;
+		qp_stored = qp_stored + 1;
 		return;
 	}
 	if (qp_len >= QP_BUF)
@@ -679,9 +688,9 @@ static void qp_conv(int v, int c, int fl, int width, int prec)
  *              int *args                             the "..." arguments as ints; a double takes two (high, low)
  * Return:      int                                   number of characters written
  *-------------------------------------------------------------------------------------------------*/
-int qp_run(char *f, int *args)
+int qp_run(const char *f, int *args)
 {
-	char *spec;
+	const char *spec;
 	int ai;
 	int c;
 	int prec;
@@ -884,7 +893,82 @@ int sprintf(char *dst, char *fmt, ...)
 	if (qp_dst == 0)
 		return 0;
 	qp_sink = 1;
+	qp_bounded = 0;
 	n = qp_run(fmt, QP_VA_FIRST(dst));
+	*qp_dst = 0;
+	qp_sink = 0;
+	return n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vsnprintf
+ * Description: Format into a size-limited buffer from a 68k stack argument list.
+ * Parameter:   char *dst                             destination buffer
+ *              size_t size                           buffer size
+ *              char *fmt                              format string
+ *              int *args                              variadic argument slots
+ * Return:      int                                    total formatted length
+ *-------------------------------------------------------------------------------------------------*/
+int vsnprintf(char *dst, size_t size, const char *fmt, int *args)
+{
+	int n;
+
+	qp_sink = 1;
+	qp_bounded = 1;
+	qp_limit = size > 0 ? size - 1 : 0;
+	qp_stored = 0;
+	qp_dst = dst;
+	n = qp_run(fmt, args);
+	if (size > 0)
+		*qp_dst = 0;
+	qp_sink = 0;
+	return n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    snprintf
+ * Description: Format variadic arguments into a size-limited buffer.
+ * Parameter:   char *dst                             destination buffer
+ *              size_t size                           buffer size
+ *              char *fmt                              format string
+ *              ...                                    conversion arguments
+ * Return:      int                                    total formatted length
+ *-------------------------------------------------------------------------------------------------*/
+int snprintf(char *dst, size_t size, const char *fmt, ...)
+{
+	int n;
+
+	qp_sink = 1;
+	qp_bounded = 1;
+	qp_limit = size > 0 ? size - 1 : 0;
+	qp_stored = 0;
+	qp_dst = dst;
+	/* snprintf has a third named parameter on the stack before its variadic slots. */
+	n = qp_run(fmt, QP_VA_FIRST(dst) + 1);
+	if (size > 0)
+		*qp_dst = 0;
+	qp_sink = 0;
+	return n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vsprintf
+ * Description: Format an argument list into an unbounded destination buffer.
+ * Parameter:   char *dst                             destination buffer
+ *              const char *fmt                       format string
+ *              int *args                              variadic argument slots
+ * Return:      int                                    formatted length
+ *-------------------------------------------------------------------------------------------------*/
+int vsprintf(char *dst, const char *fmt, int *args)
+{
+	int n;
+
+	qp_dst = dst;
+	if (dst == 0)
+		return 0;
+	qp_sink = 1;
+	qp_bounded = 0;
+	n = qp_run(fmt, args);
 	*qp_dst = 0;
 	qp_sink = 0;
 	return n;

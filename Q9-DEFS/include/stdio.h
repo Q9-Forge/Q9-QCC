@@ -3,7 +3,7 @@
  *
  * Description: Declare the standard input and output interfaces.
  * Owner:       Q9-Forge
- * Version:     0.12
+ * Version:     0.13
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -15,6 +15,7 @@
  * 26-11-26| 0.10| Document the interface and update comments                                | codex
  * 26-12-03| 0.11| stdin/stdout/stderr from q9_standard_stream on every CPU (68k too)       | ada
  * 26-12-05| 0.12| ARM64: vprintf, vfprintf, vsprintf take va_list                          | cla
+ * 26-12-07| 0.13| Add snprintf and vsnprintf                                             | lucy
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef Q9_STDIO_H
@@ -47,6 +48,7 @@ extern int puts(const char*);
 extern int fputc(int, FILE*);
 extern int fputs(const char*, FILE*);
 extern int sprintf(char*, const char*, ...);
+extern int snprintf(char*, size_t, const char*, ...);
 /* fgets is needed by the backend for IR input (one instruction per line), and
    ferror checks the result after writing. */
 extern char* fgets(char*, int, FILE*);
@@ -70,10 +72,12 @@ extern int fscanf(FILE*, const char*, ...);
 extern int vprintf(const char*, va_list);
 extern int vfprintf(FILE*, const char*, va_list);
 extern int vsprintf(char*, const char*, va_list);
+extern int vsnprintf(char*, size_t, const char*, va_list);
 #else
 extern int vprintf(const char*, int*);
 extern int vfprintf(FILE*, const char*, int*);
 extern int vsprintf(char*, const char*, int*);
+extern int vsnprintf(char*, size_t, const char*, int*);
 #endif
 extern int putchar(int);
 extern int putc(int, FILE*);

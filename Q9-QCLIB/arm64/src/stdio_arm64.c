@@ -6,7 +6,7 @@
  *              Q9-OS ARM64 I/O system calls (Q9A_I_OPEN, Q9A_I_CREATE, Q9A_I_READ, Q9A_I_WRITE,
  *              Q9A_I_SEEK, Q9A_I_CLOSE).
  * Owner:       afoe / cla
- * Version:     0.15
+ * Version:     0.16
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,6 +21,7 @@
  * 26-12-05| 0.14| LP64: %l, %z, %t, %j read 64-bit values; long long and double read with  | cla
  *         |     | va_arg (AAPCS64 va_list), no raw-slot workaround (KNOWN_BUGS 33)         |
  * 26-12-05| 0.15| vfprintf, vprintf, vsprintf                                              | cla
+ * 26-12-07| 0.16| Add bounded snprintf and vsnprintf output                         | lucy
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
@@ -345,13 +346,14 @@ void perror(const char *s) {
    unsigned long long (KNOWN_BUGS 20), so 64-bit magnitudes are long long read as unsigned. */
 #define FMT_NO_SIGN     (~(((long long)1) << 63))
 
-static int q9a_fmt_emit(FILE *fp, char **bufp, int c) {
+static int q9a_fmt_emit(FILE *fp, char **bufp, char *base, size_t size,
+			size_t *stored, int c) {
 	if (fp != NULL) {
 		fputc(c, fp);
-	} else if (bufp != NULL && *bufp != NULL) {
-		char *p = *bufp;
-		*p = (char)c;
-		*bufp = p + 1;
+	} else if (bufp != NULL && base != NULL && size != 0 && *stored < size - 1) {
+		base[*stored] = (char)c;
+		*stored = *stored + 1;
+		*bufp = base + *stored;
 	}
 	return 1;
 }
@@ -364,10 +366,11 @@ static int q9a_fmt_emit(FILE *fp, char **bufp, int c) {
  *              int n                                 count (none if <= 0)
  * Return:      int                                   characters emitted
  *-------------------------------------------------------------------------------------------------*/
-static int q9a_fmt_pad(FILE *fp, char **bufp, int c, int n) {
+static int q9a_fmt_pad(FILE *fp, char **bufp, char *base, size_t size,
+		       size_t *stored, int c, int n) {
 	int out = 0;
 	while (n > 0) {
-		out = out + q9a_fmt_emit(fp, bufp, c);
+		out = out + q9a_fmt_emit(fp, bufp, base, size, stored, c);
 		n = n - 1;
 	}
 	return out;
@@ -386,19 +389,20 @@ static int q9a_fmt_pad(FILE *fp, char **bufp, int c, int n) {
  *              int zeros                             zeros before the body
  * Return:      int                                   characters emitted
  *-------------------------------------------------------------------------------------------------*/
-static int q9a_fmt_field(FILE *fp, char **bufp, const char *prefix, const char *body, int len,
-                         int width, int flags, int zeros) {
+static int q9a_fmt_field(FILE *fp, char **bufp, char *base, size_t size,
+			  size_t *stored, const char *prefix, const char *body,
+			  int len, int width, int flags, int zeros) {
 	int plen = (int)strlen(prefix);
 	int fill = width - plen - len - zeros;
 	int out = 0;
 	int i;
 	if (fill < 0) fill = 0;
-	if ((flags & FMT_LEFT) == 0 && (flags & FMT_ZERO) == 0) out = out + q9a_fmt_pad(fp, bufp, ' ', fill);
-	for (i = 0; i < plen; i++) out = out + q9a_fmt_emit(fp, bufp, prefix[i] & FMT_BYTE_MASK);
-	if ((flags & FMT_LEFT) == 0 && (flags & FMT_ZERO) != 0) out = out + q9a_fmt_pad(fp, bufp, '0', fill);
-	out = out + q9a_fmt_pad(fp, bufp, '0', zeros);
-	for (i = 0; i < len; i++) out = out + q9a_fmt_emit(fp, bufp, body[i] & FMT_BYTE_MASK);
-	if ((flags & FMT_LEFT) != 0) out = out + q9a_fmt_pad(fp, bufp, ' ', fill);
+	if ((flags & FMT_LEFT) == 0 && (flags & FMT_ZERO) == 0) out = out + q9a_fmt_pad(fp, bufp, base, size, stored, ' ', fill);
+	for (i = 0; i < plen; i++) out = out + q9a_fmt_emit(fp, bufp, base, size, stored, prefix[i] & FMT_BYTE_MASK);
+	if ((flags & FMT_LEFT) == 0 && (flags & FMT_ZERO) != 0) out = out + q9a_fmt_pad(fp, bufp, base, size, stored, '0', fill);
+	out = out + q9a_fmt_pad(fp, bufp, base, size, stored, '0', zeros);
+	for (i = 0; i < len; i++) out = out + q9a_fmt_emit(fp, bufp, base, size, stored, body[i] & FMT_BYTE_MASK);
+	if ((flags & FMT_LEFT) != 0) out = out + q9a_fmt_pad(fp, bufp, base, size, stored, ' ', fill);
 	return out;
 }
 
@@ -678,8 +682,9 @@ static int q9a_fmt_double(char *out, const double *pv, int conv, int prec, int a
  *              va_list ap                            arguments
  * Return:      int                                   characters written
  *-------------------------------------------------------------------------------------------------*/
-static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
+static int q9a_vformat(FILE *fp, char *buf, size_t size, const char *fmt, va_list ap) {
 	char *bp = buf;
+	size_t stored = 0;
 	int count = 0;
 	char num[FMT_NUM_LEN];
 	char sign[2];
@@ -700,7 +705,7 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 
 	while (*fmt != '\0') {
 		if (*fmt != '%') {
-			count = count + q9a_fmt_emit(fp, &bp, *fmt & FMT_BYTE_MASK);
+			count = count + q9a_fmt_emit(fp, &bp, buf, size, &stored, *fmt & FMT_BYTE_MASK);
 			fmt++;
 			continue;
 		}
@@ -801,7 +806,7 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 				num[0] = '0';
 				n = 1;
 			}
-			count = count + q9a_fmt_field(fp, &bp, sign, num, n, width, flags, zeros);
+			count = count + q9a_fmt_field(fp, &bp, buf, size, &stored, sign, num, n, width, flags, zeros);
 		} else if (conv == 'u' || conv == 'o' || conv == 'x' || conv == 'X') {
 			int base = FMT_DEC;
 			if (conv == 'o') base = FMT_OCT;
@@ -829,7 +834,7 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 				n = 1;
 			}
 			if ((flags & FMT_ALT) != 0 && base == FMT_OCT && zeros == 0 && (n == 0 || num[0] != '0')) zeros = 1;
-			count = count + q9a_fmt_field(fp, &bp, prefix, num, n, width, flags, zeros);
+			count = count + q9a_fmt_field(fp, &bp, buf, size, &stored, prefix, num, n, width, flags, zeros);
 		} else if (conv == 'p') {
 			ptr = va_arg(ap, void *);
 			v = 0;
@@ -839,16 +844,16 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 				num[0] = '0';
 				n = 1;
 			}
-			count = count + q9a_fmt_field(fp, &bp, "0x", num, n, width, flags & ~FMT_ZERO, 0);
+			count = count + q9a_fmt_field(fp, &bp, buf, size, &stored, "0x", num, n, width, flags & ~FMT_ZERO, 0);
 		} else if (conv == 'c') {
 			num[0] = (char)va_arg(ap, int);
-			count = count + q9a_fmt_field(fp, &bp, "", num, 1, width, flags & ~FMT_ZERO, 0);
+			count = count + q9a_fmt_field(fp, &bp, buf, size, &stored, "", num, 1, width, flags & ~FMT_ZERO, 0);
 		} else if (conv == 's') {
 			s = va_arg(ap, char *);
 			if (s == NULL) s = "(null)";
 			n = 0;
 			while (s[n] != '\0' && (prec == FMT_PREC_NONE || n < prec)) n = n + 1;
-			count = count + q9a_fmt_field(fp, &bp, "", s, n, width, flags & ~FMT_ZERO, 0);
+			count = count + q9a_fmt_field(fp, &bp, buf, size, &stored, "", s, n, width, flags & ~FMT_ZERO, 0);
 		} else if (conv == 'e' || conv == 'E' || conv == 'f' || conv == 'F' || conv == 'g' || conv == 'G') {
 			d = va_arg(ap, double);
 			if (d < 0.0) {
@@ -861,15 +866,15 @@ static int q9a_vformat(FILE *fp, char *buf, const char *fmt, va_list ap) {
 			}
 			n = q9a_fmt_double(num, &d, conv, prec, (flags & FMT_ALT) != 0);
 			if (num[0] < '0' || num[0] > '9') flags = flags & ~FMT_ZERO;   /* inf, nan */
-			count = count + q9a_fmt_field(fp, &bp, sign, num, n, width, flags, 0);
+			count = count + q9a_fmt_field(fp, &bp, buf, size, &stored, sign, num, n, width, flags, 0);
 		} else if (conv == 'n') {
 			countOut = va_arg(ap, int *);
 			*countOut = count;
 		} else {
-			count = count + q9a_fmt_emit(fp, &bp, conv);   /* %% and unknown letters */
+			count = count + q9a_fmt_emit(fp, &bp, buf, size, &stored, conv);   /* %% and unknown letters */
 		}
 	}
-	if (buf != NULL) *bp = '\0';
+	if (buf != NULL && size > 0) buf[stored] = '\0';
 	return count;
 }
 
@@ -887,19 +892,37 @@ FILE *tmpfile(void) {
 int fprintf(FILE *fp, const char *fmt, ...) {
 	va_list ap;
 	va_start(ap, fmt);
-	return q9a_vformat(fp, NULL, fmt, ap);
+	return q9a_vformat(fp, NULL, 0, fmt, ap);
 }
 
 int printf(const char *fmt, ...) {
 	va_list ap;
 	va_start(ap, fmt);
-	return q9a_vformat(stdout, NULL, fmt, ap);
+	return q9a_vformat(stdout, NULL, 0, fmt, ap);
 }
 
 int sprintf(char *buf, const char *fmt, ...) {
 	va_list ap;
 	va_start(ap, fmt);
-	return q9a_vformat(NULL, buf, fmt, ap);
+	return q9a_vformat(NULL, buf, (size_t)-1, fmt, ap);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    snprintf
+ * Description: Formatted output into a size-limited buffer.
+ * Parameter:   char *buf                             destination buffer
+ *              size_t size                           destination size
+ *              const char *fmt                       format
+ *              ...                                   conversion arguments
+ * Return:      int                                   total formatted length
+ *-------------------------------------------------------------------------------------------------*/
+int snprintf(char *buf, size_t size, const char *fmt, ...) {
+	va_list ap;
+	int n;
+	va_start(ap, fmt);
+	n = q9a_vformat(NULL, buf, size, fmt, ap);
+	va_end(ap);
+	return n;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -912,7 +935,7 @@ int sprintf(char *buf, const char *fmt, ...) {
  * Return:      int                                   number of characters written
  *-------------------------------------------------------------------------------------------------*/
 int vfprintf(FILE *fp, const char *fmt, va_list ap) {
-	return q9a_vformat(fp, NULL, fmt, ap);
+	return q9a_vformat(fp, NULL, 0, fmt, ap);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -923,7 +946,7 @@ int vfprintf(FILE *fp, const char *fmt, va_list ap) {
  * Return:      int                                   number of characters written
  *-------------------------------------------------------------------------------------------------*/
 int vprintf(const char *fmt, va_list ap) {
-	return q9a_vformat(stdout, NULL, fmt, ap);
+	return q9a_vformat(stdout, NULL, 0, fmt, ap);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -935,5 +958,18 @@ int vprintf(const char *fmt, va_list ap) {
  * Return:      int                                   number of characters written
  *-------------------------------------------------------------------------------------------------*/
 int vsprintf(char *buf, const char *fmt, va_list ap) {
-	return q9a_vformat(NULL, buf, fmt, ap);
+	return q9a_vformat(NULL, buf, (size_t)-1, fmt, ap);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    vsnprintf
+ * Description: Formatted output into a size-limited buffer from a va_list.
+ * Parameter:   char *buf                             destination buffer
+ *              size_t size                           destination size
+ *              const char *fmt                       format
+ *              va_list ap                            arguments
+ * Return:      int                                   total formatted length
+ *-------------------------------------------------------------------------------------------------*/
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
+	return q9a_vformat(NULL, buf, size, fmt, ap);
 }
