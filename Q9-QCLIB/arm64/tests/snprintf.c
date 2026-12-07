@@ -3,7 +3,7 @@
  *
  * Description: ARM64 runtime checks for snprintf and vsnprintf bounds and return values.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -12,11 +12,13 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-07| 0.10| Add snprintf and vsnprintf boundary checks                                | lucy
+ * 26-12-07| 0.11| Include stdarg.h, so the host oracle of tests/run_qemu.py builds it      | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdarg.h>
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    check_vsnprintf

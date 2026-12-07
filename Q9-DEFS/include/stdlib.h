@@ -3,7 +3,7 @@
  *
  * Description: Declare general-purpose runtime interfaces.
  * Owner:       Q9-Forge
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -13,6 +13,7 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-09-11| 0.01| Introduce the existing interface header                                   | -
  * 26-11-26| 0.10| Document the interface and update comments                                | codex
+ * 26-12-07| 0.11| C99 llabs and strtoll (68k and ARM64)                                    | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef Q9_STDLIB_H
@@ -49,6 +50,21 @@ extern int div(int, int);
 extern long ldiv(long, long);
 extern int rand(void);
 extern void srand(unsigned int);
+
+/* C99 long long functions. The x86 back end has no 64-bit arithmetic yet, so the x86 library
+   does not offer them. On 68k the two are declared without "extern" on purpose: QCC then
+   calls them with its own long long convention (argument and result through an eight-byte
+   buffer, KNOWN_BUGS 32), which is how the library functions are compiled; an "extern" call
+   would pass the long long argument as raw registers that the library does not read. */
+#ifdef __Q9_ARM64__
+extern long long llabs(long long);
+extern long long strtoll(const char*, char**, int);
+#else
+#ifndef __Q9_X86__
+long long llabs(long long);
+long long strtoll(const char*, char**, int);
+#endif
+#endif
 
 #ifndef __Q9_X86__
 /* _environ, the environment strings of the process. The variable is per process (startup
