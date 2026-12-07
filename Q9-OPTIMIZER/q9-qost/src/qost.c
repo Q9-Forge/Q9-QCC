@@ -3,7 +3,7 @@
  *
  * Description: Fold constant expressions in Q9 stack intermediate representation.
  * Owner:       Q9-Forge
- * Version:     0.11
+ * Version:     0.12
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -15,6 +15,7 @@
  * 26-11-26| 0.10| Add file and function headers; translate diagnostic                       | codex
  * 26-12-05| 0.11| Fixed-width types instead of long (CODING_RULES 4): constant folding     | cla
  *         |     | with int32_t/uint32_t, range check of PUSH constants with 64 bits        |
+ * 26-12-07| 0.12| Parse PUSH literals in pure C89 uint32_t without strtoll/int64_t         | isa
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -188,6 +189,60 @@ static char *trim(char *text)
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    parse_int32_literal
+ * Description: Parse a decimal, octal, or hexadecimal signed 32-bit integer literal.
+ * Parameter:   const char *token                     integer literal without whitespace
+ *              uint32_t *value                       receives the 32-bit bit pattern
+ * Return:      int                                   1 if in signed 32-bit range, otherwise 0
+ *-------------------------------------------------------------------------------------------------*/
+static int parse_int32_literal(const char *token, uint32_t *value)
+{
+	const char *p = token;
+	int negative = 0;
+	uint32_t base = 10u;
+	uint32_t limit;
+	uint32_t acc = 0u;
+	int have_digit = 0;
+
+	if (*p == '-') {
+		negative = 1;
+		++p;
+	} else if (*p == '+') {
+		++p;
+	}
+	if (*p == 0) return 0;
+	if (*p == '0') {
+		if (p[1] == 'x' || p[1] == 'X') {
+			base = 16u;
+			p += 2;
+			if (*p == 0) return 0;
+		} else {
+			base = 8u;
+			have_digit = 1;
+			++p;
+		}
+	}
+	/* Without a signedness tag in PUSH, positive values above INT32_MAX may be
+	   unsigned constants. Leave them alone rather than guessing. */
+	limit = negative ? U32_SIGN : (uint32_t)S32_MAX;
+	while (*p != 0) {
+		uint32_t digit;
+		if (*p >= '0' && *p <= '9') digit = (uint32_t)(*p - '0');
+		else if (*p >= 'a' && *p <= 'f') digit = (uint32_t)(*p - 'a' + 10);
+		else if (*p >= 'A' && *p <= 'F') digit = (uint32_t)(*p - 'A' + 10);
+		else return 0;
+		if (digit >= base) return 0;
+		if (acc > (limit - digit) / base) return 0;
+		acc = acc * base + digit;
+		have_digit = 1;
+		++p;
+	}
+	if (!have_digit) return 0;
+	*value = negative ? (0u - acc) : acc;
+	return 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    parse_push
  * Description: Parse a signed 32-bit constant push instruction.
  * Parameter:   char *text                            instruction text, changed in place
@@ -197,8 +252,6 @@ static char *trim(char *text)
 static int parse_push(char *text, uint32_t *value)
 {
 	char token[64], *p, *end;
-	uint32_t v;
-	int negative;
 	text = trim(text);
 	if (strncmp(text, "PUSH", 4) != 0 || (text[4] != ' ' && text[4] != '\t')) return 0;
 	p = text + 4;
@@ -208,21 +261,7 @@ static int parse_push(char *text, uint32_t *value)
 	*end = 0;
 	while (*p == ' ' || *p == '\t') ++p;
 	if (*token == 0 || *p != 0) return 0;
-	negative = token[0] == '-';
-	if (negative) {
-		/* Read with 64 bits, so the range check works the same on every CPU. */
-		int64_t signed_value = (int64_t)strtoll(token, &end, 0);
-		if (*end != 0 || signed_value < S32_MIN || signed_value > 0) return 0;
-		v = (uint32_t)signed_value;
-	} else {
-		uint64_t unsigned_value = (uint64_t)strtoull(token, &end, 0);
-		/* Without a signedness tag in PUSH, values above INT32_MAX may be
-		   unsigned constants. Leave them alone rather than guessing. */
-		if (*end != 0 || unsigned_value > (uint64_t)S32_MAX) return 0;
-		v = (uint32_t)unsigned_value;
-	}
-	*value = v;
-	return 1;
+	return parse_int32_literal(token, value);
 }
 
 /*-------------------------------------------------------------------------------------------------
