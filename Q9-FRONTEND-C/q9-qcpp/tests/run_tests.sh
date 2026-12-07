@@ -114,6 +114,87 @@ echo "=== qcpp regression suite ==="
 
 # --------------------------------------------------------------- Macros ----
 t_src <<'EOF'
+#define LOG(...) __VA_ARGS__
+LOG()
+LOG(one)
+LOG(1, 2, 3)
+LOG((1, 2), 3)
+EOF
+t_exp <<'EOF'
+one
+1, 2, 3
+(1, 2), 3
+EOF
+t_run "01a variadic-only arguments"
+
+t_src <<'EOF'
+#define DBG(fmt, ...) fmt, __VA_ARGS__
+DBG("x", 1, 2)
+DBG("x", )
+EOF
+t_exp <<'EOF'
+"x", 1, 2
+"x",
+EOF
+t_run "01b fixed and variadic arguments"
+
+t_src <<'EOF'
+#define STR(...) #__VA_ARGS__
+STR(a, b + 1)
+EOF
+t_exp <<'EOF'
+"a, b + 1"
+EOF
+t_run "01c stringize variadic arguments"
+
+t_src <<'EOF'
+#define INC(x) ((x) + 1)
+#define APPLY(...) INC(__VA_ARGS__)
+APPLY(4)
+EOF
+t_exp <<'EOF'
+((4) + 1)
+EOF
+t_run "01d prescan and nested variadic expansion"
+
+t_src <<'EOF'
+#define DBG(fmt, ...) printf(fmt, ##__VA_ARGS__)
+DBG("x")
+DBG("x", 1, 2)
+EOF
+t_exp <<'EOF'
+printf("x")
+printf("x", 1, 2)
+EOF
+t_run "01e GNU comma elision"
+
+t_src <<'EOF'
+#define CAT(...) pre##__VA_ARGS__
+CAT(fix)
+EOF
+t_exp <<'EOF'
+prefix
+EOF
+t_run "01e1 token paste with variadic arguments"
+
+t_src <<'EOF'
+#define BAD(..., x) x
+EOF
+t_fail "01f ellipsis must be last" "... must be the final parameter"
+
+t_src <<'EOF'
+#define DBG(a, b, ...) a
+DBG(1)
+EOF
+t_fail "01g too few fixed variadic parameters" "too few arguments"
+
+t_src <<'EOF'
+#define M(...) 1
+#define M(x) 2
+EOF
+t_fail "01h variadic redefinition mismatch" "incompatible macro redefinition"
+
+t_src <<'EOF'
 #define N 42
 int x = N;
 EOF
