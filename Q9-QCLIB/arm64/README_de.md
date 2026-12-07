@@ -7,9 +7,11 @@ English version: [README.md](README.md)
 
 Die Bibliothek wird mit QCC im Datenmodell LP64 gebaut (`datamodel=LP64` in `qcc.conf`): `long`,
 `size_t` und Zeiger haben 64 Bit, und Aufrufe folgen AAPCS64, sodass clang-Code sie aufrufen
-kann. `va_list` ist das AAPCS64-`va_list`; `printf`, `fprintf`, `sprintf`, `vprintf`, `vfprintf`
-und `vsprintf` lesen `%l`, `%ll`, `%z`, `%t`, `%j` als 64-Bit-Werte. Nach jeder Änderung am
-Datenmodell oder an der Aufrufkonvention in QCC die Bibliothek neu bauen.
+kann. `va_list` ist das AAPCS64-`va_list`; `printf`, `fprintf`, `sprintf`, `snprintf`, `vprintf`,
+`vfprintf`, `vsprintf` und `vsnprintf` lesen `%l`, `%ll`, `%z`, `%t`, `%j` als 64-Bit-Werte.
+Die begrenzten Formatierer liefern die vollständige Ausgabelänge und terminieren jeden Puffer
+mit positiver Größe. Nach jeder Änderung am Datenmodell oder an der Aufrufkonvention in QCC die
+Bibliothek neu bauen.
 
 ---
 

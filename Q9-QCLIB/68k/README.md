@@ -71,7 +71,7 @@ name), provides an empty `envp`, calls the hooks `_iobinit`, `_utinit` and
 
 | Area | Functions |
 |---|---|
-| stdio | `printf fprintf sprintf fopen fclose freopen fread fwrite fgets gets fputs puts fputc putc putchar getchar getc fgetc ungetc ferror feof clearerr fflush fseek ftell rewind fgetpos fsetpos perror` |
+| stdio | `printf fprintf sprintf snprintf vsprintf vsnprintf fopen fclose freopen fread fwrite fgets gets fputs puts fputc putc putchar getchar getc fgetc ungetc ferror feof clearerr fflush fseek ftell rewind fgetpos fsetpos perror` |
 | scanf | `scanf fscanf sscanf` |
 | string/memory | `strlen strcmp strncmp strcpy strncpy strcat strncat strchr strrchr strstr strtok strpbrk strspn strcspn strcoll strxfrm strtol strtoul memset memcpy memmove memchr memcmp` |
 | ctype | `isalnum isalpha isdigit isxdigit isupper islower isspace isprint isgraph ispunct iscntrl tolower toupper` |
@@ -83,6 +83,10 @@ name), provides an empty `envp`, calls the hooks `_iobinit`, `_utinit` and
 | files | `remove rename chown chmod stat` |
 | errors | `errno strerror perror` (OS error codes and `EDOM`/`ERANGE`) |
 | diagnostics | `assert` (`assert.h`, with and without `NDEBUG`) |
+
+On 68k, `vsprintf` and `vsnprintf` accept the runtime's stack-slot `int *`
+argument list. `snprintf` and `vsnprintf` return the full formatted length and
+always terminate a nonzero-sized destination.
 | network | `gethostname sethostname` and the host, service and protocol database (`../common/net_netdb.c`), socket calls (`../common/net_socket.c`) |
 | system | `_os_open _os_create _os_close _os_read _os_readln _os_write _os_seek _os_delete _os_dup _os_exit _os_fork _os_wait _os_load _os_link _os_unlink _os_srqmem _os_srtmem _os_chgdir _os_makdir _os_ticks _os_getime _os_setcrc _os_gs_* _os_ss_fd _os_ss_attr _q9_sleep _q9_julnow _q9_stime _os9_gs_free attach detach _getsys` and a few more |
 
