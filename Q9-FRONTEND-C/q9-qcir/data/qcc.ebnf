@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.71
+ * Version:     0.73
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -77,6 +77,8 @@
  *         |     | also as an assignment target (KNOWN_BUGS 10)                             |
  *         |     | sizeof(const T) (KNOWN_BUGS 21); offsetof(type, member) (KNOWN_BUGS 18)  |
  *         |     | comma operator as a statement (KNOWN_BUGS 1)                             |
+ * 26-12-08| 0.72| Floating-point literals with suffix f/F/l/L and with a leading dot (.5)  | ada
+ * 26-12-08| 0.73| Compound literals with run-time values (items are expressions)           | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -459,7 +461,7 @@ globalFloatInit = [ "-" ] globalFloat .
    initializer of a global pointer. Read from the raw text by tcGlobalOne, like the other forms;
    supported in LP64 (Q9-ARM64) so far. */
 globalAddrInit = [ "&" ] ident [ "[" constSize "]" ] .
-globalStringInit = "\042" { character } "\042" .
+globalStringInit = stringPiece { stringSep stringPiece } .
 /* Array size as a constant expression ("char buf[64 + 40];") -- common
    in C and used 16 times in the bootstrap target. The expression is
    evaluated by tcConstArrayLen from the raw text (the declaration actions
@@ -493,7 +495,7 @@ ceTypeWord = ident .
    which tc_floatlit could put a PUSHD. The form only has to be READ here
    so that tcGlobalOne can report it instead of aborting silently. */
 globalValue = globalFloat | globalNumber | globalNeg | globalBool .
-globalFloat = digit { digit } floatTail .
+globalFloat = digit { digit } floatTail [ floatSuffix ] | floatLead [ floatSuffix ] .
 globalBool  = "true" | "false" .
 globalNeg   = "-" ( globalFloat | globalNumber ) .
 globalNumber = ( hexNumber | decNumber ) [ integerSuffix ] .
@@ -823,7 +825,7 @@ initNeg   = "-" ( initFloat | initNumber ) .
    only has to be READABLE here so that "double t[3] = {1.0, 2.0};" gets a
    message instead of silently failing in the parser -- the case is not
    implemented yet (see tcGlobalOne). */
-initFloat = digit { digit } floatTail .
+initFloat = digit { digit } floatTail [ floatSuffix ] | floatLead [ floatSuffix ] .
 /* HEX AND SUFFIXES IN INITIALIZERS (2026-09-16): initNumber read only
    decimal digits -- "unsigned long t[] = { 0x7FF00000UL };" therefore
    failed SILENTLY, although the same number is read in every expression.
@@ -1036,7 +1038,14 @@ factor    = sizeofExpr
 /* C99 compound literals (2026-12-07): "(struct P){ .x = 1 }", "(int[]){ 1, 2 }",
    "&(struct P){ 1, 2 }". compoundLitType deliberately does NOT reuse castType so
    tc_castcapture does not touch tcCastStack during backtracking to castExpr. */
-compoundLit     = "(" compoundLitType ")" initList .
+compoundLit     = "(" compoundLitType ")" clitList .
+/* Items are expressions since 2026-12-08 (run-time values: "(struct S){ .x = i + 1 }"); tc_clititem
+   converts each to the type of its field or element, tc_compoundlit builds the literal. */
+clitList        = "{" [ clitItem { clitMore } ] "}" .
+clitMore        = "," [ clitItem ] .
+clitItem        = clitDesig clitNested | clitNested | clitDesig expr | expr .
+clitDesig       = "[" constSize "]" "=" | "." ident "=" .
+clitNested      = initList .
 compoundLitType = { castQualKw } type pointerDecl [ "[" [ constSize ] "]" ] .
 compoundLitAddr = "&" compoundLit .
 
@@ -1414,7 +1423,7 @@ decNumber = digit { digit } .
    backend and qr68 are all written in the QCC subset without floating
    point. It therefore needs integer arithmetic and is a building block of
    its own -- see docs/FLOAT_PLAN_de.md. */
-floatLit  = digit { digit } floatTail .
+floatLit  = digit { digit } floatTail [ floatSuffix ] | floatLead [ floatSuffix ] .
 /* EXPONENT NOTATION (2026-09-16). "1e2" failed SILENTLY until then, and at
    a spot that cannot be seen from the grammar: the LEXER forms tokens (see
    [LEXER] in qcc.lextab), and "e2" became an ident token that the parser
@@ -1428,5 +1437,9 @@ floatTail = floatDotTail | floatExp .
 floatDotTail = "." { digit } [ floatExp ] .
 floatExp  = ( "e" | "E" ) [ floatExpSign ] digit { digit } .
 floatExpSign = "+" | "-" .
+/* C89 forms (2026-12-08): a leading dot (".5", ".5e3") and the suffixes f/F (float: the value
+   is rounded to single precision, FROUND) and l/L (long double, the same as double here). */
+floatLead = "." digit { digit } [ floatExp ] .
+floatSuffix = "f" | "F" | "l" | "L" .
 letter    = "a"~"z" | "A"~"Z" | "_" .
 digit     = "0"~"9" .

@@ -21,7 +21,6 @@ deshalb bleiben diese Einträge **still**.
 | 26 | `stdlib.h` deklariert die Speicherfunktionen ohne `void *` | `free(p)` mit `struct S *p` | Meldung „argument expects char*, got struct S*“: `malloc`/`calloc`/`realloc` liefern `char *`, `free`/`realloc` nehmen `char *` (C89: `void *`) | gemeldet |
 | 29 | Member eines indizierten Members über einen Zeiger | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | Meldung „chained member access is not supported in this form“; `&a[i].m[k]` endet mit `FAIL` | gemeldet |
 | 31 | Zeiger-Cast nach `long long` | `(long long)p` | 68k/x86: Meldung „cannot cast a pointer to long long“; Umweg `memcpy(&v, &p, sizeof(p))`. Auf Q9-ARM64 behoben (LP64, P2Q/Q2P) | gemeldet |
-| 37 | Zeiger-Feld doppelt indiziert | `const char *u[2] = {"a", "b"}; u[1][0]` | Meldung „array is not two-dimensional“; Umweg `const char *v = u[1]; v[0]` | gemeldet |
 
 ## Hinweise
 
@@ -49,6 +48,16 @@ Umgehung: `memcpy(&a[i], &s, sizeof(s))`. Testfall mit erwarteter Ausgabe:
 des Namens.
 
 ## Behoben
+
+- **37 und kleinere Grenzen** (08.12.2026, Zweig `feature/qcc-small-limits`): ein Feld von
+  Zeigern mit zwei Indizes, `u[1][0]`, lesend und als Zuweisungsziel (37); Gleitkomma-Literale mit den Suffixen `f`/`F`
+  (float, mit `FROUND` gerundet) und `l`/`L` sowie mit führendem Punkt (`.5`); Zeichenketten über
+  256 Byte (in wachsende Puffer dekodiert), auch aneinandergereihte Literale als Initialisierer
+  einer globalen Variable; Compound Literals mit Laufzeitwerten in den Elementen
+  (`(struct S){ .x = i + 1 }`, Aufrufe, verschachtelte Literale); `unsigned int` <-> `double` ohne
+  Vorzeichen (4294967295U wurde zu -1.0; jetzt `U2Q`/`Q2D` und `D2Q`/`Q2I`). Tests:
+  `Q9-QCLIB/68k/tests/limits.c`, `clit.c` 0.12 (68030-Emulator und ARM64 unter QEMU, identisch
+  zum Host-Compiler).
 
 - **32 `long long` und `double` als Wert** (08.12.2026, Zweig `feature/qcc-ll-dbl-byvalue`):
   Auf 68k und x86 laufen diese Parameter und Ergebnisse nicht mehr über die globalen Puffer

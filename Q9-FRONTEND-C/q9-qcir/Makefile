@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.45
+# Version:     0.46
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -35,6 +35,8 @@
 # 26-12-08| 0.45| KNOWN_BUGS 1, 2, 3, 10, 18, 21: comma statement, function pointer        | ada
 #         |     | globals and fields, member of a parenthesized expression, offsetof,      |
 #         |     | sizeof(const T)                                                          |
+# 26-12-08| 0.46| Float suffix and leading dot, long strings, u[i][j], run-time compound   | ada
+#         |     | literal items, unsigned int <-> double                                   |
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -201,6 +203,16 @@ test: $(TARGET)
 	@$(TARGET) 'int tw(int a){ return a; } int (*gfp)(int); static int (*sfp)(int) = tw; struct S { int a; int (*fp)(int); }; struct T { int x; int y; }; int main(){ int i; int j; struct S s; struct T t; char *r; i = 1, j = 2; i++, j--; gfp = tw; s.fp = tw; r = (char *)&t; ((struct T *)r)->y = 3; return gfp(i) + sfp(j) + s.fp(1) + ((struct T *)r)->y + (int)offsetof(struct T, y) + (int)sizeof(const char); }' > $(BUILD)/kb-silent.ir
 	@grep -q '^OK$$' $(BUILD)/kb-silent.ir
 	@grep -q '^GINITADDR sfp 0 tw$$' $(BUILD)/kb-silent.ir
+	@$(TARGET) 'char g[400] = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"; const char *u[2] = { "ab", "cd" }; struct S { int x; int y; }; int main(){ int i; float f; double d; unsigned int n; struct S *s; i = 2; f = .5f; d = n; s = &(struct S){ .y = i + 1 }; return u[1][0] + g[299] + s->y + (int)f; }' > $(BUILD)/limits.ir
+	@grep -q '^OK$$' $(BUILD)/limits.ir
+	@grep -q '^FROUND$$' $(BUILD)/limits.ir
+	@grep -q '^GINIT g 299 120$$' $(BUILD)/limits.ir
+	@grep -q '^Q2D$$' $(BUILD)/limits.ir
+	@grep -q '^LARRAY ' $(BUILD)/limits.ir
+	@$(TARGET) 'int a[2]; int *t[1] = { a }; int main(){ t[0][1] = 5; t[0][1] += 2; return a[1]; }' > $(BUILD)/ptrset.ir
+	@grep -q '^OK$$' $(BUILD)/ptrset.ir
+	@if $(TARGET) 'const char *u[1]; int main(){ u[0][0] = 65; return 0; }' > $(BUILD)/ptrset-const.ir 2> $(BUILD)/ptrset-const.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/ptrset-const.ir
 	@grep -q '^I2D$$' $(BUILD)/clit-review.ir
 	@grep -q '^PUSHD 1073217536 0$$' $(BUILD)/clit-review.ir
 	@grep -q '^BFSTORE 3 3 0$$' $(BUILD)/clit-review.ir
