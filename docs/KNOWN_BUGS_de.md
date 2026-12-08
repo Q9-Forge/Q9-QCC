@@ -50,7 +50,7 @@ des Namens.
 ## Behoben
 
 - **37 und kleinere Grenzen** (08.12.2026, Zweig `feature/qcc-small-limits`): ein Feld von
-  Zeigern mit zwei Indizes, `u[1][0]` (37, lesend); Gleitkomma-Literale mit den Suffixen `f`/`F`
+  Zeigern mit zwei Indizes, `u[1][0]`, lesend und als Zuweisungsziel (37); Gleitkomma-Literale mit den Suffixen `f`/`F`
   (float, mit `FROUND` gerundet) und `l`/`L` sowie mit führendem Punkt (`.5`); Zeichenketten über
   256 Byte (in wachsende Puffer dekodiert), auch aneinandergereihte Literale als Initialisierer
   einer globalen Variable; Compound Literals mit Laufzeitwerten in den Elementen

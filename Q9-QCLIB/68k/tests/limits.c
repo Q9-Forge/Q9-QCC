@@ -7,7 +7,7 @@
  *              Usage: bash tests/libc68k.sh tests/limits.c (68k)
  *                     python3 ../arm64/tests/run_qemu.py tests/limits.c (ARM64)
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-08| 0.10| Initial version                                                          | ada
+ * 26-12-08| 0.11| u[i][j] as an assignment target, also with += and *=                     | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -79,6 +80,23 @@ int main(void)
 	u[1] = "zw";
 	i = 1;
 	printf("CASE ptrarr %d %d %d %d %d\n", u[1][0], u[i][1], gwords[0][2], gwords[i + 1][4], grows[1][1] + grows[0][0]);
+	{
+		int la[2];
+		int *lp[1];
+		char cbuf[4];
+		char *cp[1];
+
+		lp[0] = la;
+		la[1] = 0;
+		cp[0] = cbuf;
+		grows[1][0] = 5;
+		grows[i][1] += 3;
+		grows[0][1] *= 4;
+		lp[0][1] = 9;
+		lp[0][i] += 1;
+		cp[0][2] = 65;
+		printf("CASE ptrset %d %d %d %d %d\n", grow1[0], grow1[1], grow0[1], la[1], cbuf[2]);
+	}
 	printf("CASE done\n");
 	return 0;
 }

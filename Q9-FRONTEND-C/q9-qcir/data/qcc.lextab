@@ -5955,6 +5955,34 @@ static TCType tcPtrArrayIndex2(TCType elem, int slot, const char* gname) {
 	else printf("PTRINDEX %c\nLOADIND %c\n", tcTypeTag(value), tcTypeTag(value));
 	return value;
 }
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcPtrArrayTarget2
+ * Description: "u[i][j] = v" for a one-dimensional array of pointers (KNOWN_BUGS 37, target side):
+ *              the element u[i] is loaded and the address of its element j becomes the target of
+ *              an indirect store. Stack on call: [i, j]; afterwards: the address.
+ * Parameter:   TCType elem                           element type of the array (a pointer)
+ *              int slot                              local slot, -1 for a global
+ *              const char* gname                     name of the global array
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcPtrArrayTarget2(TCType elem, int slot, const char* gname) {
+	TCType value = tcPointee(elem);
+	if (elem.pointeeConst && elem.pointers == 1) { tcErrAt(parserActionAt); fprintf(stderr, "cannot assign through pointer to const\n"); actionErrors++; }
+	tcStashChainedIndex();
+	if (slot >= 0) printf("LOADIDX L %d p\n", slot);
+	else printf("LOADIDX G %s p\n", gname);
+	tcUnstashChainedIndex();
+	if (!tcIsPointer(value) && value.base == 'v') {
+		tcErrAt(parserActionAt); fprintf(stderr, "cannot dereference void*\n"); actionErrors++;
+		value = tcMakeType('i', 0);
+	}
+	tcEmitElemIndexStep(value);
+	tcTargetType = value;
+	tcTargetIndirect = 1;
+	tcTargetIsArray = 0;
+	tcTargetIsGlobal = 0;
+	tcTargetSlot = -1;
+}
 /* field[i][j] of a two-dimensional array field (tcStructFieldRowLen>0).
    Stack on call: [firstIndex, fieldAddress] -- the second index was stashed
    before with tcStashChainedIndex(). load=1: read context (appends
@@ -13461,7 +13489,11 @@ void tc_target(const char* start, const char* end) {
 		tcTargetIsGlobal = 1;
 		tcTargetType = tcGlobalTypes[global];
 		if (tcGlobalConst[global]) { tcErrAt(start); fprintf(stderr, "cannot assign to const variable\n"); actionErrors++; }
-		if (tcTargetIsArray && tcGlobalArrayLen[global]) {
+		if (tcTargetIsArray && tcGlobalArrayLen[global] && tcGlobalArrayNDims[global] == 1 &&
+		    tcIsPointer(tcTargetType) && tcCountTopIndexes(nameEnd, end) == 2) {
+			tcPtrArrayTarget2(tcGlobalTypes[global], -1, tcTargetGlobal);
+		}
+		else if (tcTargetIsArray && tcGlobalArrayLen[global]) {
 			tcCheckNDIndex(tcGlobalArrayNDims[global], tcGlobalArrayDims[global], tcCountTopIndexes(nameEnd, end));
 			tcCheckConstIndex(start, end, tcGlobalArrayLen[global]);
 		}
@@ -13477,6 +13509,9 @@ void tc_target(const char* start, const char* end) {
 			/* Element stride: a structure element moves by its size (KNOWN_BUGS 22). */
 			tcTargetIndirect = 1; printf("LOADGP %s\n", tcTargetGlobal); tcEmitElemIndexStep(tcTargetType);
 		} else if (!!tcGlobalArrayLen[global] != tcTargetIsArray) { tcErrAt(start); fprintf(stderr, "array index mismatch\n"); actionErrors++; }
+	} else if (tcTargetSlot >= 0 && tcTargetIsArray && tcLocalArrayLen[tcTargetSlot] && tcLocalArrayNDims[tcTargetSlot] == 1 &&
+	           tcIsPointer(tcLocalTypes[tcTargetSlot]) && tcCountTopIndexes(nameEnd, end) == 2) {
+		tcPtrArrayTarget2(tcLocalTypes[tcTargetSlot], tcTargetSlot, 0);
 	} else if (tcTargetSlot >= 0 && tcTargetIsArray && tcLocalArrayLen[tcTargetSlot]) {
 		tcCheckNDIndex(tcLocalArrayNDims[tcTargetSlot], tcLocalArrayDims[tcTargetSlot], tcCountTopIndexes(nameEnd, end));
 		tcCheckConstIndex(start, end, tcLocalArrayLen[tcTargetSlot]);

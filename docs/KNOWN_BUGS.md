@@ -51,7 +51,7 @@ the name.
 ## Fixed
 
 - **37 and smaller limits** (2026-12-08, branch `feature/qcc-small-limits`): an array of
-  pointers indexed twice, `u[1][0]` (37, reading); floating-point literals with the suffixes
+  pointers indexed twice, `u[1][0]`, read and as an assignment target (37); floating-point literals with the suffixes
   `f`/`F` (float, rounded with `FROUND`) and `l`/`L`, and with a leading dot (`.5`); string
   literals longer than 256 bytes (decoded into growing buffers), also adjacent literals as the
   initializer of a global; compound literals with run-time values in their items

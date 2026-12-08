@@ -209,6 +209,10 @@ test: $(TARGET)
 	@grep -q '^GINIT g 299 120$$' $(BUILD)/limits.ir
 	@grep -q '^Q2D$$' $(BUILD)/limits.ir
 	@grep -q '^LARRAY ' $(BUILD)/limits.ir
+	@$(TARGET) 'int a[2]; int *t[1] = { a }; int main(){ t[0][1] = 5; t[0][1] += 2; return a[1]; }' > $(BUILD)/ptrset.ir
+	@grep -q '^OK$$' $(BUILD)/ptrset.ir
+	@if $(TARGET) 'const char *u[1]; int main(){ u[0][0] = 65; return 0; }' > $(BUILD)/ptrset-const.ir 2> $(BUILD)/ptrset-const.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/ptrset-const.ir
 	@grep -q '^I2D$$' $(BUILD)/clit-review.ir
 	@grep -q '^PUSHD 1073217536 0$$' $(BUILD)/clit-review.ir
 	@grep -q '^BFSTORE 3 3 0$$' $(BUILD)/clit-review.ir
