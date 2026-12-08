@@ -16,7 +16,6 @@ entries stay **silent**.
 | 9 | typedef of a struct defined later | `typedef struct V V; struct V { int a; };` | message "unknown struct or union 'V'" | reported |
 | 11 | `sizeof` with a non-constant index | `sizeof(p[i++])` | message "unknown function 'sizeof'" | reported |
 | 12 | Static local with a constant at the start of a longer initializer | `static int x = 5 + 3;` in a function | `FAIL` (the number alone matches the constant alternative, which does not backtrack) | **silent** |
-| 19 | Two-dimensional array as a parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` has type `char` instead of `char *` ("argument expects char*, got char") | reported |
 | 23 | Self-reference inside a structure typedef | `typedef struct N { struct N *next; } N;` | message "unknown struct or union 'N'" | reported |
 | 26 | `stdlib.h` declares the memory functions without `void *` | `free(p)` with `struct S *p` | message "argument expects char*, got struct S*": `malloc`/`calloc`/`realloc` return `char *`, `free`/`realloc` take `char *` (C89: `void *`) | reported |
 | 29 | Member of an indexed member through a pointer | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | message "chained member access is not supported in this form"; `&a[i].m[k]` ends with `FAIL` | reported |
@@ -50,6 +49,13 @@ the name.
 
 ## Fixed
 
+- **19 and pointers to arrays** (2026-12-08, branch `feature/qcc-dynamic-tables`): `T (*p)[N]`
+  as a global variable (before: `FAIL`); `p[i]` with fewer indexes than dimensions is the
+  address of row i (before: a load of one element with the element type, which is also 19 for a
+  two-dimensional parameter `char b[8][32]`); `p[i] + 1` steps by the row that is left; rows of
+  structures with a member access (`p[i][j].a`, also as an assignment target); a row as an
+  assignment target and too many indexes are reported. Tests: `Q9-QCLIB/68k/tests/ptrarray.c`
+  (68030 emulator, identical to the host), eight checks in `runtests.sh`.
 - **37 and smaller limits** (2026-12-08, branch `feature/qcc-small-limits`): an array of
   pointers indexed twice, `u[1][0]`, read and as an assignment target (37); floating-point literals with the suffixes
   `f`/`F` (float, rounded with `FROUND`) and `l`/`L`, and with a leading dot (`.5`); string

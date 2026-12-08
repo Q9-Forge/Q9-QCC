@@ -16,7 +16,6 @@ deshalb bleiben diese Einträge **still**.
 | 9 | typedef auf eine erst später definierte Struktur | `typedef struct V V; struct V { int a; };` | Meldung „unknown struct or union 'V'“ | gemeldet |
 | 11 | `sizeof` mit nicht konstantem Index | `sizeof(p[i++])` | Meldung „unknown function 'sizeof'“ | gemeldet |
 | 12 | Statische lokale Variable, deren Initialisierer mit einer Konstanten beginnt | `static int x = 5 + 3;` in einer Funktion | `FAIL` (die Zahl allein passt auf die Konstanten-Alternative, die nicht zurücksetzt) | **still** |
-| 19 | Zweidimensionales Array als Parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` hat den Typ `char` statt `char *` („argument expects char*, got char“) | gemeldet |
 | 23 | Selbstbezug in einem Struktur-typedef | `typedef struct N { struct N *next; } N;` | Meldung „unknown struct or union 'N'“ | gemeldet |
 | 26 | `stdlib.h` deklariert die Speicherfunktionen ohne `void *` | `free(p)` mit `struct S *p` | Meldung „argument expects char*, got struct S*“: `malloc`/`calloc`/`realloc` liefern `char *`, `free`/`realloc` nehmen `char *` (C89: `void *`) | gemeldet |
 | 29 | Member eines indizierten Members über einen Zeiger | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | Meldung „chained member access is not supported in this form“; `&a[i].m[k]` endet mit `FAIL` | gemeldet |
@@ -49,6 +48,14 @@ des Namens.
 
 ## Behoben
 
+- **19 und Zeiger auf Felder** (08.12.2026, Zweig `feature/qcc-dynamic-tables`): `T (*p)[N]`
+  als globale Variable (vorher: `FAIL`); `p[i]` mit weniger Indizes als Dimensionen ist die
+  Adresse der Zeile i (vorher: ein Ladebefehl für ein Element mit dem Elementtyp, das ist auch 19
+  bei einem zweidimensionalen Parameter `char b[8][32]`); `p[i] + 1` rückt um die verbleibende
+  Zeile weiter; Zeilen von Strukturen mit Elementzugriff (`p[i][j].a`, auch als Zuweisungsziel);
+  eine Zeile als Zuweisungsziel und zu viele Indizes werden gemeldet. Tests:
+  `Q9-QCLIB/68k/tests/ptrarray.c` (68030-Emulator, identisch zum Host), acht Prüfungen in
+  `runtests.sh`.
 - **37 und kleinere Grenzen** (08.12.2026, Zweig `feature/qcc-small-limits`): ein Feld von
   Zeigern mit zwei Indizes, `u[1][0]`, lesend und als Zuweisungsziel (37); Gleitkomma-Literale mit den Suffixen `f`/`F`
   (float, mit `FROUND` gerundet) und `l`/`L` sowie mit führendem Punkt (`.5`); Zeichenketten über
