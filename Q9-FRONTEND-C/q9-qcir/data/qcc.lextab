@@ -4222,17 +4222,16 @@ typedef struct TCType {
  * EVERY single named field of all three -- no field can be spared here, so
  * the usual "fold unused fields into a reserve block" technique does not
  * apply. 32 covers all three exactly. */
-#define MAX_STRUCTS 48
 #define MAX_STRUCT_FIELDS 32
-static char tcStructNames[MAX_STRUCTS][32];
-static int  tcStructFieldCount[MAX_STRUCTS];
-static char tcStructFieldNames[MAX_STRUCTS][MAX_STRUCT_FIELDS][32];
-static TCType tcStructFieldTypes[MAX_STRUCTS][MAX_STRUCT_FIELDS];
-static int  tcStructFieldOffsetK[MAX_STRUCTS][MAX_STRUCT_FIELDS];
+static char (*tcStructNames)[32];
+static int  *tcStructFieldCount;
+static char (*tcStructFieldNames)[MAX_STRUCT_FIELDS][32];
+static TCType (*tcStructFieldTypes)[MAX_STRUCT_FIELDS];
+static int  (*tcStructFieldOffsetK)[MAX_STRUCT_FIELDS];
 /* Pointer part of the SAME offset: the value is tcStructFieldOffsetK + n*P,
    where P is the pointer size of the target (qir68k 4, qirarm64 8). See
    the layout comment in tcRegisterStruct. */
-static int  tcStructFieldOffsetN[MAX_STRUCTS][MAX_STRUCT_FIELDS];
+static int  (*tcStructFieldOffsetN)[MAX_STRUCT_FIELDS];
 /* UNTIL 2026-09-15 this said TC_PTR_SLOT 8: a pointer in a struct ALWAYS
    took eight bytes, regardless of the target, so that a single offset
    computed by the frontend was valid for 68k AND ARM64. On the 68k half of
@@ -4245,11 +4244,11 @@ static int  tcStructFieldOffsetN[MAX_STRUCTS][MAX_STRUCT_FIELDS];
 #define TC_PTR_SMALL 4
 #define TC_PTR_LARGE 8
 
-static int  tcStructFieldArrayLen[MAX_STRUCTS][MAX_STRUCT_FIELDS]; /* 0=scalar, positive=fixed array, -1=flexible array */
+static int  (*tcStructFieldArrayLen)[MAX_STRUCT_FIELDS]; /* 0=scalar, positive=fixed array, -1=flexible array */
 /* Non-zero only for two-dimensional fields: the length of ONE row.
    "x.field[i]" then yields base + i*rowlength as a POINTER instead of an
    element value. */
-static int  tcStructFieldRowLen[MAX_STRUCTS][MAX_STRUCT_FIELDS];
+static int  (*tcStructFieldRowLen)[MAX_STRUCT_FIELDS];
 /* Bit field metadata (2026-09-17): BitWidth>0 marks a bit field,
    BitOffset is the bit offset FROM THE MSB of the 4-byte storage unit
    ("unsigned int a:3;" occupies the TOP 3 bits, the next bit field
@@ -4257,8 +4256,8 @@ static int  tcStructFieldRowLen[MAX_STRUCTS][MAX_STRUCT_FIELDS];
    {offset:width} operand of the 68020 bit field instructions
    BFEXTU/BFEXTS/BFINS expects). Only int/unsigned int is supported as the
    base type, see tc_bitfield. */
-static int  tcStructFieldBitWidth[MAX_STRUCTS][MAX_STRUCT_FIELDS];
-static int  tcStructFieldBitOffset[MAX_STRUCTS][MAX_STRUCT_FIELDS];
+static int  (*tcStructFieldBitWidth)[MAX_STRUCT_FIELDS];
+static int  (*tcStructFieldBitOffset)[MAX_STRUCT_FIELDS];
 
 /* "const" ON THE FIELD TYPE -- parsed and DISCARDED until 2026-09-07.
  *
@@ -4274,18 +4273,18 @@ static int  tcStructFieldBitOffset[MAX_STRUCTS][MAX_STRUCT_FIELDS];
  * cleared at the end of every structField line. The distinction is the same
  * as for variables (tc_local): for a POINTER the pointee is constant
  * (pointeeConst in the field type), for everything else the FIELD itself. */
-static char tcStructFieldConst[MAX_STRUCTS][MAX_STRUCT_FIELDS];
+static char (*tcStructFieldConst)[MAX_STRUCT_FIELDS];
 static int  tcFieldConst = 0;
 static int  tcPendingBitWidth = 0;  /* set by tc_bitfield, consumed by tc_structfield */
-static int  tcStructByteSizeK[MAX_STRUCTS];
+static int  *tcStructByteSizeK;
 /* Struct alignment of its own (2026-09-17): NEVER above 2, also for
    int/pointers/embedded structs -- the target ABI aligns everything in a
    structure to at most 2 ("struct{char c;int i;}" is 6 bytes, not 8) and
    rounds the total size up to THIS alignment, not rigidly to 4. Embedded
    structs carry their OWN (recursively computed) alignment, not a fixed
    value. */
-static int  tcStructAlign[MAX_STRUCTS];
-static int  tcStructByteSizeN[MAX_STRUCTS];  /* pointer part of the struct size */
+static int  *tcStructAlign;
+static int  *tcStructByteSizeN;  /* pointer part of the struct size */
 static int  tcStructCount = 0;
 static char tcStructBuildName[32];
 static int  tcStructBuildFieldCount = 0;
@@ -4338,9 +4337,8 @@ static int  tcStructPending = -1;
    "struct S { };" (empty body, invalid in C) -- both would arrive at
    tc_structend with zero fields. */
 static int  tcStructHasBody = 0;
-#define MAX_TYPEDEFS 128
-static char tcTypedefNames[MAX_TYPEDEFS][32];
-static TCType tcTypedefTypes[MAX_TYPEDEFS];
+static char (*tcTypedefNames)[32];
+static TCType *tcTypedefTypes;
 static int  tcTypedefCount = 0;
 static int  tcTypedefJustAdded = 0;  /* 1 = the last typedef target was registered, see tc_typedefarray */
 /* ---- Function pointers -------------------------------------------------
@@ -4348,11 +4346,10 @@ static int  tcTypedefJustAdded = 0;  /* 1 = the last typedef target was register
    tcIsPointer correctly returns 1 -- important, because backend/IR
    distinguish pointer and number values by it). structId carries the
    1-based signature id, just like the struct index for base='s'. */
-#define MAX_FNSIGS 16
 #define MAX_FNSIG_PARAMS 8
-static TCType tcFnSigRet[MAX_FNSIGS];
-static int    tcFnSigNargs[MAX_FNSIGS];
-static TCType tcFnSigParams[MAX_FNSIGS][MAX_FNSIG_PARAMS];
+static TCType *tcFnSigRet;
+static int    *tcFnSigNargs;
+static TCType (*tcFnSigParams)[MAX_FNSIG_PARAMS];
 static int    tcFnSigCount = 0;
 static TCType tcFnPtrRetPending;     /* return type, remembered at the "(" of the pointer parenthesis */
 /* The first ')' after the declared name closes (*name); the next pair
@@ -4432,35 +4429,16 @@ static int tcFnSigSame(int sigA, int sigB) {
    storage/the type system an enum value simply stays 'i' (int), no type
    identity/check of its own needed (as in C, where enum is freely
    interchangeable with int). */
-#define MAX_ENUM_CONSTANTS 128
-static char tcEnumConstNames[MAX_ENUM_CONSTANTS][32];
-static int32_t tcEnumConstValues[MAX_ENUM_CONSTANTS];
+static char (*tcEnumConstNames)[32];
+static int32_t *tcEnumConstValues;
 static int  tcEnumConstCount = 0;
-#define MAX_ENUM_TYPES 16
-static char tcEnumTypeNames[MAX_ENUM_TYPES][32];
+static char (*tcEnumTypeNames)[32];
 static int  tcEnumTypeCount = 0;
-/* 2026-07-25: MAX_LOCALS/MAX_GLOBALS/MAX_FUNCTIONS used to be scattered
-   as bare "64" literals -- and tcLocalCount had NO bounds check at all
-   before writing into tcNames[]/tcLocalTypes[]/... (a real buffer overflow
-   with >64 parameters+locals in a single function, not just too small a
-   limit). Found during the scaling test for the -largedata function call
-   switch of the C backend with 150 generated functions, which promptly
-   broke tcFunctionCount>=64. Limits generously raised AND tcLocalCount
-   checked for the first time at all (see tc_param/tc_local), analogous to
-   the pattern already present for MAX_STRUCTS/MAX_TYPEDEFS/
-   MAX_ENUM_CONSTANTS further up. */
-#define MAX_LOCALS 256
-#define MAX_GLOBALS 512
-/* 768 instead of 512 since 2026-09-16: the floating-point converter in
-   tc_floatlit brings fourteen functions of its own, and with them the
-   generated parser exceeded the old limit when TRANSLATING ITSELF -- "too
-   many functions". The price shows in the data area: tcFunctionParamTypes
-   is by far the largest array there (MAX_FUNCTIONS * 64 * sizeof(TCType)).
-   1024 since 2026-12-08: with the C99 work the generated parser has more than 768 functions
-   again, and translating itself (tests/kette_68k.sh) stopped with "too many functions",
-   which then showed only as "syntax error at end of input". About 380 bytes per entry. */
-#define MAX_FUNCTIONS 1024
-static char tcNames[MAX_LOCALS][32];        /* local variables of the current function */
+/* Locals, globals and functions: fixed limits until 2026-12-08 (bare "64" literals at first,
+   later MAX_LOCALS/MAX_GLOBALS/MAX_FUNCTIONS, raised several times whenever the self-translation
+   of the generated parser stopped with "too many functions"). They grow on demand since then,
+   see DYNAMIC TABLES further down. */
+static char (*tcNames)[32];        /* local variables of the current function */
 static int  tcLocalCount = 0;
 /* Own variadic function definitions (2026-09-23). tcFuncIsVariadic is
    reset per function in tc_defname and set by tc_funcellipsis as soon as
@@ -4475,7 +4453,7 @@ static int  tcLocalCount = 0;
    expression). */
 static int  tcFuncIsVariadic = 0;
 static int  tcVaApSlot = -1;
-static TCType tcLocalTypes[MAX_LOCALS];
+static TCType *tcLocalTypes;
 /* K&R parameter lists. Two separate buffers, because the order inside the
    parentheses is DECISIVE and that of the declarations is NOT:
    "f(a,b) char *b; int a;" has parameter 0 = a. tc_krend merges both. */
@@ -4487,12 +4465,12 @@ static const char* tcKrDeclStart[MAX_KR_PARAMS];
 static const char* tcKrDeclEnd[MAX_KR_PARAMS];
 static TCType tcKrDeclType[MAX_KR_PARAMS];
 static int tcKrDeclCount = 0;
-static int  tcLocalArrayLen[MAX_LOCALS];     /* 0 = scalar, otherwise the TOTAL (flat) element count */
+static int  *tcLocalArrayLen;     /* 0 = scalar, otherwise the TOTAL (flat) element count */
 #define TC_MAXDIMS 6                 /* generous upper limit for array dimensions, see tcEmitNDCombine */
 #define TC_OPEN_ARRAY_LEN 0x7FFFFFFF /* "extern T x[];": array of unknown length, see tc_externglobaldecl */
-static int  tcLocalArrayNDims[MAX_LOCALS];   /* 1 = no multi-dim array (scalar/1D also counts as 1) */
-static int  tcLocalArrayDims[MAX_LOCALS][TC_MAXDIMS - 1]; /* [0]=dim2, [1]=dim3, ... -- only the first NDims-1 entries valid */
-static int  tcLocalConst[MAX_LOCALS];        /* 1 = declared with "const" (also parameters) */
+static int  *tcLocalArrayNDims;   /* 1 = no multi-dim array (scalar/1D also counts as 1) */
+static int  (*tcLocalArrayDims)[TC_MAXDIMS - 1]; /* [0]=dim2, [1]=dim3, ... -- only the first NDims-1 entries valid */
+static int  *tcLocalConst;        /* 1 = declared with "const" (also parameters) */
 /* Block scopes (2026-08-20, a real finding in the bootstrap compiler on
    the Q9): tcNames[]/tcLocalTypes[]/... are FLAT per function. A block
    ("{ const char* q = p; ... }") creates a NEW slot for each declaration --
@@ -4513,18 +4491,18 @@ static int  tcLocalConst[MAX_LOCALS];        /* 1 = declared with "const" (also 
    visible until the end of the function (in real C it ends with the switch
    body). */
 #define MAX_BLOCK_DEPTH 64
-static int  tcLocalDead[MAX_LOCALS];         /* 1 = slot belongs to a block that has been left */
+static int  *tcLocalDead;         /* 1 = slot belongs to a block that has been left */
 static int  tcScopeMark[MAX_BLOCK_DEPTH];    /* tcLocalCount when entering block N */
 static int  tcScopeDepth = 0;
 static int  tcForScopeMark[MAX_BLOCK_DEPTH];
 static int  tcForScopeDepth = 0;
-static char tcGlobalNames[MAX_GLOBALS][32];   /* global variables of the program */
+static char (*tcGlobalNames)[32];   /* global variables of the program */
 static int  tcGlobalCount = 0;
-static TCType tcGlobalTypes[MAX_GLOBALS];
-static int  tcGlobalArrayLen[MAX_GLOBALS];
-static int  tcGlobalArrayNDims[MAX_GLOBALS];  /* see tcLocalArrayNDims */
-static int  tcGlobalArrayDims[MAX_GLOBALS][TC_MAXDIMS - 1]; /* see tcLocalArrayDims */
-static int  tcGlobalConst[MAX_GLOBALS];       /* 1 = declared with "const" */
+static TCType *tcGlobalTypes;
+static int  *tcGlobalArrayLen;
+static int  *tcGlobalArrayNDims;  /* see tcLocalArrayNDims */
+static int  (*tcGlobalArrayDims)[TC_MAXDIMS - 1]; /* see tcLocalArrayDims */
+static int  *tcGlobalConst;       /* 1 = declared with "const" */
 /* Multi-file translation (2026-07-25): tcFunctionIsDeclOnly/
    tcGlobalIsDeclOnly mark a bare prototype or "extern <type> <name>;"
    declaration -- it exists in this file only as a signature/type, WITHOUT
@@ -4534,20 +4512,20 @@ static int  tcGlobalConst[MAX_GLOBALS];       /* 1 = declared with "const" */
    the CALLEXT ABI of the target C library). tcFunctionIsStatic/
    tcGlobalIsStatic give "static" a real meaning for the first time
    (visibility control for the linker in the backends). */
-static int  tcFunctionIsDeclOnly[MAX_FUNCTIONS];
-static int  tcFunctionIsStatic[MAX_FUNCTIONS];
-static int  tcGlobalIsDeclOnly[MAX_GLOBALS];
-static int  tcGlobalIsStatic[MAX_GLOBALS];
+static int  *tcFunctionIsDeclOnly;
+static int  *tcFunctionIsStatic;
+static int  *tcGlobalIsDeclOnly;
+static int  *tcGlobalIsStatic;
 static int  tcIdxNDScratchDeclared[TC_MAXDIMS + 1]; /* index 2..TC_MAXDIMS: GLOBAL __idxNd_<lvl> declared once */
 static int  tcPtrIdxScratchDeclared[TC_MAXDIMS + 1]; /* ditto for nested pointer indices */
 static int  tcStructCopyScratchDeclared; /* ditto for the source address of a struct copy */
-static int  tcStructRetDeclared[MAX_STRUCTS]; /* one return buffer per struct type, see tc_return */
+static int  *tcStructRetDeclared; /* one return buffer per struct type, see tc_return */
 static int  tcStructArgSeq; /* running number: an argument buffer of its own per CALL SITE, see
    tc_arg */
 /* 1 = the slot holds the ADDRESS of a struct (parameter), 0 = the data
    lie in the slot itself (local variable with LARRAY). tcLocalArrayLen is 0
    for both, hence this marker of its own. */
-static int  tcLocalStructByAddr[MAX_LOCALS];
+static int  *tcLocalStructByAddr;
 static int  tcVarInitSlot = -1;
 /* DOUBLE AS PARAMETER / RETURN VALUE (2026-09-16). A parameter lives in a
    SLOT, and that is fixed at four bytes in the frame (68k:
@@ -4559,14 +4537,14 @@ static int  tcVarInitSlot = -1;
    A BUFFER OF ITS OWN PER CALL SITE, not per position -- otherwise a nested
    call ("f(1.0, g(2.0))") would overwrite the argument already stored.
    The same reasoning as for __structArg_*, see tc_arg. */
-static int  tcLocalDoubleByAddr[MAX_LOCALS];
+static int  *tcLocalDoubleByAddr;
 static int  tcDoubleArgSeq = 0;
 static int  tcDoubleRetDeclared = 0;
 /* long long (2026-09-23): exactly the same boxing infrastructure as for
    double, variables of their own instead of reuse -- a function can have
    both double and long long parameters, and both must unpack
    independently. */
-static int  tcLocalLongLongByAddr[MAX_LOCALS];
+static int  *tcLocalLongLongByAddr;
 static int  tcLongLongArgSeq = 0;
 static int  tcLongLongRetDeclared = 0;
 /* Forward declaration: the generator emits tc_varinit before
@@ -4597,24 +4575,24 @@ static int tcFunctionBodyActive = 0;
 static int tcFuncGlobalIndex = -1;
 static int tcEnsureFuncGlobal(void);
 static int tcEmitStringGlobal(const char* start, const char* end);
-static char tcFunctionNames[MAX_FUNCTIONS][32];
+static char (*tcFunctionNames)[32];
 /* QCC's bootstrap grammar intentionally accepts one declarator per
    declaration.  Keep these separate so the generated parser is itself
    valid QCC input. */
-static TCType tcFunctionReturnTypes[MAX_FUNCTIONS];
-static TCType tcFunctionParamTypes[MAX_FUNCTIONS][64];
-static int tcFunctionNargs[MAX_FUNCTIONS];
-static int tcFunctionHasPrototype[MAX_FUNCTIONS];
+static TCType *tcFunctionReturnTypes;
+static TCType (*tcFunctionParamTypes)[64];
+static int *tcFunctionNargs;
+static int *tcFunctionHasPrototype;
 static int tcFunctionCount = 0;
-static int tcFunctionIsExternal[MAX_FUNCTIONS];  /* 1 = extern declaration, no QCC body/FUNC block */
-static int tcFunctionIsVariadic[MAX_FUNCTIONS];  /* 1 = "..." at the end of the parameter list (like printf) */
+static int *tcFunctionIsExternal;  /* 1 = extern declaration, no QCC body/FUNC block */
+static int *tcFunctionIsVariadic;  /* 1 = "..." at the end of the parameter list (like printf) */
 #define TC_FUNC_ATTR_VARIADIC 1
 #define TC_FUNC_ATTR_CONV_INTERRUPT 2
 #define TC_FUNC_ATTR_CONV_TRAP 4
 #define TC_FUNC_ATTR_CONV_NAKED 6
 #define TC_FUNC_ATTR_DRIVER 8 /* modul driver: register ABI entry (a1,a2,d0,d2), carry return */
 static char tcPendingConvention[64] = "";
-static char tcFunctionConvention[MAX_FUNCTIONS][64];
+static char (*tcFunctionConvention)[64];
 /* Collecting state while a single externDecl is parsed (analogous to
    tcStructBuildFieldTypes for struct fields). */
 static char tcExternName[32];
@@ -4784,11 +4762,236 @@ static int  tcNextLabel = 0;
    number is assigned at the FIRST occurrence, whether that was the jump or
    the label -- the resolution to the real address is done by the assembler
    anyway. */
-#define MAX_GOTO_LABELS 512
-static char tcGotoNames[MAX_GOTO_LABELS][32];
-static int  tcGotoLabel[MAX_GOTO_LABELS];    /* zugeordnete IR-Labelnummer */
-static char tcGotoDefined[MAX_GOTO_LABELS];  /* Marke "name:" gesehen */
-static char tcGotoUsed[MAX_GOTO_LABELS];     /* "goto name;" gesehen */
+static char (*tcGotoNames)[32];
+static int  *tcGotoLabel;    /* zugeordnete IR-Labelnummer */
+static char *tcGotoDefined;  /* Marke "name:" gesehen */
+static char *tcGotoUsed;     /* "goto name;" gesehen */
+static char (*tcPreTdNames)[32];   /* see tc_pretypedef scan */
+
+/* DYNAMIC TABLES (2026-12-08): the tables of structures, typedefs, function pointer signatures,
+   enum constants and types, locals, globals, functions, goto labels and pre-scanned typedef
+   names grow on demand instead of stopping at a fixed MAX_* limit ("too many functions" ended
+   the self-translation more than once). Each table is a pointer to its rows (the form
+   "T (*p)[N]" keeps every access p[i]/p[i][j] unchanged); tcGrow<Group> doubles all tables of
+   a group together, the new part cleared like a static array. Two limits stay: a structure or
+   signature id lives in TCType.structId (one byte), hence TC_STRUCT_LIMIT and TC_FNSIG_LIMIT. */
+#define TC_STRUCT_LIMIT 255
+#define TC_FNSIG_LIMIT 255
+extern void exit(int code);
+static int tcStructCap = 0;
+static int tcTypedefCap = 0;
+static int tcFnSigCap = 0;
+static int tcEnumConstCap = 0;
+static int tcEnumTypeCap = 0;
+static int tcLocalCap = 0;
+static int tcGlobalCap = 0;
+static int tcFunctionCap = 0;
+static int tcGotoCap = 0;
+static int tcPreTdCap = 0;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowTable
+ * Description: Grow a table from oldN to newN rows of elemSize bytes, the new rows cleared.
+ * Parameter:   void* p                               table, 0 at first
+ *              int oldN                              old number of rows
+ *              int newN                              new number of rows
+ *              int elemSize                          bytes per row
+ * Return:      void*                                 the (possibly moved) table
+ *-------------------------------------------------------------------------------------------------*/
+static void* tcGrowTable(void* p, int oldN, int newN, int elemSize) {
+	char* q = realloc((char*)p, newN * elemSize);
+	if (!q) { fprintf(stderr, "qcc: out of memory for a table\n"); exit(1); }
+	memset(q + oldN * elemSize, 0, (newN - oldN) * elemSize);
+	return q;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcNewCap
+ * Description: New capacity for a table that has to hold need rows: doubled, at least first.
+ * Parameter:   int cap                               current capacity
+ *              int need                              number of rows needed
+ *              int first                             capacity of the first allocation
+ * Return:      int                                   new capacity
+ *-------------------------------------------------------------------------------------------------*/
+static int tcNewCap(int cap, int need, int first) {
+	int n = cap > 0 ? cap * 2 : first;
+	while (n < need) n = n * 2;
+	return n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowStructs
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowStructs(int need) {
+	int n;
+	if (need <= tcStructCap) return;
+	n = tcNewCap(tcStructCap, need, 32);
+	tcStructNames = tcGrowTable(tcStructNames, tcStructCap, n, (int)sizeof(char) * (32));
+	tcStructFieldCount = tcGrowTable(tcStructFieldCount, tcStructCap, n, (int)sizeof(int));
+	tcStructFieldNames = tcGrowTable(tcStructFieldNames, tcStructCap, n, (int)sizeof(char) * (MAX_STRUCT_FIELDS) * (32));
+	tcStructFieldTypes = tcGrowTable(tcStructFieldTypes, tcStructCap, n, (int)sizeof(TCType) * (MAX_STRUCT_FIELDS));
+	tcStructFieldOffsetK = tcGrowTable(tcStructFieldOffsetK, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldOffsetN = tcGrowTable(tcStructFieldOffsetN, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldArrayLen = tcGrowTable(tcStructFieldArrayLen, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldRowLen = tcGrowTable(tcStructFieldRowLen, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldBitWidth = tcGrowTable(tcStructFieldBitWidth, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldBitOffset = tcGrowTable(tcStructFieldBitOffset, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldConst = tcGrowTable(tcStructFieldConst, tcStructCap, n, (int)sizeof(char) * (MAX_STRUCT_FIELDS));
+	tcStructByteSizeK = tcGrowTable(tcStructByteSizeK, tcStructCap, n, (int)sizeof(int));
+	tcStructAlign = tcGrowTable(tcStructAlign, tcStructCap, n, (int)sizeof(int));
+	tcStructByteSizeN = tcGrowTable(tcStructByteSizeN, tcStructCap, n, (int)sizeof(int));
+	tcStructRetDeclared = tcGrowTable(tcStructRetDeclared, tcStructCap, n, (int)sizeof(int));
+	tcStructCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowTypedefs
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowTypedefs(int need) {
+	int n;
+	if (need <= tcTypedefCap) return;
+	n = tcNewCap(tcTypedefCap, need, 64);
+	tcTypedefNames = tcGrowTable(tcTypedefNames, tcTypedefCap, n, (int)sizeof(char) * (32));
+	tcTypedefTypes = tcGrowTable(tcTypedefTypes, tcTypedefCap, n, (int)sizeof(TCType));
+	tcTypedefCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowFnSigs
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowFnSigs(int need) {
+	int n;
+	if (need <= tcFnSigCap) return;
+	n = tcNewCap(tcFnSigCap, need, 16);
+	tcFnSigRet = tcGrowTable(tcFnSigRet, tcFnSigCap, n, (int)sizeof(TCType));
+	tcFnSigNargs = tcGrowTable(tcFnSigNargs, tcFnSigCap, n, (int)sizeof(int));
+	tcFnSigParams = tcGrowTable(tcFnSigParams, tcFnSigCap, n, (int)sizeof(TCType) * (MAX_FNSIG_PARAMS));
+	tcFnSigCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowEnumConsts
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowEnumConsts(int need) {
+	int n;
+	if (need <= tcEnumConstCap) return;
+	n = tcNewCap(tcEnumConstCap, need, 64);
+	tcEnumConstNames = tcGrowTable(tcEnumConstNames, tcEnumConstCap, n, (int)sizeof(char) * (32));
+	tcEnumConstValues = tcGrowTable(tcEnumConstValues, tcEnumConstCap, n, (int)sizeof(int32_t));
+	tcEnumConstCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowEnumTypes
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowEnumTypes(int need) {
+	int n;
+	if (need <= tcEnumTypeCap) return;
+	n = tcNewCap(tcEnumTypeCap, need, 16);
+	tcEnumTypeNames = tcGrowTable(tcEnumTypeNames, tcEnumTypeCap, n, (int)sizeof(char) * (32));
+	tcEnumTypeCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowLocals
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowLocals(int need) {
+	int n;
+	if (need <= tcLocalCap) return;
+	n = tcNewCap(tcLocalCap, need, 64);
+	tcNames = tcGrowTable(tcNames, tcLocalCap, n, (int)sizeof(char) * (32));
+	tcLocalTypes = tcGrowTable(tcLocalTypes, tcLocalCap, n, (int)sizeof(TCType));
+	tcLocalArrayLen = tcGrowTable(tcLocalArrayLen, tcLocalCap, n, (int)sizeof(int));
+	tcLocalArrayNDims = tcGrowTable(tcLocalArrayNDims, tcLocalCap, n, (int)sizeof(int));
+	tcLocalArrayDims = tcGrowTable(tcLocalArrayDims, tcLocalCap, n, (int)sizeof(int) * (TC_MAXDIMS - 1));
+	tcLocalConst = tcGrowTable(tcLocalConst, tcLocalCap, n, (int)sizeof(int));
+	tcLocalDead = tcGrowTable(tcLocalDead, tcLocalCap, n, (int)sizeof(int));
+	tcLocalStructByAddr = tcGrowTable(tcLocalStructByAddr, tcLocalCap, n, (int)sizeof(int));
+	tcLocalDoubleByAddr = tcGrowTable(tcLocalDoubleByAddr, tcLocalCap, n, (int)sizeof(int));
+	tcLocalLongLongByAddr = tcGrowTable(tcLocalLongLongByAddr, tcLocalCap, n, (int)sizeof(int));
+	tcLocalCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowGlobals
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowGlobals(int need) {
+	int n;
+	if (need <= tcGlobalCap) return;
+	n = tcNewCap(tcGlobalCap, need, 256);
+	tcGlobalNames = tcGrowTable(tcGlobalNames, tcGlobalCap, n, (int)sizeof(char) * (32));
+	tcGlobalTypes = tcGrowTable(tcGlobalTypes, tcGlobalCap, n, (int)sizeof(TCType));
+	tcGlobalArrayLen = tcGrowTable(tcGlobalArrayLen, tcGlobalCap, n, (int)sizeof(int));
+	tcGlobalArrayNDims = tcGrowTable(tcGlobalArrayNDims, tcGlobalCap, n, (int)sizeof(int));
+	tcGlobalArrayDims = tcGrowTable(tcGlobalArrayDims, tcGlobalCap, n, (int)sizeof(int) * (TC_MAXDIMS - 1));
+	tcGlobalConst = tcGrowTable(tcGlobalConst, tcGlobalCap, n, (int)sizeof(int));
+	tcGlobalIsDeclOnly = tcGrowTable(tcGlobalIsDeclOnly, tcGlobalCap, n, (int)sizeof(int));
+	tcGlobalIsStatic = tcGrowTable(tcGlobalIsStatic, tcGlobalCap, n, (int)sizeof(int));
+	tcGlobalCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowFunctions
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowFunctions(int need) {
+	int n;
+	if (need <= tcFunctionCap) return;
+	n = tcNewCap(tcFunctionCap, need, 256);
+	tcFunctionIsDeclOnly = tcGrowTable(tcFunctionIsDeclOnly, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionIsStatic = tcGrowTable(tcFunctionIsStatic, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionNames = tcGrowTable(tcFunctionNames, tcFunctionCap, n, (int)sizeof(char) * (32));
+	tcFunctionReturnTypes = tcGrowTable(tcFunctionReturnTypes, tcFunctionCap, n, (int)sizeof(TCType));
+	tcFunctionParamTypes = tcGrowTable(tcFunctionParamTypes, tcFunctionCap, n, (int)sizeof(TCType) * (64));
+	tcFunctionNargs = tcGrowTable(tcFunctionNargs, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionHasPrototype = tcGrowTable(tcFunctionHasPrototype, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionIsExternal = tcGrowTable(tcFunctionIsExternal, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionIsVariadic = tcGrowTable(tcFunctionIsVariadic, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionConvention = tcGrowTable(tcFunctionConvention, tcFunctionCap, n, (int)sizeof(char) * (64));
+	tcFunctionCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowGotos
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowGotos(int need) {
+	int n;
+	if (need <= tcGotoCap) return;
+	n = tcNewCap(tcGotoCap, need, 32);
+	tcGotoNames = tcGrowTable(tcGotoNames, tcGotoCap, n, (int)sizeof(char) * (32));
+	tcGotoLabel = tcGrowTable(tcGotoLabel, tcGotoCap, n, (int)sizeof(int));
+	tcGotoDefined = tcGrowTable(tcGotoDefined, tcGotoCap, n, (int)sizeof(char));
+	tcGotoUsed = tcGrowTable(tcGotoUsed, tcGotoCap, n, (int)sizeof(char));
+	tcGotoCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowPreTd
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowPreTd(int need) {
+	int n;
+	if (need <= tcPreTdCap) return;
+	n = tcNewCap(tcPreTdCap, need, 64);
+	tcPreTdNames = tcGrowTable(tcPreTdNames, tcPreTdCap, n, (int)sizeof(char) * (32));
+	tcPreTdCap = n;
+}
 static int  tcGotoCount = 0;
 /* The nesting depth of the control structures. The number used to stand
    as the literal 64 in SIX places (five arrays and the check) -- an
@@ -5076,9 +5279,7 @@ static int tcGotoFind(const char* name) {
 	int i;
 	for (i = 0; i < tcGotoCount; i++)
 		if (tcEq(tcGotoNames[i], name)) return i;
-	if (tcGotoCount >= MAX_GOTO_LABELS) {
-		tcErrAt(parserActionAt); fprintf(stderr, "too many goto labels\n"); actionErrors++; return -1;
-	}
+	tcGrowGotos(tcGotoCount + 1);
 	tcCopy(tcGotoNames[tcGotoCount], name, name + strlen(name));
 	tcGotoLabel[tcGotoCount] = tcNextLabel++;
 	tcGotoDefined[tcGotoCount] = 0;
@@ -5198,7 +5399,8 @@ static int tcLookupStructField(int sid, const char* s, const char* e) {
 static void tcStructPredeclare(const char* nameStart, const char* nameEnd) {
 	tcStructPending = -1;
 	if (tcLookupStruct(nameStart, nameEnd) >= 0) return;
-	if (tcStructCount >= MAX_STRUCTS) return;
+	if (tcStructCount >= TC_STRUCT_LIMIT) return;
+	tcGrowStructs(tcStructCount + 1);
 	tcCopy(tcStructNames[tcStructCount], nameStart, nameEnd);
 	tcStructFieldCount[tcStructCount] = 0;
 	tcStructPending = tcStructCount;
@@ -6086,10 +6288,11 @@ static int tcFnSigForFunction(int fnIdx) {
 			if (!tcSameType(tcFnSigParams[i][k], tcFunctionParamTypes[fnIdx][k])) break;
 		if (k == tcFnSigNargs[i]) return i;
 	}
-	if (tcFnSigCount >= MAX_FNSIGS) {
+	if (tcFnSigCount >= TC_FNSIG_LIMIT) {
 		tcErrAt(parserActionAt); fprintf(stderr, "too many function pointer signatures\n");
 		actionErrors++; return -1;
 	}
+	tcGrowFnSigs(tcFnSigCount + 1);
 	tcFnSigRet[tcFnSigCount] = tcFunctionReturnTypes[fnIdx];
 	tcFnSigNargs[tcFnSigCount] = tcFunctionNargs[fnIdx];
 	for (k = 0; k < tcFunctionNargs[fnIdx]; k++)
@@ -6699,7 +6902,7 @@ static void tcPrintType(FILE* out, TCType t) {
 	   and therefore came out as "?" -- precisely in cast and assignment
 	   diagnostics, where the type is the actual message. The struct name is
 	   in tcStructNames, structId is 1-based (0 = unset). */
-	if (t.base == 's' && t.structId > 0 && t.structId <= MAX_STRUCTS) {
+	if (t.base == 's' && t.structId > 0 && t.structId <= tcStructCount) {
 		fputs("struct ", out); fputs(tcStructNames[t.structId - 1], out);
 		for (i = 0; i < t.pointers; i++) fputc('*', out);
 		return;
@@ -8498,7 +8701,7 @@ void tc_defname(const char* start, const char* end) {
 	tcFuncIsVariadic = 0;
 	/* Slots are counted anew from 0 per function -- the dead markers of the
 	   PREVIOUS function must therefore go here (see tcScopeMark). */
-	for (i = 0; i < MAX_LOCALS; i++) tcLocalDead[i] = 0;
+	for (i = 0; i < tcLocalCap; i++) tcLocalDead[i] = 0;
 	tcScopeDepth = 0;
 	tcGotoCount = 0;          /* labels are function-local (as in real C) */
 	tcFuncType.base = tcCurrentType.base;
@@ -8994,7 +9197,7 @@ void tc_externdeclend(const char* start, const char* end) {
         }
         return;
     }
-	if (tcFunctionCount >= MAX_FUNCTIONS) { tcErrAt(start); fprintf(stderr, "too many functions\n"); actionErrors++; return; }
+	tcGrowFunctions(tcFunctionCount + 1);
 	i = tcFunctionCount++;
 	tcCopy(tcFunctionNames[i], tcExternName, tcExternName + strlen(tcExternName));
 	tcFunctionReturnTypes[i] = tcExternReturnType;
@@ -9211,7 +9414,7 @@ ROUTINE C tc_param
  *-------------------------------------------------------------------------------------------------*/
 void tc_param(const char* start, const char* end) {
 	const char* nameEnd = tcNameEnd(start, end);
-	if (tcLocalCount >= MAX_LOCALS) { tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++; return; }
+	tcGrowLocals(tcLocalCount + 1);
 	tcCopy(tcNames[tcLocalCount], start, nameEnd);
 	/* Transport TCType neither as a return value nor by struct
 	   assignment. */
@@ -9342,7 +9545,7 @@ void tc_funcbegin(const char* start, const char* end) {
 		tcCurrentFuncIndex = f;
 		return;
 	}
-	if (tcFunctionCount >= MAX_FUNCTIONS) { tcErrAt(start); fprintf(stderr, "too many functions\n"); actionErrors++; return; }
+	tcGrowFunctions(tcFunctionCount + 1);
 	f = tcFunctionCount++;
 	tcCopy(tcFunctionNames[f], tcFuncName, tcFuncName + strlen(tcFuncName));
 	tcFunctionReturnTypes[f] = tcFuncType;
@@ -9535,7 +9738,7 @@ void tc_ptrarrayparam(const char* start, const char* end) {
 	const char* nameStart; const char* nameEnd;
 	int slot = tcLocalCount;
 	int nd = 1;
-	if (tcLocalCount >= MAX_LOCALS) { tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++; return; }
+	tcGrowLocals(tcLocalCount + 1);
 	while (p < end && *p != '*') p++;
 	if (p < end) p++;
 	nameStart = p;
@@ -9788,10 +9991,7 @@ void tc_funcbodybegin(const char* start, const char* end) {
 		for (pi = 0; pi < pn; pi++) {
 			if (tcLocalDoubleByAddr[pi]) {
 				int nslot;
-				if (tcLocalCount >= MAX_LOCALS) {
-					tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++;
-					return;
-				}
+				tcGrowLocals(tcLocalCount + 1);
 				nslot = tcLocalCount++;
 				tcCopy(tcNames[nslot], tcNames[pi], tcNames[pi] + strlen(tcNames[pi]));
 				tcLocalTypes[nslot].base = 'd';
@@ -9816,10 +10016,7 @@ void tc_funcbodybegin(const char* start, const char* end) {
 				   as in the double branch directly above, only 'q'/STOREQ instead
 				   of 'd'/STORED. */
 				int nslot;
-				if (tcLocalCount >= MAX_LOCALS) {
-					tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++;
-					return;
-				}
+				tcGrowLocals(tcLocalCount + 1);
 				nslot = tcLocalCount++;
 				tcCopy(tcNames[nslot], tcNames[pi], tcNames[pi] + strlen(tcNames[pi]));
 				tcLocalTypes[nslot].base = tcLocalTypes[pi].base;   /* 'q' or 'Q' */
@@ -9921,7 +10118,7 @@ ROUTINE C tc_local
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 void tc_local(const char* start, const char* end) {
-	if (tcLocalCount >= MAX_LOCALS) { tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++; return; }
+	tcGrowLocals(tcLocalCount + 1);
 	tcCopy(tcNames[tcLocalCount], start, end);
 	tcLocalTypes[tcLocalCount] = tcCurrentType;
 	if (!tcIsPointer(tcLocalTypes[tcLocalCount]) && tcLocalTypes[tcLocalCount].base == 'v') {
@@ -10032,7 +10229,7 @@ void tc_ptrarraydecl(const char* start, const char* end) {
 	const char* nameStart; const char* nameEnd;
 	int slot = tcLocalCount;
 	int nd = 1;
-	if (tcLocalCount >= MAX_LOCALS) { tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++; return; }
+	tcGrowLocals(tcLocalCount + 1);
 	while (p < end && *p != '*') p++;
 	if (p < end) p++;
 	nameStart = p;
@@ -10443,7 +10640,7 @@ void tc_staticlocal(const char* start, const char* end) {
 			if (!tcCurrentType.pointers && (tcCurrentType.base == 'b' || tcCurrentType.base == 'B')) value = value ? 1 : 0;
 		}
 	}
-	if (tcGlobalCount >= MAX_GLOBALS) { tcErrAt(start); fprintf(stderr, "too many globals\n"); actionErrors++; return; }
+	tcGrowGlobals(tcGlobalCount + 1);
 	for (i = 0; i < tcGlobalCount; i++) {
 		if (tcEq(tcGlobalNames[i], tcStaticLocalName)) { actionErrors++; tcErrAt(start); fprintf(stderr, "duplicate global '%s'\n", tcStaticLocalName); return; }
 	}
@@ -11088,7 +11285,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 			if (type.pointers && value != 0) { tcErrAt(start); fprintf(stderr, "global pointer initializer must be 0\n"); actionErrors++; return; }
 		}
 	}
-	if (tcGlobalCount >= MAX_GLOBALS) { tcErrAt(start); fprintf(stderr, "too many globals\n"); actionErrors++; return; }
+	tcGrowGlobals(tcGlobalCount + 1);
 	for (i = 0; i < tcGlobalCount; i++) if (tcEq(tcGlobalNames[i], name)) { actionErrors++; tcErrAt(start); fprintf(stderr, "duplicate global '%s'\n", name); return; }
 	tcCopy(tcGlobalNames[tcGlobalCount], name, name + n);
 	/* see tc_param: "const" on a pointer type is pointee constness (pointeeConst bit),
@@ -11380,7 +11577,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		arrayNDims = ndims;
 	}
 	if (tcLookupGlobal(name, name + n) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate global '%s'\n", name); actionErrors++; return; }
-	if (tcGlobalCount >= MAX_GLOBALS) { tcErrAt(start); fprintf(stderr, "too many globals\n"); actionErrors++; return; }
+	tcGrowGlobals(tcGlobalCount + 1);
 	tcCopy(tcGlobalNames[tcGlobalCount], name, name + n);
 	if (isConst && type.pointers) type.pointeeConst = 1;
 	tcGlobalTypes[tcGlobalCount] = type;
@@ -11701,11 +11898,7 @@ static int tcEnsureFuncGlobal(void) {
 	if (tcFuncGlobalIndex >= 0) return tcFuncGlobalIndex;
 	if (!tcFunctionBodyActive || tcCurrentFuncIndex < 0) return -1;
 	length = strlen(tcFuncName);
-	if (tcGlobalCount >= MAX_GLOBALS) {
-		fprintf(stderr, "cannot create __func__ array\n");
-		actionErrors++;
-		return -1;
-	}
+	tcGrowGlobals(tcGlobalCount + 1);
 	literal[0] = '"';
 	memcpy(literal + 1, tcFuncName, length);
 	literal[length + 1] = '"';
@@ -14962,7 +15155,8 @@ void tc_fnptrparam(const char* start, const char* end) {
 	if (nameStart == nameEnd) { tcErrAt(start); fprintf(stderr, "malformed function pointer parameter\n"); actionErrors++; return; }
 	if (tcExternIsVariadic) { tcErrAt(start); fprintf(stderr, "variadic function pointers are not supported\n"); actionErrors++; return; }
 	if (tcExternBuildParamCount > MAX_FNSIG_PARAMS) { tcErrAt(start); fprintf(stderr, "too many function pointer parameters\n"); actionErrors++; return; }
-	if (tcFnSigCount >= MAX_FNSIGS) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	if (tcFnSigCount >= TC_FNSIG_LIMIT) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	tcGrowFnSigs(tcFnSigCount + 1);
 	sig = tcFnSigCount++;
 	tcFnSigRet[sig] = tcFnPtrRetPending;
 	tcFnSigNargs[sig] = tcFnPtrArgumentCount(nameEnd, end, tcExternBuildParamCount);
@@ -15002,7 +15196,8 @@ void tc_fnptrvar(const char* start, const char* end) {
 	if (nameStart == nameEnd) { tcErrAt(start); fprintf(stderr, "malformed function pointer declaration\n"); actionErrors++; return; }
 	if (tcExternIsVariadic) { tcErrAt(start); fprintf(stderr, "variadic function pointers are not supported\n"); actionErrors++; return; }
 	if (tcExternBuildParamCount > MAX_FNSIG_PARAMS) { tcErrAt(start); fprintf(stderr, "too many function pointer parameters\n"); actionErrors++; return; }
-	if (tcFnSigCount >= MAX_FNSIGS) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	if (tcFnSigCount >= TC_FNSIG_LIMIT) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	tcGrowFnSigs(tcFnSigCount + 1);
 	sig = tcFnSigCount++;
 	tcFnSigRet[sig] = tcFnPtrRetPending;
 	tcFnSigNargs[sig] = tcFnPtrArgumentCount(nameEnd, end, tcExternBuildParamCount);
@@ -15037,7 +15232,8 @@ static int tcFnPtrDeclSig(const char* start, const char* end, const char** nameS
 	if (*nameStart == *nameEnd) { tcErrAt(start); fprintf(stderr, "malformed function pointer declaration\n"); actionErrors++; return -1; }
 	if (tcExternIsVariadic) { tcErrAt(start); fprintf(stderr, "variadic function pointers are not supported\n"); actionErrors++; return -1; }
 	if (tcExternBuildParamCount > MAX_FNSIG_PARAMS) { tcErrAt(start); fprintf(stderr, "too many function pointer parameters\n"); actionErrors++; return -1; }
-	if (tcFnSigCount >= MAX_FNSIGS) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return -1; }
+	if (tcFnSigCount >= TC_FNSIG_LIMIT) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return -1; }
+	tcGrowFnSigs(tcFnSigCount + 1);
 	sig = tcFnSigCount++;
 	tcFnSigRet[sig] = tcFnPtrRetPending;
 	tcFnSigNargs[sig] = tcFnPtrArgumentCount(*nameEnd, end, tcExternBuildParamCount);
@@ -15070,7 +15266,7 @@ void tc_fnptrglobal(const char* start, const char* end) {
 	isStatic = tcKwAt(p, end, "static");
 	sig = tcFnPtrDeclSig(start, end, &nameStart, &nameEnd, &depth);
 	if (sig < 0) return;
-	if (tcTypedefCount >= MAX_TYPEDEFS) { tcErrAt(start); fprintf(stderr, "too many typedefs\n"); actionErrors++; return; }
+	tcGrowTypedefs(tcTypedefCount + 1);
 	sprintf(tname, "__fnp%d", sig);
 	tcCopy(tcTypedefNames[tcTypedefCount], tname, tname + strlen(tname));
 	tcTypedefTypes[tcTypedefCount] = tcMakeFnPtrN(sig, depth);
@@ -15148,10 +15344,11 @@ void tc_fnptrtypedef(const char* start, const char* end) {
 	nameEnd = p;
 	if (nameStart == nameEnd) { tcErrAt(start); fprintf(stderr, "malformed function pointer typedef\n"); actionErrors++; return; }
 	if (tcExternIsVariadic) { tcErrAt(start); fprintf(stderr, "variadic function pointers are not supported\n"); actionErrors++; return; }
-	if (tcTypedefCount >= MAX_TYPEDEFS) { tcErrAt(start); fprintf(stderr, "too many typedefs\n"); actionErrors++; return; }
+	tcGrowTypedefs(tcTypedefCount + 1);
 	if (tcLookupTypedef(nameStart, nameEnd) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate typedef '%.*s'\n", (int)(nameEnd - nameStart), nameStart); actionErrors++; return; }
 	if (tcExternBuildParamCount > MAX_FNSIG_PARAMS) { tcErrAt(start); fprintf(stderr, "too many function pointer parameters\n"); actionErrors++; return; }
-	if (tcFnSigCount >= MAX_FNSIGS) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	if (tcFnSigCount >= TC_FNSIG_LIMIT) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	tcGrowFnSigs(tcFnSigCount + 1);
 	sig = tcFnSigCount++;
 	tcFnSigRet[sig] = tcFnPtrRetPending;
 	tcFnSigNargs[sig] = tcFnPtrArgumentCount(nameEnd, end, tcExternBuildParamCount);
@@ -16116,8 +16313,9 @@ static int tcRegisterStruct(const char* nameStart, const char* nameEnd) {
 			predeclared = 1;
 		}
 		else if (existing >= 0) { tcErrAt(parserActionAt); fprintf(stderr, "duplicate struct\n"); actionErrors++; return -1; }
-		else if (tcStructCount >= MAX_STRUCTS) { tcErrAt(parserActionAt); fprintf(stderr, "too many structs\n"); actionErrors++; return -1; }
+		else if (tcStructCount >= TC_STRUCT_LIMIT) { tcErrAt(parserActionAt); fprintf(stderr, "too many structs\n"); actionErrors++; return -1; }
 	}
+	tcGrowStructs(tcStructCount + 1);
 	if (tcStructBuildFieldCount == 0) { tcErrAt(parserActionAt); fprintf(stderr, "struct needs at least one field\n"); actionErrors++; return -1; }
 	/* Layout: natural alignment, scalar field types (incl. pointers, since
 	   2026-07-25) or pointer arrays -- struct in struct stays rejected.
@@ -16391,7 +16589,7 @@ ROUTINE C tc_typedeftarget
  *-------------------------------------------------------------------------------------------------*/
 void tc_typedeftarget(const char* start, const char* end) {
 	tcTypedefJustAdded = 0;
-	if (tcTypedefCount >= MAX_TYPEDEFS) { tcErrAt(start); fprintf(stderr, "too many typedefs\n"); actionErrors++; return; }
+	tcGrowTypedefs(tcTypedefCount + 1);
 	if (tcLookupTypedef(start, end) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate typedef '%.*s'\n", (int)(end - start), start); actionErrors++; return; }
 	if (tcAnonStructPending) {
 		/* anonymous struct inline in a typedef (2026-07-24): register it only now,
@@ -16609,7 +16807,7 @@ ROUTINE C tc_castcheck
    The typedef names come from a scan of the whole source text
    (tcPreTdScan): the typedef table itself is filled by the actions, which
    run only after the parse. */
-static char tcPreTdNames[MAX_TYPEDEFS][32];
+
 static int  tcPreTdCount = 0;
 static int  tcPreTdScanned = 0;
 /*-------------------------------------------------------------------------------------------------
@@ -16656,7 +16854,7 @@ static void tcPreTdScan(void) {
 				q = p;
 				while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
 				if ((paren == 0 && (*q == ',' || *q == ';' || *q == '[')) || (paren == 1 && prev == '*' && *q == ')')) {
-					if (tcPreTdCount < MAX_TYPEDEFS && p - s < 32) { tcCopy(tcPreTdNames[tcPreTdCount], s, p); tcPreTdCount++; }
+					if (p - s < 32) { tcGrowPreTd(tcPreTdCount + 1); tcCopy(tcPreTdNames[tcPreTdCount], s, p); tcPreTdCount++; }
 					found = 1;
 				}
 			}
@@ -16751,8 +16949,8 @@ static void tcParseEnumBody(const char* start, const char* end) {
 			value = v;
 			while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		}
-		if (tcEnumConstCount >= MAX_ENUM_CONSTANTS) { tcErrAt(start); fprintf(stderr, "too many enum constants\n"); actionErrors++; }
-		else if (tcLookupEnumConst(ns, ne) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate enum constant\n"); actionErrors++; }
+		tcGrowEnumConsts(tcEnumConstCount + 1);
+		if (tcLookupEnumConst(ns, ne) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate enum constant\n"); actionErrors++; }
 		else {
 			tcCopy(tcEnumConstNames[tcEnumConstCount], ns, ne);
 			tcEnumConstValues[tcEnumConstCount] = value;
@@ -16777,8 +16975,8 @@ void tc_enumdecl(const char* start, const char* end) {
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	nameStart = p; nameEnd = tcWordEnd(p, end);
 	if (nameEnd > nameStart) {
-		if (tcEnumTypeCount < MAX_ENUM_TYPES) tcCopy(tcEnumTypeNames[tcEnumTypeCount++], nameStart, nameEnd);
-		else { tcErrAt(start); fprintf(stderr, "too many enum types\n"); actionErrors++; }
+		tcGrowEnumTypes(tcEnumTypeCount + 1);
+		tcCopy(tcEnumTypeNames[tcEnumTypeCount++], nameStart, nameEnd);
 	}
 	tcParseEnumBody(p, end);
 }
@@ -17526,7 +17724,7 @@ void tc_compoundlit(const char* start, const char* end) {
 		tcTypePush(t);
 		return;
 	}
-	if (tcLocalCount >= MAX_LOCALS) { actionErrors++; tcErrAt(start); fprintf(stderr, "too many locals\n"); tcTypePush(tcBadType()); return; }
+	tcGrowLocals(tcLocalCount + 1);
 	slot = tcLocalCount++;
 	sprintf(tcNames[slot], "__clit_%d", slot);
 	tcLocalTypes[slot] = t;
