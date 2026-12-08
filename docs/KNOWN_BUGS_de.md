@@ -10,19 +10,13 @@ deshalb bleiben diese Einträge **still**.
 
 | # | Konstrukt | Testfall | Ergebnis | Art |
 |---|---|---|---|---|
-| 1 | Komma-Operator als Anweisung | `i = 1, j = 2;` | `FAIL` | **still** |
-| 2 | Funktionszeiger als globale Variable | `int (*gfp)(int);` auf Dateiebene | `FAIL` | **still** |
-| 3 | Funktionszeiger als Struct-Feld | `struct S { int (*fp)(int); };` | `FAIL` | **still** |
 | 6 | `static struct` als lokale Variable | `static struct S s;` in einer Funktion | Meldung „static struct locals not yet supported“ | gemeldet |
 | 7 | `++`/`--` auf ein Element über einen Zeiger | `p[1]++` mit `int *p` | Meldung | gemeldet |
 | 8 | Gleichnamige `static`-Locals in zwei Funktionen | `int f(void){ static int c; return c; } int g(void){ static int c; return c; }` | Meldung „duplicate global 'c'“ | gemeldet |
 | 9 | typedef auf eine erst später definierte Struktur | `typedef struct V V; struct V { int a; };` | Meldung „unknown struct or union 'V'“ | gemeldet |
-| 10 | Member-Zugriff auf einen geklammerten Cast | `((struct S *) p)->a` | `FAIL` | **still** |
 | 11 | `sizeof` mit nicht konstantem Index | `sizeof(p[i++])` | Meldung „unknown function 'sizeof'“ | gemeldet |
 | 12 | Statische lokale Variable, deren Initialisierer mit einer Konstanten beginnt | `static int x = 5 + 3;` in einer Funktion | `FAIL` (die Zahl allein passt auf die Konstanten-Alternative, die nicht zurücksetzt) | **still** |
-| 18 | `offsetof` | `offsetof(struct S, m)` | fehlt in `stddef.h`; die übliche Definition `((size_t)&((T *)0)->m)` scheitert an 10 | gemeldet |
 | 19 | Zweidimensionales Array als Parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` hat den Typ `char` statt `char *` („argument expects char*, got char“) | gemeldet |
-| 21 | `const` in einem Typnamen | `sizeof(const char *)`, `sizeof(const char)` | `FAIL`; `sizeof(char *)` geht | **still** |
 | 23 | Selbstbezug in einem Struktur-typedef | `typedef struct N { struct N *next; } N;` | Meldung „unknown struct or union 'N'“ | gemeldet |
 | 26 | `stdlib.h` deklariert die Speicherfunktionen ohne `void *` | `free(p)` mit `struct S *p` | Meldung „argument expects char*, got struct S*“: `malloc`/`calloc`/`realloc` liefern `char *`, `free`/`realloc` nehmen `char *` (C89: `void *`) | gemeldet |
 | 29 | Member eines indizierten Members über einen Zeiger | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | Meldung „chained member access is not supported in this form“; `&a[i].m[k]` endet mit `FAIL` | gemeldet |
@@ -32,27 +26,9 @@ deshalb bleiben diese Einträge **still**.
 
 ## Hinweise
 
-**1 Komma-Operator als Anweisung.** Im `for`-Kopf funktioniert er
-(`for (i = 0, j = n; ...; i++, j--)`). Eine Änderung, die die Zuweisungsaktion von
-`assignStmt` nach `assignItem` verlegte, machte die Anweisungsform möglich und ließ die
-Suite grün, brach aber den selbst übersetzten Compiler auf dem 68030: Nach einer
-Kettenzuweisung verlor die nächste einfache Zuweisung ihren Store. Kleinster Testfall für
-diese Nebenwirkung: `char a; char b; char c; int main(){ a = b = 0; c = 1; putint(c); }`
-gibt mit der Änderung 0 statt 1 aus. Die Ursache liegt im Zusammenspiel von Aktionsprotokoll
-und Backtracking (siehe [PARSEC_ARCHITECTURE.md](../Q9-PARSEC/docs/PARSEC_ARCHITECTURE.md),
-Abschnitt 5.3); die Änderung wurde zurückgenommen. `runtests.sh` hält die Fälle fest, die
-richtig bleiben müssen.
-
-**2, 3 Funktionszeiger.** Lokale Variablen und Parameter gehen (`int (*fp)(int);`).
-Umweg für globale Variablen und Struct-Felder: ein typedef,
-`typedef int (*FP)(int); FP gfp;`.
-
 **8 Gleichnamige `static`-Locals.** Ein lokales `static` wird als globale Variable unter
 seinem eigenen Namen angelegt; ein zweites gleichnamiges in einer anderen Funktion ist
 deshalb ein Duplikat. Umweg: verschiedene Namen.
-
-**10 Member-Zugriff auf einen Cast.** `((T *) p)->a` endet still mit `FAIL`. Umweg: eine
-Zeigervariable, `T *q = (T *) p; q->a`.
 
 **16–23 Gefunden beim Übersetzen von `qirarm64` mit QCC (2026-12-03).** Der Quelltext des
 Backends wurde so geändert, dass er sie umgeht (`qcc_arm64_backend_c.cpp` 0.61): parallele
@@ -74,6 +50,17 @@ Umgehung: `memcpy(&a[i], &s, sizeof(s))`. Testfall mit erwarteter Ausgabe:
 des Namens.
 
 ## Behoben
+
+- **1, 2, 3, 10, 18, 21 Formen, die still scheiterten** (08.12.2026, Zweig
+  `feature/qcc-silent-bugs`): der Komma-Operator als Anweisung, `i = 1, j = 2;` und `i++, j--;`
+  (1; eine eigene Anweisungsform nach `assignStmt`, die Zuweisungsaktionen bleiben unverändert);
+  Funktionszeiger als globale Variablen, auch `static` und mit Initialisierer (2), und als
+  Struct-Felder (3), beide auch mit `const` vor dem Rückgabetyp; Member-Zugriff auf einen
+  geklammerten Ausdruck, `((struct S *)p)->a`, `(*q).a`, auch als Zuweisungsziel und auf
+  Bitfeldern (10); `offsetof(Typ, Member)` eingebaut wie `sizeof`, auch durch eingebettete
+  Strukturen `a.b` (18); `sizeof(const char *)`, `sizeof(volatile int)` und `sizeof(const T)` mit
+  einem typedef-Namen (21). Tests: `Q9-QCLIB/68k/tests/kbsilent.c` (68030-Emulator und ARM64
+  unter QEMU, identisch zum Host-Compiler).
 
 - **13, 16, 17, 34 Initialisierer und Aufzählungen** (08.12.2026, Zweig
   `feature/qcc-c99-pkg3-init`, Paket 3 der C99-Arbeiten): `enum { A, B, };` (ohne Namen, mit

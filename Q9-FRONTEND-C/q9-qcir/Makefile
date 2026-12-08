@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.44
+# Version:     0.45
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -32,6 +32,9 @@
 #         |     | structures with GINITADDRAT; string in a global struct now accepted      |
 # 26-12-08| 0.44| Review cases: local address initializers, last designator, double from   | ada
 #         |     | an integer expression, k+nP addend, long long beyond 32 bits rejected    |
+# 26-12-08| 0.45| KNOWN_BUGS 1, 2, 3, 10, 18, 21: comma statement, function pointer        | ada
+#         |     | globals and fields, member of a parenthesized expression, offsetof,      |
+#         |     | sizeof(const T)                                                          |
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -195,6 +198,9 @@ test: $(TARGET)
 	@test `grep -c '^ADDRG g$$' $(BUILD)/init-review.ir` -ge 2
 	@if $(TARGET) 'long long b = 4294967296LL + 1; int main(){ return 0; }' > $(BUILD)/init-q64.ir 2> $(BUILD)/init-q64.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/init-q64.ir
+	@$(TARGET) 'int tw(int a){ return a; } int (*gfp)(int); static int (*sfp)(int) = tw; struct S { int a; int (*fp)(int); }; struct T { int x; int y; }; int main(){ int i; int j; struct S s; struct T t; char *r; i = 1, j = 2; i++, j--; gfp = tw; s.fp = tw; r = (char *)&t; ((struct T *)r)->y = 3; return gfp(i) + sfp(j) + s.fp(1) + ((struct T *)r)->y + (int)offsetof(struct T, y) + (int)sizeof(const char); }' > $(BUILD)/kb-silent.ir
+	@grep -q '^OK$$' $(BUILD)/kb-silent.ir
+	@grep -q '^GINITADDR sfp 0 tw$$' $(BUILD)/kb-silent.ir
 	@grep -q '^I2D$$' $(BUILD)/clit-review.ir
 	@grep -q '^PUSHD 1073217536 0$$' $(BUILD)/clit-review.ir
 	@grep -q '^BFSTORE 3 3 0$$' $(BUILD)/clit-review.ir

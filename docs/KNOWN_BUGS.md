@@ -10,19 +10,13 @@ entries stay **silent**.
 
 | # | Construct | Reproducer | Result | Kind |
 |---|---|---|---|---|
-| 1 | Comma operator as a statement | `i = 1, j = 2;` | `FAIL` | **silent** |
-| 2 | Function pointer as global variable | `int (*gfp)(int);` at file scope | `FAIL` | **silent** |
-| 3 | Function pointer as structure field | `struct S { int (*fp)(int); };` | `FAIL` | **silent** |
 | 6 | `static struct` as local variable | `static struct S s;` in a function | message "static struct locals not yet supported" | reported |
 | 7 | `++`/`--` on an element through a pointer | `p[1]++` with `int *p` | message | reported |
 | 8 | Static locals of the same name in two functions | `int f(void){ static int c; return c; } int g(void){ static int c; return c; }` | message "duplicate global 'c'" | reported |
 | 9 | typedef of a struct defined later | `typedef struct V V; struct V { int a; };` | message "unknown struct or union 'V'" | reported |
-| 10 | Member access on a parenthesized cast | `((struct S *) p)->a` | `FAIL` | **silent** |
 | 11 | `sizeof` with a non-constant index | `sizeof(p[i++])` | message "unknown function 'sizeof'" | reported |
 | 12 | Static local with a constant at the start of a longer initializer | `static int x = 5 + 3;` in a function | `FAIL` (the number alone matches the constant alternative, which does not backtrack) | **silent** |
-| 18 | `offsetof` | `offsetof(struct S, m)` | not in `stddef.h`; the usual definition `((size_t)&((T *)0)->m)` fails because of 10 | reported |
 | 19 | Two-dimensional array as a parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` has type `char` instead of `char *` ("argument expects char*, got char") | reported |
-| 21 | `const` in a type name | `sizeof(const char *)`, `sizeof(const char)` | `FAIL`; `sizeof(char *)` works | **silent** |
 | 23 | Self-reference inside a structure typedef | `typedef struct N { struct N *next; } N;` | message "unknown struct or union 'N'" | reported |
 | 26 | `stdlib.h` declares the memory functions without `void *` | `free(p)` with `struct S *p` | message "argument expects char*, got struct S*": `malloc`/`calloc`/`realloc` return `char *`, `free`/`realloc` take `char *` (C89: `void *`) | reported |
 | 29 | Member of an indexed member through a pointer | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | message "chained member access is not supported in this form"; `&a[i].m[k]` ends with `FAIL` | reported |
@@ -32,25 +26,9 @@ entries stay **silent**.
 
 ## Notes
 
-**1 Comma operator as a statement.** The comma operator in the `for` header works
-(`for (i = 0, j = n; ...; i++, j--)`). A change that moved the assignment action from
-`assignStmt` to `assignItem` made the statement form work and kept the suite green, but
-broke the self-hosted compiler on the 68030: after a chained assignment the next simple
-assignment lost its store. Smallest reproducer for that side effect:
-`char a; char b; char c; int main(){ a = b = 0; c = 1; putint(c); }` prints 0 instead of
-1 with the change. The cause lies in the interplay of the action log and backtracking
-(see [PARSEC_ARCHITECTURE.md](../Q9-PARSEC/docs/PARSEC_ARCHITECTURE.md), section 5.3);
-the change was withdrawn. `runtests.sh` keeps the cases that must stay correct.
-
-**2, 3 Function pointers.** Local variables and parameters work (`int (*fp)(int);`).
-Workaround for globals and structure fields: a typedef, `typedef int (*FP)(int); FP gfp;`.
-
 **8 Static locals of the same name.** A static local becomes a global variable under its
 own name, so a second one of the same name in another function is a duplicate.
 Workaround: different names.
-
-**10 Member access on a cast.** `((T *) p)->a` ends silently with `FAIL`. Workaround: a
-pointer variable, `T *q = (T *) p; q->a`.
 
 **16–23 Found while compiling `qirarm64` with QCC (2026-12-03).** The backend source was
 changed to work around them (`qcc_arm64_backend_c.cpp` 0.61): parallel arrays instead of
@@ -73,6 +51,17 @@ Workaround: `memcpy(&a[i], &s, sizeof(s))`. Reproducer with the expected output:
 the name.
 
 ## Fixed
+
+- **1, 2, 3, 10, 18, 21 Forms that failed silently** (2026-12-08, branch `feature/qcc-silent-bugs`):
+  the comma operator as a statement, `i = 1, j = 2;` and `i++, j--;` (1; a statement form of its
+  own after `assignStmt`, so the assignment actions stay unchanged); function pointers as global
+  variables, also `static` and with an initializer (2), and as structure fields (3), both also
+  with `const` before the return type; member access on a parenthesized expression,
+  `((struct S *)p)->a`, `(*q).a`, also as an assignment target and on bit fields (10);
+  `offsetof(type, member)` built in like `sizeof`, also through embedded structures `a.b` (18);
+  `sizeof(const char *)`, `sizeof(volatile int)` and `sizeof(const T)` with a typedef name (21).
+  Tests: `Q9-QCLIB/68k/tests/kbsilent.c` (68030 emulator and ARM64 QEMU, identical to the host
+  compiler).
 
 - **13, 16, 17, 34 Initializers and enumerations** (2026-12-08, branch `feature/qcc-c99-pkg3-init`,
   package 3 of the C99 work): `enum { A, B, };` (no tag, trailing comma) and enumerator values as
