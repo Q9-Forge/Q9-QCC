@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.79
+ * Version:     0.80
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -61,6 +61,8 @@
  * 26-12-08| 0.78| MAX_GLOBALS 5120: self-hosting needs 3453 globals after the C99 work     | ada
  * 26-12-08| 0.79| long long/double by value (KNOWN_BUGS 32): FUNC/CALL/CALLIND signature,  | ada
  *         |     | 8-byte arguments in d0:d1 or on the stack, result in d0:d1               |
+ * 26-12-08| 0.80| Dynamic tables: functions, globals (hash grows), initializers (no        | ada
+ *         |     | MAX_ARRAY_LEN, no pool), address initializers, IR blocks, externs        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -108,7 +110,6 @@
    old and the new table at the same time. */
 /* 2026-08-10 increased from 256 to 1024: Data/qcc_p.c alone has 354
    functions, so self-hosting reached this limit. */
-#define MAX_FUNCS       1024
 #define MAX_SIG_LEN         40   /* type signature "R:A1A2..." of FUNC/CALL (at most 32 arguments) */
 /* 2026-07-25: increased from 256. During the SourceQCC/codegen.tc
    self-hosting test, this cap blocked verification: every string literal in
@@ -132,10 +133,10 @@
    at which the old init[]-in-the-global-array design had failed.
    Raised from 3072 to 5120 on 2026-12-08: after the C99 work the self-hosting
    build needs 3453 (measured), again mostly string literals; about 200 KB more.
-   GLOBAL_HASH_SIZE stays above the limit. */
-#define MAX_GLOBALS     5120
-#define GLOBAL_HASH_SIZE 8192
-#define MAX_ARRAY_LEN   4096
+   GLOBAL_HASH_SIZE stays above the limit.
+   Since 2026-12-08 (later the same day) there is no limit at all: functions, globals, their
+   hash index, initializers, address initializers, IR blocks and externs live in tables that
+   grow on demand (growTable); a fixed limit broke again with every new string literal. */
 
 /* 2026-08-11: `args` used to be `char args[MAX_ARGS][ARG_LEN]`, or 6x64 = 384
    bytes, making each instruction 416 bytes. At MAX_IR_LINES=65536 this
@@ -215,10 +216,10 @@ typedef struct {
 	/* 2026-08-11: formerly `int init[MAX_ARRAY_LEN]`, or 16 KB per global; with
 	   MAX_GLOBALS=1024 required a 16.8 MB static field, the backend's largest
 	   single allocation and already too large for the Q9's 16 MB RAM. It is now
-	   a pointer into initPool, allocated only at the FIRST GINIT: arrays without
+	   allocated (malloc since 2026-12-08) only at the FIRST GINIT: arrays without
 	   initializers cost nothing. Measured actual usage: ebnf.tc 20.5 KB and
 	   codegen.tc 34.9 KB.
-	   initLen is the number of actually allocated elements (<= MAX_ARRAY_LEN);
+	   initLen is the number of actually allocated elements (the array length);
 	   init == NULL means "no initializer; all values are zero". */
 	int* init;
 	int initLen;
@@ -234,21 +235,21 @@ typedef struct {
    the only place that happens is an initialized (NON-remote) vsect -- a
    "dc.l <label>" in the psect is NOT a relocated address on the target.
    Globals with such an initializer therefore move into the vsect. */
-#define MAX_INITADDR    4096
-static int initAddrGidx[MAX_INITADDR];
-static int initAddrIdx[MAX_INITADDR];   /* slot (GINITADDR) or byte offset (GINITADDRAT) */
-static char* initAddrSym[MAX_INITADDR]; /* target: a global or a function (2026-12-08) */
-static int initAddrAdd[MAX_INITADDR];   /* byte offset into the target ("&t[2]") */
-static int initAddrAt[MAX_INITADDR];    /* 1: GINITADDRAT, initAddrIdx is a byte offset */
+static int* initAddrGidx;
+static int* initAddrIdx;    /* slot (GINITADDR) or byte offset (GINITADDRAT) */
+static char** initAddrSym;  /* target: a global or a function (2026-12-08) */
+static int* initAddrAdd;    /* byte offset into the target ("&t[2]") */
+static int* initAddrAt;     /* 1: GINITADDRAT, initAddrIdx is a byte offset */
 static int initAddrCount;
+static int initAddrCap[5];  /* capacities of the five tables above */
 
 /* Instructions are retained in blocks for the metadata pass or one function.
    resetIR() reuses these blocks in the next phase. */
 #define IR_BLOCK_SHIFT  12
 #define IR_BLOCK_LINES  (1 << IR_BLOCK_SHIFT)
 #define IR_BLOCK_MASK   (IR_BLOCK_LINES - 1)
-#define MAX_IR_BLOCKS   1024
-static Instr* irBlocks[MAX_IR_BLOCKS];
+static Instr** irBlocks;
+static int irBlockCap;
 static int irBlockCount = 0;
 
 /* Operand chunks have the same lifetime as the current instruction table. */
@@ -277,18 +278,46 @@ static Instr* irAt(int i) {
 	return &block[i & IR_BLOCK_MASK];
 }
 
-static Function funcs[MAX_FUNCS];
+static Function* funcs;
 static int funcCount = 0;
+static int funcCap;
 
-static Global globals[MAX_GLOBALS];
+static Global* globals;
 static int globalCount = 0;
+static int globalCap;
 /* The backend resolves globals both while collecting thousands of GINIT
    records and again while emitting instructions. A linear scan here made
    large self-host inputs quadratic in (initializers x globals). Keep a small
    open-addressed index; entry zero means empty, otherwise index+1. */
-static int globalHash[GLOBAL_HASH_SIZE];
+static int* globalHash;
+static int globalHashSize;   /* power of two, at least twice the number of globals */
 
 static void fatal(const char* msg); /* Defined below; forward declaration for registerExtern()/externTableOffset(). */
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    growTable
+ * Description: Make a table hold at least need elements: the capacity doubles (64 at first) and
+ *              the new part is cleared, as a static array would be.
+ * Parameter:   char* p                               table, 0 at first
+ *              int* cap                              capacity in elements, updated
+ *              int need                              number of elements needed
+ *              int elemSize                          size of one element in bytes
+ *              const char* what                      name of the table for the message
+ * Return:      char*                                 the (possibly moved) table
+ *-------------------------------------------------------------------------------------------------*/
+static char* growTable(char* p, int* cap, int need, int elemSize, const char* what) {
+	int n;
+	char* q;
+	char msg[120];
+	if (need <= *cap) return p;
+	n = *cap > 0 ? *cap * 2 : 64;
+	while (n < need) n = n * 2;
+	q = (char*)realloc(p, n * elemSize);
+	if (!q) { sprintf(msg, "out of memory for the %s table", what); fatal(msg); }
+	memset(q + *cap * elemSize, 0, (n - *cap) * elemSize);
+	*cap = n;
+	return q;
+}
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    argIntern
@@ -330,35 +359,20 @@ static char* argIntern(const char* tok, int irLine)
 	return dst;
 }
 
-/* Pool for global-array initializers (see the Global.init comment).
-   Sized on real data: ebnf.tc needs 20.5 KB, codegen.tc 34.9 KB -- so 256 KB
-   leave more than seven times the room. As with the other capacity limits,
-   exhaustion is reported loudly via fatal(). */
-#define INIT_POOL_INTS  65536
-static int initPool[INIT_POOL_INTS];
-static int initPoolUsed;
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    initAlloc
- * Description: Allocate n zero-initialized elements from the initializer pool; aborts when the
- *              pool is exhausted.
- * Parameter:   int n                                 number of elements
- *              int irLine                            IR line for the error message
- * Return:      int*                                  first element
- *-------------------------------------------------------------------------------------------------*/
+/* Initializer storage of a global array (see the Global.init comment): since 2026-12-08 from
+   malloc, as large as the array, instead of a fixed pool of 65536 elements. */
 static int* initAlloc(int n, int irLine)
 {
 	char msg[160];
 	int* dst;
 	int k;
 
-	if (initPoolUsed + n > INIT_POOL_INTS) {
-		sprintf(msg, "IR line %d: initializer pool exhausted (%d elements)", irLine, INIT_POOL_INTS);
+	dst = (int*)malloc(n * (int)sizeof(int));
+	if (!dst) {
+		sprintf(msg, "IR line %d: out of memory for an initializer (%d elements)", irLine, n);
 		fatal(msg);
 	}
-	dst = &initPool[initPoolUsed];
 	for (k = 0; k < n; k++) dst[k] = 0;
-	initPoolUsed += n;
 	return dst;
 }
 
@@ -377,14 +391,14 @@ static int* initAlloc(int n, int irLine)
    invoke the wrapper through the same a4 table-indirection mechanism used for
    internal QCC functions (emitCall()), which supports arbitrary distances via
    register-indirect jsr without a PC-relative distance limit. */
-#define MAX_EXTERNS 128
 /* Return-address stack of the extern wrappers (2026-12-03, KNOWN_BUGS 14, see emitIR()): one
    slot per nesting level of "program -> library -> callback in the program -> library". A
    wrapper that finds it full ends the program with QErr$StkOvf. */
 #define EXTRET_SLOTS 64
 #define EXTRET_FULL_STATUS 166  /* QErr$StkOvf: exit status when the stack is full */
-static char externNames[MAX_EXTERNS][NAME_LEN];
+static char** externNames;
 static int externCount = 0;
+static int externCap;
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    findExtern
@@ -408,8 +422,10 @@ static int findExtern(const char* name) {
 static int registerExtern(const char* name) {
 	int idx = findExtern(name);
 	if (idx >= 0) return idx;
-	if (externCount >= MAX_EXTERNS) fatal("too many different external functions (CALLEXT/CALLEXTP)");
-	strncpy(externNames[externCount], name, NAME_LEN - 1);
+	externNames = (char**)growTable((char*)externNames, &externCap, externCount + 1, (int)sizeof(char*), "extern");
+	externNames[externCount] = (char*)malloc(strlen(name) + 1);
+	if (!externNames[externCount]) fatal("out of memory for an extern name");
+	strcpy(externNames[externCount], name);
 	return externCount++;
 }
 
@@ -746,12 +762,13 @@ static int findGlobal(const char* name) {
 	int i;
 	for (i = 0; name[i] != '\0'; i++)
 		hash = ((hash << 5) + hash) ^ (unsigned char)name[i];
-	slot = hash & (GLOBAL_HASH_SIZE - 1);
-	for (i = 0; i < GLOBAL_HASH_SIZE; i++) {
+	if (globalHashSize == 0) return -1;
+	slot = hash & (globalHashSize - 1);
+	for (i = 0; i < globalHashSize; i++) {
 		int entry = globalHash[slot];
 		if (entry == 0) return -1;
 		if (strcmp(globals[entry - 1].name, name) == 0) return entry - 1;
-		slot = (slot + 1) & (GLOBAL_HASH_SIZE - 1);
+		slot = (slot + 1) & (globalHashSize - 1);
 	}
 	return -1;
 }
@@ -762,22 +779,44 @@ static int findGlobal(const char* name) {
  * Parameter:   int idx                               index into globals[]
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void indexGlobal(int idx) {
+static void indexGlobalSlot(int idx) {
 	unsigned int hash = 5381u;
 	unsigned int slot;
 	int i;
 	const char* name = globals[idx].name;
 	for (i = 0; name[i] != '\0'; i++)
 		hash = ((hash << 5) + hash) ^ (unsigned char)name[i];
-	slot = hash & (GLOBAL_HASH_SIZE - 1);
-	for (i = 0; i < GLOBAL_HASH_SIZE; i++) {
+	slot = hash & (globalHashSize - 1);
+	for (i = 0; i < globalHashSize; i++) {
 		if (globalHash[slot] == 0) {
 			globalHash[slot] = idx + 1;
 			return;
 		}
-		slot = (slot + 1) & (GLOBAL_HASH_SIZE - 1);
+		slot = (slot + 1) & (globalHashSize - 1);
 	}
 	fatal("internal error: global index full");
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    indexGlobal
+ * Description: Enter a global variable into the hash index; the index doubles and is rebuilt
+ *              when it would become more than half full.
+ * Parameter:   int idx                               index into globals[]
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void indexGlobal(int idx) {
+	if ((idx + 1) * 2 > globalHashSize) {
+		int n = globalHashSize > 0 ? globalHashSize * 2 : 1024;
+		int k;
+		while ((idx + 1) * 2 > n) n = n * 2;
+		free((char*)globalHash);
+		globalHash = (int*)malloc(n * (int)sizeof(int));
+		if (!globalHash) fatal("out of memory for the global index");
+		for (k = 0; k < n; k++) globalHash[k] = 0;
+		globalHashSize = n;
+		for (k = 0; k < idx; k++) indexGlobalSlot(k);
+	}
+	indexGlobalSlot(idx);
 }
 
 /* -largedata (function-call part, 2026-07-25, requested as "automatically
@@ -1044,11 +1083,12 @@ static const char* resolvePtrExpr(const char* tok, char* buf)
 }
 
 /* Offsets and source line numbers are retained in definition order. */
-static int64_t functionOffsets[MAX_FUNCS];
-static int functionLines[MAX_FUNCS];
+static int64_t* functionOffsets;
+static int* functionLines;
 static int functionOffsetCount;
-static int functionHighest[MAX_FUNCS];
-static int functionArrayBytes[MAX_FUNCS];
+static int* functionHighest;
+static int* functionArrayBytes;
+static int functionOffsetCap[4];  /* capacities of the four tables above */
 static FILE* irFile;
 
 /*-------------------------------------------------------------------------------------------------
@@ -1160,7 +1200,10 @@ static void readIR(const char* path, int functionIndex) {
 				if (markerOffset < 0) { markerOffset = offset; markerLine = line; }
 			} else {
 				if (strcmp(tok, "FUNC") == 0) {
-					if (functionOffsetCount >= MAX_FUNCS) fatal("too many functions");
+					functionOffsets = (int64_t*)growTable((char*)functionOffsets, &functionOffsetCap[0], functionOffsetCount + 1, (int)sizeof(int64_t), "function offset");
+					functionLines = (int*)growTable((char*)functionLines, &functionOffsetCap[1], functionOffsetCount + 1, (int)sizeof(int), "function line");
+					functionHighest = (int*)growTable((char*)functionHighest, &functionOffsetCap[2], functionOffsetCount + 1, (int)sizeof(int), "function slot");
+					functionArrayBytes = (int*)growTable((char*)functionArrayBytes, &functionOffsetCap[3], functionOffsetCount + 1, (int)sizeof(int), "function array");
 					functionHighest[functionOffsetCount] = -1;
 					functionArrayBytes[functionOffsetCount] = 0;
 					functionOffsets[functionOffsetCount] = markerOffset >= 0 ? markerOffset : offset;
@@ -1186,7 +1229,7 @@ static void readIR(const char* path, int functionIndex) {
 			}
 		}
 		if ((irCount >> IR_BLOCK_SHIFT) >= irBlockCount) {
-			if (irBlockCount >= MAX_IR_BLOCKS) fatal("IR: too many lines");
+			irBlocks = (Instr**)growTable((char*)irBlocks, &irBlockCap, irBlockCount + 1, (int)sizeof(char*), "IR block");
 			irBlocks[irBlockCount] = (Instr*)malloc(IR_BLOCK_LINES * sizeof(Instr));
 			if (!irBlocks[irBlockCount]) fatal("IR: out of memory");
 			irBlockCount++;
@@ -1257,7 +1300,7 @@ static void collectGlobals(void) {
 	int i, gi, idx, len;
 	char msg[300];
 	globalCount = 0;
-	for (i = 0; i < GLOBAL_HASH_SIZE; i++) globalHash[i] = 0;
+	for (i = 0; i < globalHashSize; i++) globalHash[i] = 0;
 	for (i = 0; i < irCount; i++) {
 		Instr* insP = irAt(i);
 		if (strcmp(insP->op, "GINITADDR") == 0 || strcmp(insP->op, "GINITADDRAT") == 0) {
@@ -1275,7 +1318,11 @@ static void collectGlobals(void) {
 						fatal("GINITADDRAT offset outside the object");
 					if (!at && (idx < 0 || (globals[gi].isArray && idx >= globals[gi].length)))
 						fatal("GINITADDR index outside the array");
-					if (initAddrCount >= MAX_INITADDR) fatal("too many GINITADDR");
+					initAddrGidx = (int*)growTable((char*)initAddrGidx, &initAddrCap[0], initAddrCount + 1, (int)sizeof(int), "GINITADDR");
+					initAddrIdx = (int*)growTable((char*)initAddrIdx, &initAddrCap[1], initAddrCount + 1, (int)sizeof(int), "GINITADDR");
+					initAddrSym = (char**)growTable((char*)initAddrSym, &initAddrCap[2], initAddrCount + 1, (int)sizeof(char*), "GINITADDR");
+					initAddrAdd = (int*)growTable((char*)initAddrAdd, &initAddrCap[3], initAddrCount + 1, (int)sizeof(int), "GINITADDR");
+					initAddrAt = (int*)growTable((char*)initAddrAt, &initAddrCap[4], initAddrCount + 1, (int)sizeof(int), "GINITADDR");
 					initAddrGidx[initAddrCount] = gi;
 					initAddrIdx[initAddrCount] = idx;
 					initAddrSym[initAddrCount] = (char*)malloc(strlen(insP->args[2]) + 1);
@@ -1299,17 +1346,12 @@ static void collectGlobals(void) {
 					int* initP;
 					idx = number(insP->args[1], insP->line);
 					if (idx < 0 || idx >= globals[gi].length) fatal("GINIT index outside the array");
-					/* 2026-07-25: MAX_ARRAY_LEN now limits only indices assigned by
-					   GINIT (init[] is a fixed buffer), not the declared GARRAY length.
-					   A large unused/zero-initialized array needs no initializer storage;
-					   see the zero fill in emitIR(). */
-					if (idx >= MAX_ARRAY_LEN) fatal("GINIT index exceeds MAX_ARRAY_LEN");
+					/* An array without GINIT needs no initializer storage (see the zero
+					   fill in emitIR()); with the first GINIT it gets storage for its
+					   whole length (2026-12-08, before: at most MAX_ARRAY_LEN elements). */
 					if (globals[gi].init == NULL) {
-						/* Allocate only now, and only as much as GINIT can reach (the
-						   check above rejects indices >= MAX_ARRAY_LEN). */
-						int want = globals[gi].length < MAX_ARRAY_LEN ? globals[gi].length : MAX_ARRAY_LEN;
-						globals[gi].init = initAlloc(want, insP->line);
-						globals[gi].initLen = want;
+						globals[gi].init = initAlloc(globals[gi].length, insP->line);
+						globals[gi].initLen = globals[gi].length;
 					}
 					/* Use an intermediate pointer so QCC can translate this file
 					   (2026-09-07): nested indexing through a pointer field is outside
@@ -1342,11 +1384,9 @@ static void collectGlobals(void) {
 					int b;
 					idx = number(insP->args[1], insP->line);
 					if (idx < 0 || idx + fsz > globals[gi].length) fatal("GINITAT offset outside the object");
-					if (idx + fsz > MAX_ARRAY_LEN) fatal("GINITAT offset exceeds MAX_ARRAY_LEN");
 					if (globals[gi].init == NULL) {
-						int wantA = globals[gi].length < MAX_ARRAY_LEN ? globals[gi].length : MAX_ARRAY_LEN;
-						globals[gi].init = initAlloc(wantA, insP->line);
-						globals[gi].initLen = wantA;
+						globals[gi].init = initAlloc(globals[gi].length, insP->line);
+						globals[gi].initLen = globals[gi].length;
 					}
 					initA = globals[gi].init;
 					for (b = 0; b < fsz; b++)
@@ -1369,11 +1409,9 @@ static void collectGlobals(void) {
 					int* initD;
 					idx = number(insP->args[1], insP->line);
 					if (idx < 0 || idx >= globals[gi].length) fatal("GINITD index outside the array");
-					if (idx >= MAX_ARRAY_LEN / 2) fatal("GINITD index exceeds MAX_ARRAY_LEN");
 					if (globals[gi].init == NULL) {
-						int wantD = globals[gi].length < MAX_ARRAY_LEN / 2 ? globals[gi].length : MAX_ARRAY_LEN / 2;
-						globals[gi].init = initAlloc(wantD * 2, insP->line);
-						globals[gi].initLen = wantD * 2;
+						globals[gi].init = initAlloc(globals[gi].length * 2, insP->line);
+						globals[gi].initLen = globals[gi].length * 2;
 					}
 					initD = globals[gi].init;
 					initD[2 * idx] = numberU(insP->args[2], insP->line);
@@ -1396,11 +1434,9 @@ static void collectGlobals(void) {
 					int* initQ;
 					idx = number(insP->args[1], insP->line);
 					if (idx < 0 || idx >= globals[gi].length) fatal("GINITQ index outside the array");
-					if (idx >= MAX_ARRAY_LEN / 2) fatal("GINITQ index exceeds MAX_ARRAY_LEN");
 					if (globals[gi].init == NULL) {
-						int wantQ = globals[gi].length < MAX_ARRAY_LEN / 2 ? globals[gi].length : MAX_ARRAY_LEN / 2;
-						globals[gi].init = initAlloc(wantQ * 2, insP->line);
-						globals[gi].initLen = wantQ * 2;
+						globals[gi].init = initAlloc(globals[gi].length * 2, insP->line);
+						globals[gi].initLen = globals[gi].length * 2;
 					}
 					initQ = globals[gi].init;
 					initQ[2 * idx] = numberU(insP->args[2], insP->line);
@@ -1423,7 +1459,7 @@ static void collectGlobals(void) {
 			/* No MAX_ARRAY_LEN limit here; see the GINIT comment above. A large
 			   array never assigned by GINIT needs no init[] storage and is filled
 			   compactly below. */
-			if (globalCount >= MAX_GLOBALS) fatal("too many global variables");
+			globals = (Global*)growTable((char*)globals, &globalCap, globalCount + 1, (int)sizeof(Global), "global");
 			gi = globalCount++;
 			memset(&globals[gi], 0, sizeof(Global));
 			strncpy(globals[gi].name, insP->args[0], NAME_LEN - 1);
@@ -1448,7 +1484,7 @@ static void collectGlobals(void) {
 			sprintf(msg, "IR line %d: unknown global type", insP->line);
 			fatal(msg);
 		}
-		if (globalCount >= MAX_GLOBALS) fatal("too many global variables");
+		globals = (Global*)growTable((char*)globals, &globalCap, globalCount + 1, (int)sizeof(Global), "global");
 		gi = globalCount++;
 		memset(&globals[gi], 0, sizeof(Global));
 		strncpy(globals[gi].name, insP->args[0], NAME_LEN - 1);
@@ -1469,7 +1505,7 @@ static void collectGlobals(void) {
 			sprintf(msg, "IR line %d: duplicate global variable %s", insP->line, insP->args[0]);
 			fatal(msg);
 		}
-		if (globalCount >= MAX_GLOBALS) fatal("too many global variables");
+		globals = (Global*)growTable((char*)globals, &globalCap, globalCount + 1, (int)sizeof(Global), "global");
 		gi = globalCount++;
 		memset(&globals[gi], 0, sizeof(Global));
 		strncpy(globals[gi].name, insP->args[0], NAME_LEN - 1);
@@ -1642,7 +1678,7 @@ static void collectFunctions(void) {
 		} else if (strcmp(insP->op, "ENDFUNC") == 0) {
 			if (!open) { sprintf(msg, "IR line %d: ENDFUNC without FUNC", insP->line); fatal(msg); }
 			current.last = i;
-			if (funcCount >= MAX_FUNCS) fatal("too many functions");
+			funcs = (Function*)growTable((char*)funcs, &funcCap, funcCount + 1, (int)sizeof(Function), "function");
 			/* memcpy, not a structure assignment: QCC unrolls the copy of a structure byte by
 			   byte, and with the signature fields (about 400 bytes) this function no longer fit
 			   into the reach of a 68k word branch when QCC translates the back end itself */
@@ -1677,7 +1713,7 @@ static void collectFunctions(void) {
 			if (!funcs[existing].declOnly) continue;
 			fprintf(stderr, "qcc_backend: duplicate function %s\n", insP->args[0]); fatal("duplicate function");
 		}
-		if (funcCount >= MAX_FUNCS) fatal("too many functions");
+		funcs = (Function*)growTable((char*)funcs, &funcCap, funcCount + 1, (int)sizeof(Function), "function");
 		memset(&current, 0, sizeof(current));
 		strncpy(current.name, insP->args[0], NAME_LEN - 1);
 		current.nargs = number(insP->args[1], insP->line);
@@ -3175,7 +3211,7 @@ static void emitIR(FILE* out) {
 	int serial = 0;
 	int fi, k;
 	char msg[300];
-	int order[MAX_FUNCS];
+	int* order;
 	int oi;
 	int gi;
 
@@ -3531,6 +3567,8 @@ static void emitIR(FILE* out) {
 	   indirection table itself stays in registration order (its entries are
 	   absolute addresses resolved by the linker and do not depend on the
 	   emission order). */
+	order = (int*)malloc((funcCount + 1) * (int)sizeof(int));
+	if (!order) fatal("out of memory for the function order");
 	if (nativeMode && largeDataMode) {
 		int mainIdx = findFunction("main");
 		oi = 0;
@@ -4216,6 +4254,7 @@ static void emitIR(FILE* out) {
 		}
 	}
 	if (nativeMode) fputs("\tends\n", out);
+	free((char*)order);
 }
 
 /*-------------------------------------------------------------------------------------------------
