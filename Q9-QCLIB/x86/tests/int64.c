@@ -7,7 +7,7 @@
  *              result and an initialized global. Run by run_backend_semantics.py --int64 under
  *              QEMU; main returns 0, or the number of the failed check.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-08| 0.10| Initial version                                                          | ada
+ * 26-12-08| 0.11| long long by value: mixed arguments, recursion, function pointer         | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 long long ga = 5000000000LL;
@@ -33,8 +34,37 @@ static long long square(long long x)
 	return x * x;
 }
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    mix
+ * Description: int, long long and int arguments by value.
+ * Parameter:   int a                                 first
+ *              long long b                           second
+ *              int c                                 third
+ * Return:      long long                             b * a - c
+ *-------------------------------------------------------------------------------------------------*/
+static long long mix(int a, long long b, int c)
+{
+	return b * a - c;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    fact
+ * Description: Recursive factorial (every level keeps its own argument).
+ * Parameter:   long long n                           argument
+ * Return:      long long                             n!
+ *-------------------------------------------------------------------------------------------------*/
+static long long fact(long long n)
+{
+	if (n <= 1)
+		return 1;
+	return n * fact(n - 1);
+}
+
+typedef long long (*QFn)(long long);
+
 int main(void)
 {
+	QFn qf;
 	long long a;
 	long long b;
 	unsigned long long u;
@@ -98,5 +128,14 @@ int main(void)
 		return 21;
 	if (-1 < 0ULL)
 		return 22;
+	if (mix(3, 5000000000LL, 7) != 14999999993LL)
+		return 23;
+	if (fact(20) != 2432902008176640000LL)
+		return 24;
+	qf = square;
+	if (qf(qf(300)) != 8100000000LL)
+		return 25;
+	if (mix(2, fact(15), square(3)) != 2615348736000LL - 9)
+		return 26;
 	return 0;
 }

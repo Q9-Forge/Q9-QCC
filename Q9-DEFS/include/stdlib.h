@@ -3,7 +3,7 @@
  *
  * Description: Declare general-purpose runtime interfaces.
  * Owner:       Q9-Forge
- * Version:     0.12
+ * Version:     0.13
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -15,6 +15,7 @@
  * 26-11-26| 0.10| Document the interface and update comments                                | codex
  * 26-12-07| 0.11| C99 llabs and strtoll (68k and ARM64)                                    | ada
  * 26-12-08| 0.12| strtoull                                                                 | ada
+ * 26-12-08| 0.13| Comment: long long by value on 68k as well (KNOWN_BUGS 32)               | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef Q9_STDLIB_H
@@ -53,11 +54,10 @@ extern int rand(void);
 extern void srand(unsigned int);
 
 /* C99 long long functions (llabs, strtoll, strtoull). The x86 library does not offer them yet
-   (it has no errno for the ERANGE of strtoll). On 68k they are declared without
-   "extern" on purpose: QCC then calls them with its own long long convention (argument and
-   result through an eight-byte buffer, KNOWN_BUGS 32), which is how the library functions are
-   compiled; an "extern" call passes a long long argument in d0:d1, which the library does not
-   read. */
+   (it has no errno for the ERANGE of strtoll). On 68k they are declared without "extern" on
+   purpose: QCC then calls them as functions of its own, which pass a long long by value in
+   d0:d1 or on the stack and return it in d0:d1 (since 2026-12-08, KNOWN_BUGS 32); an "extern"
+   call would read an eight-byte result as the address of a buffer. */
 #ifdef __Q9_ARM64__
 extern long long llabs(long long);
 extern long long strtoll(const char*, char**, int);

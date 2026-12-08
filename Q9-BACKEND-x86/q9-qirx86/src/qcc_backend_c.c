@@ -7,7 +7,7 @@
  *              LEA), relocation is done by the assembler and linker. Reference semantics:
  *              tools/qccvm.py; opcodes: docs/IR_OPCODES.md.
  * Owner:       afoe / cla
- * Version:     0.23
+ * Version:     0.24
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -25,6 +25,8 @@
  * 26-12-08| 0.23| 64-bit integers (long long, unsigned long long): Q arithmetic, compare,  | ada
  *         |     | shifts, inline 64-bit division, I2Q/U2Q(UNDER), Q2I, DDUP/DDROP, 8-byte  |
  *         |     | loads/stores and indexing, GINITQ, CALLEXT with 8-byte arguments         |
+ * 26-12-08| 0.24| long long by value (KNOWN_BUGS 32): FUNC/CALL/CALLIND signature, result  | ada
+ *         |     | in edx:eax, cdecl wrapper and indirect calls with 8-byte arguments       |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -57,7 +59,15 @@ typedef struct {
 	char name[NAME_LEN];
 	int nargs, first, last, locals, frameBytes;
 	int declOnly, isStatic;
+	/* ILP32 by value (2026-12-08, KNOWN_BUGS 32): the type signature "R:A1A2..." of FUNC when a
+	   long long (or double) is involved. The internal entry tc_<name> keeps its layout: every
+	   parameter has a 4-byte slot, for an 8-byte one it holds the address of the value, which
+	   the caller leaves on its own stack. retWide: the result returns in edx:eax. */
+	char sig[40];
+	int retWide;
 } Function;
+
+static int sigSize(char c);
 
 typedef struct {
 	char name[NAME_LEN];
@@ -388,18 +398,25 @@ static void collectFunctions(void) {
 				sprintf(msg, "line %d: nested FUNC", insP->line);
 				fatal(msg);
 			}
-			if (insP->argc < 2 || insP->argc > 4) {
+			int fargc = insP->argc;
+			if (insP->argc < 2 || insP->argc > 5) {
 				sprintf(msg, "line %d: invalid FUNC", insP->line);
 				fatal(msg);
 			}
 			
 			memset(&current, 0, sizeof(current));
+			if (fargc >= 3 && strchr(insP->args[fargc - 1], ':')) {
+				if (strlen(insP->args[fargc - 1]) >= sizeof(current.sig)) fatal("FUNC signature too long");
+				strcpy(current.sig, insP->args[fargc - 1]);
+				current.retWide = sigSize(current.sig[0]) == 8 && current.sig[0] != ':';
+				fargc--;
+			}
 			strncpy(current.name, insP->args[0], NAME_LEN - 1);
 			current.nargs = number(insP->args[1], insP->line);
 			current.first = i + 1;
 			current.last = -1;
-			current.isStatic = insP->argc >= 3 && number(insP->args[2], insP->line) != 0;
-			if (insP->argc == 4) {
+			current.isStatic = fargc >= 3 && number(insP->args[2], insP->line) != 0;
+			if (fargc == 4) {
 				int attrs = number(insP->args[3], insP->line);
 				if (attrs < 0 || attrs > 7) fatal("invalid FUNC attributes");
 				if (attrs != 0) fatal("FUNC attributes not supported on x86");
@@ -529,6 +546,94 @@ static void emitPsectStart(FILE* out, const char* name) {
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    sigSize
+ * Description: Size of an argument class of a type signature: 8 for long long and double, 4 for
+ *              everything else.
+ * Parameter:   char c                                class letter
+ * Return:      int                                   4 or 8
+ *-------------------------------------------------------------------------------------------------*/
+static int sigSize(char c) {
+	return (c == 'd' || c == 'f' || c == 'q') ? 8 : 4;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    sigClasses
+ * Description: Argument classes of a type signature, checked against the argument count.
+ * Parameter:   const char* sig                       type signature "R:A1A2..."
+ *              int nargs                             number of arguments
+ * Return:      const char*                           the classes (one letter per argument)
+ *-------------------------------------------------------------------------------------------------*/
+static const char* sigClasses(const char* sig, int nargs) {
+	const char* cls = strchr(sig, ':');
+	char msg[200];
+	if (!cls || (int)strlen(cls + 1) != nargs || nargs > 64) {
+		sprintf(msg, "signature %s does not match %d arguments", sig, nargs);
+		fatal(msg);
+	}
+	return cls + 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitSigCall
+ * Description: Direct call with a type signature (ILP32 by value): the arguments stay on the IR
+ *              stack (the last one on top, an 8-byte value as two dwords, the low one on top);
+ *              above them every argument gets a 4-byte slot in source order, the value itself or,
+ *              for an 8-byte one, its address. The callee reads them like any parameters.
+ * Parameter:   FILE* out                             output file
+ *              const char* fname                     function name
+ *              int nargs                             number of arguments
+ *              const char* sig                       type signature
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitSigCall(FILE* out, const char* fname, int nargs, const char* sig) {
+	const char* cls = sigClasses(sig, nargs);
+	int off[64], total = 0, k, j, pushed = 0;
+	for (k = 0; k < nargs; k++) {
+		off[k] = 0;
+		for (j = k + 1; j < nargs; j++) off[k] += sigSize(cls[j]);
+		total += sigSize(cls[k]);
+	}
+	for (k = 0; k < nargs; k++) {
+		if (sigSize(cls[k]) == 8) fprintf(out, "\tlea\teax, [esp + %d]\n\tpush\teax\n", off[k] + pushed);
+		else fprintf(out, "\tpush\tdword [esp + %d]\n", off[k] + pushed);
+		pushed += 4;
+	}
+	fprintf(out, "\tcall\ttc_%s\n\tadd\tesp, %d\n", fname, pushed + total);
+	if (sig[0] != ':' && sigSize(sig[0]) == 8) fprintf(out, "\tpush\tedx\n\tpush\teax\n");
+	else fprintf(out, "\tpush\teax\n");
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitSigCallInd
+ * Description: Indirect call with a type signature: the cdecl wrapper of the callee expects the
+ *              arguments in cdecl order with 8-byte values whole (low dword at the lower address).
+ *              The units are copied below the IR arguments in that order; the function pointer
+ *              lies below the arguments.
+ * Parameter:   FILE* out                             output file
+ *              int nargs                             number of arguments
+ *              const char* sig                       type signature
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitSigCallInd(FILE* out, int nargs, const char* sig) {
+	const char* cls = sigClasses(sig, nargs);
+	int oldOff[64], newOff[64], total = 0, k, j, d;
+	for (k = 0; k < nargs; k++) total += sigSize(cls[k]);
+	for (k = 0; k < nargs; k++) {
+		oldOff[k] = 0; newOff[k] = 0;
+		for (j = k + 1; j < nargs; j++) oldOff[k] += sigSize(cls[j]);
+		for (j = 0; j < k; j++) newOff[k] += sigSize(cls[j]);
+	}
+	fprintf(out, "\tmov\tecx, [esp + %d]\n", total);
+	if (total) fprintf(out, "\tsub\tesp, %d\n", total);
+	for (k = 0; k < nargs; k++)
+		for (d = 0; d < sigSize(cls[k]); d += 4)
+			fprintf(out, "\tmov\teax, [esp + %d]\n\tmov\t[esp + %d], eax\n", total + oldOff[k] + d, newOff[k] + d);
+	fprintf(out, "\tcall\tecx\n\tadd\tesp, %d\n", 2 * total + 4);
+	if (sig[0] != ':' && sigSize(sig[0]) == 8) fprintf(out, "\tpush\tedx\n\tpush\teax\n");
+	else fprintf(out, "\tpush\teax\n");
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    emitFunctionPrologue
  * Description: Write the entry points and the prologue of a function: a public label unless
  *              static, a cdecl wrapper __cdecl_<name> used by all function pointers (it re-pushes
@@ -541,12 +646,22 @@ static void emitPsectStart(FILE* out, const char* name) {
  *              int nargs                             number of parameters
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void emitFunctionPrologue(FILE* out, const char* funcName, int frameBytes, int isStatic, int nargs) {
+static void emitFunctionPrologue(FILE* out, const char* funcName, int frameBytes, int isStatic, int nargs, const char* sig) {
     int i;
     if (!isStatic) fprintf(out, "\tglobal\ttc_%s,%s\n%s:\n", funcName, funcName, funcName);
     /* All function pointers use cdecl, including static callbacks. Internal
      * direct calls continue to use the source-order tc_ entry. */
     fprintf(out, "__cdecl_%s:\n\tpush\tebp\n\tmov\tebp, esp\n", funcName);
+    if (sig[0] != '\0') {
+        /* cdecl with 8-byte values whole: an 8-byte parameter gets its address in the slot */
+        const char* cls = sigClasses(sig, nargs);
+        int off = 8;
+        for (i = 0; i < nargs; i++) {
+            if (sigSize(cls[i]) == 8) fprintf(out, "\tlea\teax, [ebp + %d]\n\tpush\teax\n", off);
+            else fprintf(out, "\tpush\tdword [ebp + %d]\n", off);
+            off += sigSize(cls[i]);
+        }
+    } else
     for (i = 0; i < nargs; i++) fprintf(out, "\tpush\tdword [ebp + %d]\n", 8 + i * 4);
     fprintf(out, "\tcall\ttc_%s\n", funcName);
     if (nargs) fprintf(out, "\tadd\tesp, %d\n", nargs * 4);
@@ -1286,7 +1401,7 @@ static void emitIR(FILE* out) {
 			continue;
 		}
 		
-		emitFunctionPrologue(out, fn->name, fn->frameBytes, fn->isStatic, fn->nargs);
+		emitFunctionPrologue(out, fn->name, fn->frameBytes, fn->isStatic, fn->nargs, fn->sig);
 		fprintf(out, "\n");
 		
 		/* Emit function body: process IR instructions */
@@ -1498,6 +1613,10 @@ static void emitIR(FILE* out) {
 			else if (strcmp(op, "LABEL") == 0) {
 				fprintf(out, "%s:\n", insP->args[0]);
 			}
+			else if ((strcmp(op, "CALL") == 0 || strcmp(op, "CALLP") == 0) && insP->argc == 3 && strchr(insP->args[2], ':')) {
+				fprintf(out, "\t; %s %s %s\n", op, insP->args[0], insP->args[2]);
+				emitSigCall(out, insP->args[0], number(insP->args[1], insP->line), insP->args[2]);
+			}
 			else if (strcmp(op, "CALL") == 0) {
 				const char* fname = insP->args[0];
 				int nargs = number(insP->args[1], insP->line);
@@ -1524,10 +1643,15 @@ static void emitIR(FILE* out) {
 			else if (strcmp(op, "RET") == 0 || strcmp(op, "RETP") == 0) {
 				fprintf(out, "\t; %s\n", op);
 				fprintf(out, "\tpop\teax\n");
+				if (fn->retWide) fprintf(out, "\tpop\tedx\n");
 				fprintf(out, "\tmov\tesp, ebp\n");
 				fprintf(out, "\tpop\tebp\n");
 				fprintf(out, "\tret\n");
 			}
+            else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && insP->argc == 2 && strchr(insP->args[1], ':')) {
+                fprintf(out, "\t; %s %s\n", op, insP->args[1]);
+                emitSigCallInd(out, number(insP->args[0], insP->line), insP->args[1]);
+            }
             else if (strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) {
                 int nargs = number(insP->args[0], insP->line), ai;
                 /* IR pushes the callee before its arguments. Keep it below

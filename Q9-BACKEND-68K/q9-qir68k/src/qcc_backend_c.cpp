@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.78
+ * Version:     0.79
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -59,6 +59,8 @@
  * 26-12-08| 0.77| GINITADDR with a byte offset and function targets; GINITADDRAT (pointer  | ada
  *         |     | fields in structure byte blocks, emitted as dc.b/dc.l in the vsect)      |
  * 26-12-08| 0.78| MAX_GLOBALS 5120: self-hosting needs 3453 globals after the C99 work     | ada
+ * 26-12-08| 0.79| long long/double by value (KNOWN_BUGS 32): FUNC/CALL/CALLIND signature,  | ada
+ *         |     | 8-byte arguments in d0:d1 or on the stack, result in d0:d1               |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -107,6 +109,7 @@
 /* 2026-08-10 increased from 256 to 1024: Data/qcc_p.c alone has 354
    functions, so self-hosting reached this limit. */
 #define MAX_FUNCS       1024
+#define MAX_SIG_LEN         40   /* type signature "R:A1A2..." of FUNC/CALL (at most 32 arguments) */
 /* 2026-07-25: increased from 256. During the SourceQCC/codegen.tc
    self-hosting test, this cap blocked verification: every string literal in
    the QCC source becomes an anonymous __strN global, and the cumulative
@@ -183,6 +186,21 @@ typedef struct {
 	int regAbi;
 	int regArgs;
 	int usesFpu;  /* the body touches fp0/fp1, so the register entry saves them as well */
+	/* ILP32 by value (2026-12-08, KNOWN_BUGS 32): the type signature "R:A1A2..." of FUNC, present
+	   when a long long or double is involved. With it (wideLayout) every parameter has its own
+	   place by the byte window of the ABI (docs/ABI_68K.md section 3): paramKind 1 d0, 2 d1,
+	   3 d0:d1 (8 bytes), 0 stack at paramStack. The slot of an 8-byte parameter holds its
+	   ADDRESS (the body reads it with LOADP/LOADIND): the value lies in the 8-byte box of the
+	   frame (from d0:d1, boxOff) or on the stack of the caller. paramOff is the frame offset of
+	   every slot; regArgs counts the slots inside the frame. retWide: the result is 8 bytes and
+	   returns in d0:d1. */
+	char sig[MAX_SIG_LEN];
+	int wideLayout;
+	int retWide;
+	int boxOff;
+	signed char paramKind[MAX_SIG_LEN];
+	int paramOff[MAX_SIG_LEN];
+	int paramStack[MAX_SIG_LEN];
 } Function;
 
 typedef struct {
@@ -465,7 +483,7 @@ static int peepholeMode = 0;
 #define REGABI_WINDOW_ARGS   2   /* 4-byte arguments that fit into the d0:d1 window */
 #define REGABI_SAVE_REGS     "d1-d7/a0-a4"
 #define REGABI_SAVE_BYTES    48  /* 12 long registers saved by REGABI_SAVE_REGS */
-#define EXTCALL_TMP_BYTES    64  /* size of tc_extcall_tmp: stack bytes of one CALLEXT */
+#define EXTCALL_TMP_BYTES   128  /* size of tc_extcall_tmp: stack bytes of one call (window path) */
 #define REGABI_FPSAVE_BYTES  24  /* fp0/fp1 in extended format, 12 bytes each */
 #define FUNC_PREFIX          ""  /* assembler prefix of a QCC function name: the plain C name */
 /*-------------------------------------------------------------------------------------------------
@@ -1589,14 +1607,21 @@ static void collectFunctions(void) {
 		} else if (strcmp(insP->op, "FUNC") == 0) {
 			/* Third argument is isStatic; fourth is the attribute word. Legacy
 			   textual calling-convention values are still accepted for old IR. */
-			if (open || insP->argc < 2 || insP->argc > 4) { sprintf(msg, "IR line %d: invalid FUNC", insP->line); fatal(msg); }
+			int fargc = insP->argc;
+			if (open || insP->argc < 2 || insP->argc > 5) { sprintf(msg, "IR line %d: invalid FUNC", insP->line); fatal(msg); }
 			memset(&current, 0, sizeof(current));
+			/* the type signature (ILP32 by value) is the last word and always contains ':' */
+			if (fargc >= 3 && strchr(insP->args[fargc - 1], ':')) {
+				if (strlen(insP->args[fargc - 1]) >= MAX_SIG_LEN) { sprintf(msg, "IR line %d: FUNC signature too long", insP->line); fatal(msg); }
+				strcpy(current.sig, insP->args[fargc - 1]);
+				fargc--;
+			}
 			strncpy(current.name, insP->args[0], NAME_LEN - 1);
 			current.nargs = number(insP->args[1], insP->line);
 			current.first = i + 1;
 			current.last = -1;
-			current.isStatic = insP->argc >= 3 && number(insP->args[2], insP->line) != 0;
-			if (insP->argc >= 4) {
+			current.isStatic = fargc >= 3 && number(insP->args[2], insP->line) != 0;
+			if (fargc >= 4) {
 				const char* attr = insP->args[3];
 				int attrs = 0, conv = 0;
 				if (strcmp(attr, "interrupt") == 0) conv = FUNC_ATTR_CONV_INTERRUPT;
@@ -1618,7 +1643,10 @@ static void collectFunctions(void) {
 			if (!open) { sprintf(msg, "IR line %d: ENDFUNC without FUNC", insP->line); fatal(msg); }
 			current.last = i;
 			if (funcCount >= MAX_FUNCS) fatal("too many functions");
-			funcs[funcCount++] = current;
+			/* memcpy, not a structure assignment: QCC unrolls the copy of a structure byte by
+			   byte, and with the signature fields (about 400 bytes) this function no longer fit
+			   into the reach of a 68k word branch when QCC translates the back end itself */
+			memcpy(&funcs[funcCount++], &current, sizeof(current));
 			open = 0;
 		} else if (!open) {
 			sprintf(msg, "IR line %d: opcode outside a function", insP->line);
@@ -1657,7 +1685,7 @@ static void collectFunctions(void) {
 		current.last = -1;
 		current.isStatic = insP->argc == 3 && number(insP->args[2], insP->line) != 0;
 		current.declOnly = 1;
-		funcs[funcCount++] = current;
+		memcpy(&funcs[funcCount++], &current, sizeof(current));
 	}
 
 }
@@ -1720,6 +1748,56 @@ static int arrayOffset(const Function* fn, int wanted, int* elemSize, int line) 
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    sigArgSize
+ * Description: Size of an argument class of a type signature in ILP32: 8 for long long and
+ *              double (a float is a double here), 4 for everything else.
+ * Parameter:   char c                                class letter
+ * Return:      int                                   4 or 8
+ *-------------------------------------------------------------------------------------------------*/
+static int sigArgSize(char c) {
+	return (c == 'd' || c == 'f' || c == 'q') ? 8 : 4;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    layoutWideParams
+ * Description: Place the parameters of a function with a type signature (ILP32 by value) by the
+ *              byte window of the ABI: in call order each argument goes completely into d0:d1 if
+ *              it still fits, otherwise completely onto the stack, and the window stays closed
+ *              from then on (the same rule as CALLEXT). Register parameters and every 8-byte
+ *              parameter get a slot in the frame; the slot of an 8-byte one holds its address.
+ * Parameter:   Function* fn                          function (regAbi, not variadic)
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void layoutWideParams(Function* fn) {
+	const char* cls = strchr(fn->sig, ':');
+	int regBytes = 0, regsOpen = 1, stackOff = 8, slots = 0, ai;
+	char msg[200];
+	if (!cls) return;
+	cls++;
+	if ((int)strlen(cls) != fn->nargs || fn->nargs > 32) {
+		sprintf(msg, "function %s: signature %s does not match %d parameters", fn->name, fn->sig, fn->nargs);
+		fatal(msg);
+	}
+	fn->retWide = sigArgSize(fn->sig[0]) == 8 && fn->sig[0] != ':';
+	for (ai = 0; ai < fn->nargs; ai++) {
+		int size = sigArgSize(cls[ai]);
+		if (regsOpen && regBytes + size <= 8) {
+			fn->paramKind[ai] = (signed char)(size == 8 ? 3 : (regBytes == 0 ? 1 : 2));
+			regBytes += size;
+		} else {
+			regsOpen = 0;
+			fn->paramKind[ai] = 0;
+			fn->paramStack[ai] = stackOff;
+			stackOff += size;
+		}
+		if (fn->paramKind[ai] != 0 || size == 8) fn->paramOff[ai] = -4 * (++slots);
+		else fn->paramOff[ai] = fn->paramStack[ai];
+	}
+	fn->regArgs = slots;
+	fn->wideLayout = 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    paramOffset
  * Description: Return the frame-pointer offset of a parameter slot. Register convention: the
  *              parameters that came in d0/d1 live in frame slots at -4, -8; the stack parameters
@@ -1731,6 +1809,7 @@ static int arrayOffset(const Function* fn, int wanted, int* elemSize, int line) 
  * Return:      int                                   offset relative to the frame pointer
  *-------------------------------------------------------------------------------------------------*/
 static int paramOffset(const Function* fn, int slotN) {
+	if (fn->wideLayout) return fn->paramOff[slotN];
 	if (fn->regAbi && slotN < fn->regArgs) return -4 * (slotN + 1);
 	/* ascending for every function, a variadic one included */
 	if (fn->regAbi) return 8 + 4 * (slotN - fn->regArgs);
@@ -2518,6 +2597,20 @@ static int functionUsesFpu(const Function* fn) {
 static void emitRegAbiEntry(FILE* out, const Function* fn) {
 	fprintf(out, "\tmovem.l\t%s,-(a7)\n", REGABI_SAVE_REGS);
 	if (fn->usesFpu) fputs("\tfmovem.x\tfp0/fp1,-(a7)\n", out);
+	if (fn->wideLayout) {
+		int pi;
+		for (pi = 0; pi < fn->nargs; pi++) {
+			int off = fn->paramOff[pi];
+			if (fn->paramKind[pi] == 1) fprintf(out, "\tmove.l\td0,%d(%s)\n", off, framePtr());
+			else if (fn->paramKind[pi] == 2) fprintf(out, "\tmove.l\td1,%d(%s)\n", off, framePtr());
+			else if (fn->paramKind[pi] == 3)
+				fprintf(out, "\tmove.l\td0,%d(%s)\n\tmove.l\td1,%d(%s)\n\tlea\t%d(%s),a0\n\tmove.l\ta0,%d(%s)\n",
+					fn->boxOff, framePtr(), fn->boxOff + 4, framePtr(), fn->boxOff, framePtr(), off, framePtr());
+			else if (off != fn->paramStack[pi])
+				fprintf(out, "\tlea\t%d(%s),a0\n\tmove.l\ta0,%d(%s)\n", fn->paramStack[pi], framePtr(), off, framePtr());
+		}
+		return;
+	}
 	if (fn->regArgs >= 1) fprintf(out, "\tmove.l\td0,%d(%s)\n", paramOffset(fn, 0), framePtr());
 	if (fn->regArgs >= 2) fprintf(out, "\tmove.l\td1,%d(%s)\n", paramOffset(fn, 1), framePtr());
 }
@@ -2532,12 +2625,145 @@ static void emitRegAbiEntry(FILE* out, const Function* fn) {
  *-------------------------------------------------------------------------------------------------*/
 static void emitRegAbiReturn(FILE* out, const Function* fn) {
 	int saveBase = fn->frameBytes + REGABI_SAVE_BYTES;
-	fputs("\tmove.l\t(a7)+,d0\n", out);
+	/* an 8-byte result (long long, double) returns in d0 (high) and d1 (low); the IR stack
+	   holds the high long on top */
+	if (fn->retWide) fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n", out);
+	else fputs("\tmove.l\t(a7)+,d0\n", out);
 	/* The own assembler loads fmovem only from (an)+; a0 is restored by the movem below. */
 	if (fn->usesFpu)
 		fprintf(out, "\tlea\t%d(%s),a0\n\tfmovem.x\t(a0)+,fp0/fp1\n", -(saveBase + REGABI_FPSAVE_BYTES), framePtr());
-	fprintf(out, "\tmovem.l\t%d(%s),%s\n", -saveBase, framePtr(), REGABI_SAVE_REGS);
+	/* d1 carries the low half of an 8-byte result and is not restored then (d1 is saved first,
+	   at the lowest address, so the others start 4 bytes higher) */
+	if (fn->retWide) fprintf(out, "\tmovem.l\t%d(%s),d2-d7/a0-a4\n", -saveBase + 4, framePtr());
+	else fprintf(out, "\tmovem.l\t%d(%s),%s\n", -saveBase, framePtr(), REGABI_SAVE_REGS);
 	fprintf(out, "\tunlk\t%s\n\trts\n", framePtr());
+}
+
+/* Placement of the arguments of one call by the byte window of the ABI (docs/ABI_68K.md section
+   3): kind 0 stack (tmpOff in tc_extcall_tmp), 1 d0, 2 d1, 3 d0:d1 (8 bytes). Used by CALLEXT and,
+   since 2026-12-08, by CALL/CALLIND with a type signature (long long/double by value). */
+typedef struct {
+	int nargs;
+	int size[32];
+	int kind[32];
+	int tmpOff[32];
+	int stackBytes;
+} CallWindow;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    planCallWindow
+ * Description: Place the arguments of a call: in call order each named argument goes completely
+ *              into d0:d1 if it still fits, otherwise completely onto the stack; from the first
+ *              one on the stack the window stays closed, and every argument from fixedCount on
+ *              ("..." part) goes onto the stack.
+ * Parameter:   CallWindow* w                         receives the placement
+ *              int nargs                             number of arguments (at most 32)
+ *              int fixedCount                        number of named parameters
+ *              const int* sizes                      size of every argument, 4 or 8
+ *              int line                              IR line for the error message
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void planCallWindow(CallWindow* w, int nargs, int fixedCount, const int* sizes, int line) {
+	int regBytes = 0, regsOpen = 1, ai;
+	char msg[200];
+	w->nargs = nargs;
+	w->stackBytes = 0;
+	for (ai = 0; ai < nargs; ai++) {
+		w->size[ai] = sizes[ai];
+		if (ai >= fixedCount) regsOpen = 0; /* "..." argument: always on the stack */
+		if (regsOpen && regBytes + sizes[ai] <= 8) {
+			w->kind[ai] = (sizes[ai] == 8) ? 3 : (regBytes == 0 ? 1 : 2);
+			regBytes += sizes[ai];
+		} else {
+			regsOpen = 0; /* sticky: from here on EVERYTHING goes onto the stack */
+			w->kind[ai] = 0;
+			w->tmpOff[ai] = w->stackBytes;
+			w->stackBytes += sizes[ai];
+		}
+	}
+	if (w->stackBytes > EXTCALL_TMP_BYTES) { sprintf(msg, "IR line %d: too many stack argument bytes for a call (max %d)", line, EXTCALL_TMP_BYTES); fatal(msg); }
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitCallWindowPop
+ * Description: Take the arguments of a call off the IR stack (the last one is on top): register
+ *              arguments into d0/d1, stack arguments into tc_extcall_tmp (address in a0).
+ * Parameter:   FILE* out                             output file
+ *              const CallWindow* w                   placement
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitCallWindowPop(FILE* out, const CallWindow* w) {
+	int ai;
+	/* Load the address ONCE into a0 (a0 is a free scratch address register
+	   throughout this backend; no IR opcode requires it to remain valid beyond
+	   its own emission). small uses PC-relative "lea" to match the backend's
+	   PIC style; large uses the same a3 indirection mechanism as real globals.
+	   tc_extcall_tmp consequently receives an additional table entry AFTER
+	   all real globals (offset globalCount*4). */
+	if (w->stackBytes > 0) {
+		/* 2026-07-26: the tc_gadata entry is a link-time offset, not an
+		   absolute pointer (see emitLeaGlobal()); adda.l is required as usual. */
+		if (largeDataMode) fprintf(out, "\tmove.l\t%d(a3),a0\n\tadda.l\ta3,a0\n", globalCount * 4);
+		else fputs("\tlea\ttc_extcall_tmp(pc),a0\n", out);
+	}
+	/* On top of the IR operand stack lies the LAST argument (source
+	   order) -- so dismantle backwards. A double on the stack lies as
+	   hi/lo (PUSHD: lo pushed first, hi lies on top) -- the first of the
+	   two move.l therefore fetches hi. */
+	for (ai = w->nargs - 1; ai >= 0; ai--) {
+		if (w->kind[ai] == 0) {
+			if (w->size[ai] == 8) fprintf(out, "\tmove.l\t(a7)+,%d(a0)\n\tmove.l\t(a7)+,%d(a0)\n", w->tmpOff[ai], w->tmpOff[ai] + 4);
+			else fprintf(out, "\tmove.l\t(a7)+,%d(a0)\n", w->tmpOff[ai]);
+		} else if (w->kind[ai] == 3) {
+			fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n", out);
+		} else if (w->kind[ai] == 2) {
+			fputs("\tmove.l\t(a7)+,d1\n", out);
+		} else {
+			fputs("\tmove.l\t(a7)+,d0\n", out);
+		}
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitCallWindowPush
+ * Description: Put the stack arguments back onto the machine stack, right to left, so that the
+ *              first stack argument lands at the lowest address -- the real C convention. A
+ *              double is pushed lo-then-hi (like PUSHD), so that hi lies on top again.
+ * Parameter:   FILE* out                             output file
+ *              const CallWindow* w                   placement
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitCallWindowPush(FILE* out, const CallWindow* w) {
+	int ai;
+	for (ai = w->nargs - 1; ai >= 0; ai--) {
+		if (w->kind[ai] != 0) continue;
+		if (w->size[ai] == 8) fprintf(out, "\tmove.l\t%d(a0),-(a7)\n\tmove.l\t%d(a0),-(a7)\n", w->tmpOff[ai] + 4, w->tmpOff[ai]);
+		else fprintf(out, "\tmove.l\t%d(a0),-(a7)\n", w->tmpOff[ai]);
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    planSigWindow
+ * Description: Placement of a CALL/CALLIND with a type signature (ILP32 by value): the sizes
+ *              come from the argument classes of the signature.
+ * Parameter:   CallWindow* w                         receives the placement
+ *              int nargs                             number of arguments
+ *              const char* sig                       type signature "R:A1A2..."
+ *              int line                              IR line for the error message
+ * Return:      int                                   1 if the result is 8 bytes (d0:d1)
+ *-------------------------------------------------------------------------------------------------*/
+static int planSigWindow(CallWindow* w, int nargs, const char* sig, int line) {
+	int sizes[32];
+	const char* cls = strchr(sig, ':');
+	int ai;
+	char msg[200];
+	if (!cls || (int)strlen(cls + 1) != nargs || nargs > 32) {
+		sprintf(msg, "IR line %d: signature %s does not match %d arguments", line, sig, nargs);
+		fatal(msg);
+	}
+	for (ai = 0; ai < nargs; ai++) sizes[ai] = sigArgSize(cls[1 + ai]);
+	planCallWindow(w, nargs, nargs, sizes, line);
+	return sig[0] != ':' && sigArgSize(sig[0]) == 8;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -2879,6 +3105,66 @@ static void emitInitAddrValue(FILE* out, int ai) {
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    emitSigCall68k
+ * Description: Direct CALL/CALLP with a type signature (ILP32 by value, 2026-12-08, KNOWN_BUGS
+ *              32): long long/double arguments in d0:d1 or on the stack by the byte window, an
+ *              8-byte result in d0:d1 pushed back onto the IR stack. A function of its own so that
+ *              the big emission function stays within the reach of a 68k word branch.
+ * Parameter:   FILE* out                             output file
+ *              const Instr* insP                     CALL <name> <nargs> <signature>
+ *              int* serial                           label counter of the call sites
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitSigCall68k(FILE* out, const Instr* insP, int* serial) {
+	int nargsC = number(insP->args[1], insP->line);
+	int callee = findFunction(insP->args[0]);
+	char asmName[NAME_LEN + 40];
+	char msg[200];
+	CallWindow win;
+	int retWide;
+	if (callee < 0) { sprintf(msg, "IR line %d: unknown function %s", insP->line, insP->args[0]); fatal(msg); }
+	if (!funcs[callee].regAbi || funcs[callee].isVariadic) { sprintf(msg, "IR line %d: signature call of %s needs the register convention", insP->line, insP->args[0]); fatal(msg); }
+	mangledName(asmName, FUNC_PREFIX, insP->args[0], funcs[callee].isStatic);
+	retWide = planSigWindow(&win, nargsC, insP->args[2], insP->line);
+	emitCallWindowPop(out, &win);
+	emitCallWindowPush(out, &win);
+	emitCall(out, asmName, 8 * 4 + externCount * 4 + callee * 4, serial, psectName);
+	if (win.stackBytes) fprintf(out, "\tlea\t%d(a7),a7\n", win.stackBytes);
+	if (retWide) fputs("\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
+	else fputs("\tmove.l\td0,-(a7)\n", out);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitSigCallInd68k
+ * Description: Indirect call with a type signature (ILP32 by value): the arguments come off the
+ *              IR stack first, then the function pointer below them, then the stack arguments go
+ *              back on; an 8-byte result in d0:d1 is pushed back onto the IR stack.
+ * Parameter:   FILE* out                             output file
+ *              const Instr* insP                     CALLIND <nargs> <signature>
+ *              int* serial                           label counter of the call sites
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitSigCallInd68k(FILE* out, const Instr* insP, int* serial) {
+	int nargsI = number(insP->args[0], insP->line);
+	CallWindow win;
+	int retWide = planSigWindow(&win, nargsI, insP->args[1], insP->line);
+	emitCallWindowPop(out, &win);
+	fputs("\tmove.l\t(a7)+,a2\n", out);
+	emitCallWindowPush(out, &win);
+	fputs("\tjsr\t(a2)\n", out);
+	if (largeDataMode) {
+		int id = (*serial)++;
+		char anchor[NAME_LEN + 40];
+		fprintf(out, "tc_callret_%d__%s:\n", id, psectName);
+		sprintf(anchor, "tc_callret_%d__%s", id, psectName);
+		emitTableBases(out, anchor, psectName);
+	}
+	if (win.stackBytes) fprintf(out, "\tlea\t%d(a7),a7\n", win.stackBytes);
+	if (retWide) fputs("\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
+	else fputs("\tmove.l\td0,-(a7)\n", out);
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    emitIR
  * Description: Translate the whole IR into 68k assembly: module header, tables, runtime core,
  *              functions and data sections.
@@ -3205,7 +3491,7 @@ static void emitIR(FILE* out) {
 	   (functionally equivalent: all backend opcodes read the value only AFTER
 	   a STORE to it). */
 	emitAlign(out);
-	fputs(nativeMode ? "tc_extcall_tmp:\tdc.l\t0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n" : "tc_extcall_tmp:\tds.l\t16\n", out);
+	fputs(nativeMode ? "tc_extcall_tmp:\tdc.l\t0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n" : "tc_extcall_tmp:\tds.l\t32\n", out);
 	/* Scratch field for CALLEXTD (2026-09-24, found live while auditing
 	   qclib vsect bugs): a CALLEXTD call is a CALLEXT/CALLEXTP whose
 	   external function returns "double". The real callee returns the value
@@ -3526,6 +3812,8 @@ static void emitIR(FILE* out) {
 				fprintf(out, "\tmove.l\t(a7)+,d0\n\ttst.l\td0\n\tbeq\ttc_%s__%s\n", insP->args[0], psectName);
 			} else if (strcmp(op, "JNZ") == 0 && insP->argc == 1) {
 				fprintf(out, "\tmove.l\t(a7)+,d0\n\ttst.l\td0\n\tbne\ttc_%s__%s\n", insP->args[0], psectName);
+			} else if ((strcmp(op, "CALL") == 0 || strcmp(op, "CALLP") == 0) && insP->argc == 3 && strchr(insP->args[2], ':')) {
+				emitSigCall68k(out, insP, &serial);
 			} else if ((strcmp(op, "CALL") == 0 || strcmp(op, "CALLP") == 0) && insP->argc == 2) {
 				int nargsC = number(insP->args[1], insP->line);
 				int callee = findFunction(insP->args[0]);
@@ -3589,6 +3877,8 @@ static void emitIR(FILE* out) {
 				   $df8) in a0, and a call through the pointer faulted. ql68k resolves
 				   "lea name(pc)" to targets that are too far through its jump table (-a). */
 				fprintf(out, "\tlea\t%s(pc),a0\n\tmove.l\ta0,-(a7)\n", insP->args[0]);
+			} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && insP->argc == 2 && strchr(insP->args[1], ':')) {
+				emitSigCallInd68k(out, insP, &serial);
 			} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && insP->argc == 1) {
 				/* Indirect call through a function pointer. At entry, the stack layout
 				   (from the BOTTOM up) is: first the pointer, above it arg1..argN.
@@ -3647,9 +3937,9 @@ static void emitIR(FILE* out) {
 				int nargsC = number(insP->args[1], insP->line);
 				int fixedCount = number(insP->args[2], insP->line);
 				const char* widths = insP->args[3];
-				/* argKind: 0 = stack, 1 = d0 only, 2 = d1 only, 3 = d0:d1 (double). */
-				int argSize[16], argKind[16], argTmpOff[16];
-				int regBytes = 0, regsOpen = 1, stackBytes = 0, ai;
+				/* placement (kind 0 = stack, 1 = d0 only, 2 = d1 only, 3 = d0:d1), see planCallWindow */
+				CallWindow win;
+				int argSize[16], ai;
 				/* The window covers only the first fixedCount arguments, the named parameters
 				   of the callee; every "..." argument goes on the stack even when d1 is still
 				   free, as in the reference convention (docs/ABI_68K.md section 5 and section
@@ -3659,57 +3949,10 @@ static void emitIR(FILE* out) {
 				if (fixedCount < 0 || fixedCount > nargsC) { sprintf(msg, "IR line %d: CALLEXT fixed argument count %d outside 0..%d", insP->line, fixedCount, nargsC); fatal(msg); }
 				if (nargsC > 16) { sprintf(msg, "IR line %d: too many arguments for an external call (max 16)", insP->line); fatal(msg); }
 				if ((int)strlen(widths) != nargsC) { sprintf(msg, "IR line %d: CALLEXT width list \"%s\" does not match the argument count %d", insP->line, widths, nargsC); fatal(msg); }
-				for (ai = 0; ai < nargsC; ai++) {
-					argSize[ai] = (widths[ai] == '8') ? 8 : 4;
-					if (ai >= fixedCount) regsOpen = 0; /* "..." argument: always on the stack */
-					if (regsOpen && regBytes + argSize[ai] <= 8) {
-						argKind[ai] = (argSize[ai] == 8) ? 3 : (regBytes == 0 ? 1 : 2);
-						regBytes += argSize[ai];
-					} else {
-						regsOpen = 0; /* sticky: from here on EVERYTHING goes onto the stack */
-						argKind[ai] = 0;
-						argTmpOff[ai] = stackBytes;
-						stackBytes += argSize[ai];
-					}
-				}
-				if (stackBytes > EXTCALL_TMP_BYTES) { sprintf(msg, "IR line %d: too many stack argument bytes for an external call (max %d)", insP->line, EXTCALL_TMP_BYTES); fatal(msg); }
-				/* Load the address ONCE into a0 (a0 is a free scratch address register
-				   throughout this backend; no IR opcode requires it to remain valid beyond
-				   its own emission). small uses PC-relative "lea" to match the backend's
-				   PIC style; large uses the same a3 indirection mechanism as real globals.
-				   tc_extcall_tmp consequently receives an additional table entry AFTER
-				   all real globals (offset globalCount*4). */
-				if (stackBytes > 0) {
-					/* 2026-07-26: the tc_gadata entry is a link-time offset, not an
-					   absolute pointer (see emitLeaGlobal()); adda.l is required as usual. */
-					if (largeDataMode) fprintf(out, "\tmove.l\t%d(a3),a0\n\tadda.l\ta3,a0\n", globalCount * 4);
-					else fputs("\tlea\ttc_extcall_tmp(pc),a0\n", out);
-				}
-				/* On top of the IR operand stack lies the LAST argument (source
-				   order) -- so dismantle backwards. A double on the stack lies as
-				   hi/lo (PUSHD: lo pushed first, hi lies on top) -- the first of the
-				   two move.l therefore fetches hi. */
-				for (ai = nargsC - 1; ai >= 0; ai--) {
-					if (argKind[ai] == 0) {
-						if (argSize[ai] == 8) fprintf(out, "\tmove.l\t(a7)+,%d(a0)\n\tmove.l\t(a7)+,%d(a0)\n", argTmpOff[ai], argTmpOff[ai] + 4);
-						else fprintf(out, "\tmove.l\t(a7)+,%d(a0)\n", argTmpOff[ai]);
-					} else if (argKind[ai] == 3) {
-						fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n", out);
-					} else if (argKind[ai] == 2) {
-						fputs("\tmove.l\t(a7)+,d1\n", out);
-					} else {
-						fputs("\tmove.l\t(a7)+,d0\n", out);
-					}
-				}
-				/* Back onto the machine stack, right to left (source order traversed
-				   backwards), so that the FIRST stack argument lands at the LOWEST
-				   address -- the real C convention. A double is pushed lo-then-hi
-				   (like PUSHD), so that hi lies on top again. */
-				for (ai = nargsC - 1; ai >= 0; ai--) {
-					if (argKind[ai] != 0) continue;
-					if (argSize[ai] == 8) fprintf(out, "\tmove.l\t%d(a0),-(a7)\n\tmove.l\t%d(a0),-(a7)\n", argTmpOff[ai] + 4, argTmpOff[ai]);
-					else fprintf(out, "\tmove.l\t%d(a0),-(a7)\n", argTmpOff[ai]);
-				}
+				for (ai = 0; ai < nargsC; ai++) argSize[ai] = (widths[ai] == '8') ? 8 : 4;
+				planCallWindow(&win, nargsC, fixedCount, argSize, insP->line);
+				emitCallWindowPop(out, &win);
+				emitCallWindowPush(out, &win);
 				/* IMPORTANT (2026-07-24, found live on the real Q9): "jsr <name>" to an
 				   external symbol is resolved PIC-safe (PC-relative) by the
 				   assembler/linker ONLY if it is written as "bsr" -- a raw "jsr"
@@ -3750,7 +3993,7 @@ static void emitIR(FILE* out) {
 				} else {
 					fprintf(out, "\t%s\t%s\n", nativeMode ? "bsr" : "jsr", insP->args[0]);
 				}
-				if (stackBytes) fprintf(out, "\tlea\t%d(a7),a7\n", stackBytes);
+				if (win.stackBytes) fprintf(out, "\tlea\t%d(a7),a7\n", win.stackBytes);
 				if (strcmp(op, "CALLEXTD") == 0) {
 					/* Box d0:d1 (the real return value, per the C library ABI) into
 					   tc_extretd_tmp and push its ADDRESS instead -- matches what a
@@ -4047,11 +4290,21 @@ int main(int argc, char* argv[]) {
 		if (funcs[i].convention[0] != '\0' && strcmp(funcs[i].convention, "driver") != 0) continue;
 		funcs[i].regAbi = 1;
 		funcs[i].regArgs = funcs[i].nargs < REGABI_WINDOW_ARGS ? funcs[i].nargs : REGABI_WINDOW_ARGS;
+		if (funcs[i].sig[0] != '\0' && !funcs[i].isVariadic) layoutWideParams(&funcs[i]);
 	}
 	for (i = 0; i < functionOffsetCount; i++) {
 		int highest = functionHighest[i];
 		funcs[i].locals = highest >= funcs[i].nargs ? highest - funcs[i].nargs + 1 : 0;
 		funcs[i].frameBytes = ((funcs[i].regArgs + funcs[i].locals) * 4 + functionArrayBytes[i] + 3) & ~3;
+		/* the 8-byte box for a long long/double parameter that came in d0:d1, at the bottom */
+		if (funcs[i].wideLayout && funcs[i].nargs > 0) {
+			int pk;
+			for (pk = 0; pk < funcs[i].nargs; pk++) if (funcs[i].paramKind[pk] == 3) break;
+			if (pk < funcs[i].nargs) {
+				funcs[i].frameBytes += 8;
+				funcs[i].boxOff = -funcs[i].frameBytes;
+			}
+		}
 	}
 	collectExterns();
 	resetIR();

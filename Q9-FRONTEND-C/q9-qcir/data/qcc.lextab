@@ -5413,10 +5413,24 @@ static void tcEmitSigRet(TCType ret) {
 	if (!tcIsPointer(ret) && ret.base == 's' && tcSigClass(ret) == 'p') printf(" M%d:", tcStructByteSizeK[ret.structId - 1]);
 	else printf(" %c:", tcSigClass(ret));
 }
+/* ILP32 BY VALUE (2026-12-08, KNOWN_BUGS 32): long long and double (float is a double here) go
+   by value to a QCC function that is not variadic and to a function pointer -- in d0:d1 or on
+   the stack by the target ABI (docs/ABI_68K.md) -- and come back by value, instead of through
+   the buffers __llArg_N/__dblArg_N/__llRet/__dblRet, which were global (not reentrant) and
+   defined in every object file. Such a call and such a FUNC carry the type signature as in
+   LP64; without an 8-byte value nothing changes. External calls (CALLEXT) and variadic QCC
+   functions keep the former way. */
+static int tcIlpWide(TCType t) { return !tcLP64 && (tcIsDouble(t) || tcIsLongLong(t)); }
+static int tcIlpWideClass(char c) { return c == 'd' || c == 'f' || c == 'q'; }
 static void tcEmitCallSig(int frame, TCType ret, int variadic) {
 	int i;
-	(void)variadic; /* AAPCS64 passes variadic arguments like named ones */
-	if (!tcLP64 || tcCallArgCount[frame] > 32) return;
+	if (tcCallArgCount[frame] > 32) return;
+	if (!tcLP64) {
+		int wide = tcIlpWide(ret);
+		if (variadic) return;
+		for (i = 0; i < tcCallArgCount[frame]; i++) if (tcIlpWideClass(tcCallArgClass[frame][i])) wide = 1;
+		if (!wide) return;
+	}
 	tcEmitSigRet(ret);
 	for (i = 0; i < tcCallArgCount[frame]; i++) putchar(tcCallArgClass[frame][i]);
 }
@@ -9597,6 +9611,15 @@ void tc_funcbodybegin(const char* start, const char* end) {
 			int pi;
 			tcEmitSigRet(tcFuncType);
 			for (pi = 0; pi < tcLocalCount; pi++) putchar(tcSigClass(tcLocalTypes[pi]));
+		} else if (!tcFuncIsVariadic && (attrs & ~TC_FUNC_ATTR_DRIVER) == 0) {
+			/* ILP32 by value (see tcIlpWide): the signature only when an 8-byte value is involved */
+			int pi;
+			int wide = tcIlpWide(tcFuncType);
+			for (pi = 0; pi < tcLocalCount; pi++) if (tcIlpWide(tcLocalTypes[pi])) wide = 1;
+			if (wide) {
+				tcEmitSigRet(tcFuncType);
+				for (pi = 0; pi < tcLocalCount; pi++) putchar(tcSigClass(tcLocalTypes[pi]));
+			}
 		}
 		printf("\n");
 	}
@@ -9735,7 +9758,8 @@ void tc_funcend(const char* start, const char* end) {
 		return;
 	}
 	/* secure a fallthrough return of 0; an explicit return before it is harmless */
-	printf("PUSH 0\n%s\nENDFUNC\n", tcIsPointer(tcFuncType) ? "RETP" : "RET");
+	if (tcIlpWide(tcFuncType) && !tcFuncIsVariadic) printf("%s\nRET\nENDFUNC\n", tcIsDouble(tcFuncType) ? "PUSHD 0 0" : "PUSHQ 0 0");
+	else printf("PUSH 0\n%s\nENDFUNC\n", tcIsPointer(tcFuncType) ? "RETP" : "RET");
 	tcFunctionBodyActive = 0;
 	tcFuncGlobalIndex = -1;
 }
@@ -13921,6 +13945,16 @@ void tc_arg(const char* start, const char* end) {
 	     below applies as before. */
 	  if (f >= 0 && n < tcFunctionNargs[f]) got = tcCoerceToTarget(tcFunctionParamTypes[f][n], got);
 	  if (f >= 0 && n < tcFunctionNargs[f] && !tcCompatible(tcFunctionParamTypes[f][n], got)) tcTypeError("argument", tcFunctionParamTypes[f][n], got);
+	  /* The same conversion for a call through a function pointer with a known signature
+	     (2026-12-08): "qf(300)" with a long long parameter widened nothing, and the callee read
+	     a 4-byte int as an 8-byte value. */
+	  if (f < 0 && tcCallFnSig[tcCallDepth - 1] >= 0) {
+	  	int fs = tcCallFnSig[tcCallDepth - 1];
+	  	if (n < tcFnSigNargs[fs] && n < MAX_FNSIG_PARAMS) {
+	  		got = tcCoerceToTarget(tcFnSigParams[fs][n], got);
+	  		if (tcIsDouble(got) && tcIsDouble(tcFnSigParams[fs][n])) got = tcFnSigParams[fs][n];
+	  	}
+	  }
 	  /* float <-> double: the IR stack always holds a double, only the
 	     register class differs (LP64: s or d register). A named argument takes
 	     the class of its parameter, "double f(double); f(floatValue)" passes
@@ -13954,7 +13988,7 @@ void tc_arg(const char* start, const char* end) {
 	     already lies correctly on the IR operand stack for this (PUSHD/LOADD
 	     emitted long before this point); so there is nothing to do here, the
 	     buffer detour is simply skipped. */
-	  if (!tcLP64 && tcIsDouble(got) && !(f >= 0 && tcFunctionIsExternal[f])) {
+	  if (!tcLP64 && tcIsDouble(got) && f >= 0 && !tcFunctionIsExternal[f] && tcFunctionIsVariadic[f]) {
 	  	char dargName[40];
 	  	sprintf(dargName, "__dblArg_%d", tcDoubleArgSeq++);
 	  	printf("GARRAY %s d 1 0\n", dargName);
@@ -13966,7 +14000,7 @@ void tc_arg(const char* start, const char* end) {
 	     reasoning above). External (CALLEXT) long long arguments do not occur
 	     in the corpus -- for this case the raw eight-byte value would stay on
 	     the IR stack, unhandled exactly as in the double branch. */
-	  if (!tcLP64 && tcIsLongLong(got) && !(f >= 0 && tcFunctionIsExternal[f])) {
+	  if (!tcLP64 && tcIsLongLong(got) && f >= 0 && !tcFunctionIsExternal[f] && tcFunctionIsVariadic[f]) {
 	  	char qargName[40];
 	  	sprintf(qargName, "__llArg_%d", tcLongLongArgSeq++);
 	  	printf("GARRAY %s q 1 0\n", qargName);
@@ -14069,7 +14103,7 @@ void tc_call(const char* start, const char* end) {
 			   left free is NEVER filled by a later smaller argument). */
 			{ int wi; int wn = tcCallArgCount[frame]; if (wn > 32) wn = 32;
 			  for (wi = 0; wi < wn; wi++) putchar(tcCallArgWidth[frame][wi]); }
-			tcEmitCallSig(frame, tcFunctionReturnTypes[f], tcFunctionIsVariadic[f]);
+			if (tcLP64) tcEmitCallSig(frame, tcFunctionReturnTypes[f], tcFunctionIsVariadic[f]);
 			printf("\n");
 		} else {
 			/* VAREVERSE (2026-09-23): own variadic function definition, not extern.
@@ -14100,8 +14134,11 @@ void tc_call(const char* start, const char* end) {
 		   tc_return) -- here it becomes a value again. That happens IMMEDIATELY
 		   after the call, so ONE buffer for the whole program is enough: it is
 		   free before the next call needs it. */
-		if (!tcLP64 && tcIsDouble(tcFunctionReturnTypes[f])) printf("LOADIND d\n");
-		if (!tcLP64 && !tcIsPointer(tcFunctionReturnTypes[f]) && TC_IS_QUAD(tcFunctionReturnTypes[f].base)) printf("LOADIND q\n");
+		/* ILP32: only an external or a variadic callee still returns the address of a buffer */
+		if (!tcLP64 && (tcFunctionIsExternal[f] || tcFunctionIsVariadic[f])) {
+			if (tcIsDouble(tcFunctionReturnTypes[f])) printf("LOADIND d\n");
+			if (!tcIsPointer(tcFunctionReturnTypes[f]) && TC_IS_QUAD(tcFunctionReturnTypes[f].base)) printf("LOADIND q\n");
+		}
 		if (!tcIsPointer(tcFunctionReturnTypes[f]) && tcNarrowOp(tcFunctionReturnTypes[f].base)) printf("%s\n", tcNarrowOp(tcFunctionReturnTypes[f].base));
 		tcTypePush(tcFunctionReturnTypes[f]);
 		tcLastWasPrint = 0;
@@ -14153,7 +14190,11 @@ void tc_return(const char* start, const char* end) {
 	   instead of a 0: "return;" in a double function is undefined behavior,
 	   but a LOADIND on address 0 at the caller would be a crash instead of an
 	   undefined value. */
-	if (!tcLP64 && !tcRetHasVal && tcIsDouble(tcFuncType)) {
+	if (tcIlpWide(tcFuncType) && !tcFuncIsVariadic && !tcRetHasVal) {
+		/* by value: eight zero bytes (see tcIlpWide) */
+		printf("%s\n", tcIsDouble(tcFuncType) ? "PUSHD 0 0" : "PUSHQ 0 0");
+	}
+	else if (!tcLP64 && !tcRetHasVal && tcIsDouble(tcFuncType)) {
 		if (!tcDoubleRetDeclared) { printf("GARRAY __dblRet d 1 0\n"); tcDoubleRetDeclared = 1; }
 		printf("ADDRG __dblRet\n");
 	}
@@ -14177,12 +14218,12 @@ void tc_return(const char* start, const char* end) {
 		if (tcRetHasVal && !tcCompatible4(&tcFuncType, &tcRetType)) tcTypeError("return", tcFuncType, tcRetType);
 		if (retRound && tcIsDouble(tcRetType)) printf("FROUND\n");
 	}
-	if (!tcLP64 && tcRetHasVal && tcIsDouble(tcFuncType)) {
+	if (!tcLP64 && tcFuncIsVariadic && tcRetHasVal && tcIsDouble(tcFuncType)) {
 		if (!tcDoubleRetDeclared) { printf("GARRAY __dblRet d 1 0\n"); tcDoubleRetDeclared = 1; }
 		printf("STOREGD __dblRet\n");
 		printf("ADDRG __dblRet\n");
 	}
-	if (!tcLP64 && tcRetHasVal && tcIsLongLong(tcFuncType)) {
+	if (!tcLP64 && tcFuncIsVariadic && tcRetHasVal && tcIsLongLong(tcFuncType)) {
 		if (!tcLongLongRetDeclared) { printf("GARRAY __llRet q 1 0\n"); tcLongLongRetDeclared = 1; }
 		printf("STOREGQ __llRet\n");
 		printf("ADDRG __llRet\n");

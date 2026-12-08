@@ -2,7 +2,7 @@
 
 *German version: [IR_OPCODES_de.md](IR_OPCODES_de.md)*
 
-Status: **2026-12-05**
+Status: **2026-12-08**
 
 Detailed reference document for the text IR that sits between the
 generated QCC frontend parser and the backends (QCCVM, 68000, ARM64, C).
@@ -223,6 +223,25 @@ store and arithmetic opcode; only the operations in the second table depend on t
 
 In ILP32 a `long long` argument of `CALLEXT` has the width `8` in the width list (since
 2026-12-08; it used to be `4`, KNOWN_BUGS 38).
+
+## `long long` and `double` by value in ILP32 (68k, x86)
+
+Since 2026-12-08 (KNOWN_BUGS 32) a `long long` or `double` (a `float` is a `double` in ILP32) goes
+by value to a QCC function that is not variadic and to a function pointer, and comes back by
+value. The buffers `__llArg_N`, `__dblArg_N`, `__llRet` and `__dblRet` remain only for variadic QCC
+functions; external calls (`CALLEXT`) are unchanged.
+
+- `FUNC`, `CALL`, `CALLP`, `CALLIND` and `CALLINDP` carry the type signature `R:A1A2...` as in LP64,
+  but only when an 8-byte class (`q`, `d`, `f`) occurs in it; without one the IR is unchanged.
+- On the IR stack the argument is the 8-byte value itself. In the body the parameter slot still
+  holds the **address** of the value (`LOADP n; LOADIND q`): the back end provides it (68k: the
+  value comes in d0:d1 or on the stack by the byte window of docs/ABI_68K.md and is reached
+  through the slot; x86: the caller leaves the value on its stack and passes its address in the
+  4-byte slot of the internal entry; the cdecl wrapper of a function pointer passes it whole).
+- An 8-byte result returns by value: `RET` of such a function takes eight bytes (68k: d0 high,
+  d1 low; x86: edx:eax), and the caller finds the value on the IR stack after the call. A
+  function that ends without `return` returns `PUSHQ 0 0` or `PUSHD 0 0`.
+- qccvm gives the callee a one-cell block with the value.
 
 ## See also
 
