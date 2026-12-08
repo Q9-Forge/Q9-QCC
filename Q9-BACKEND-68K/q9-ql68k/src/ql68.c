@@ -5,7 +5,7 @@
  *              a loadable 68k module (or a raw binary image).
  *              Usage: ql68 [options] <input.r> -O=<module>
  * Owner:       afoe / cla
- * Version:     0.22
+ * Version:     0.23
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,7 @@
  * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
  * 26-12-05| 0.21| Allocate ROF input and module output in reusable blocks                   | luc
  * 26-12-05| 0.22| Bound debug-name scans and align block helpers                           | luc
+ * 26-12-08| 0.23| Host QL_SYM 65536, QL_POOL 2 MB: self-compiling qcir needs more symbols  | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -139,8 +140,9 @@ static int irefDataN;
 #define QL_SYM    32768             /* 2026-09-27: same as host (qcir: 21399 symbols) */
 #define QL_POOL  1048576
 #else
-#define QL_SYM    32768
-#define QL_POOL  1048576
+/* 2026-12-08: the self-compilation of qcir passed 32768 symbols after the C99 work. */
+#define QL_SYM    65536
+#define QL_POOL  2097152
 #endif
 #define QL_LIB    16
 #define QL_ARGS   1024              /* Arguments after expanding -z=. */
