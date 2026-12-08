@@ -9,7 +9,7 @@
  *              -O=<file>. Written in the C subset that QCC translates: no unions, no floating
  *              point, fixed tables.
  * Owner:       afoe / cla
- * Version:     0.31
+ * Version:     0.32
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -22,6 +22,8 @@
  * 26-11-30| 0.30| Migration: English, neutral wording, headers                             | cla
  * 26-12-05| 0.31| Fixed-width types instead of long (CODING_RULES 4): reference-area check | cla
  *         |     | with int64_t, flag counters uint32_t                                     |
+ * 26-12-08| 0.32| Dynamic tables: input read whole, output, ROF list, layout, symbols and  | ada
+ *         |     | name pool grow on demand (no QL_IN/QL_OUT/QL_ROF/QL_SYM/QL_POOL)         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -30,19 +32,17 @@
 #include <string.h>
 
 /* ================================================================ Constants */
-#define QL_IN		     33554432 /* Input buffer (host) */
-#define QL_OUT		     33554432 /* Output buffer (host) */
-#define QL_ROF		     256      /* Max ROF objects */
-#define QL_SYM		     32768    /* Max symbols */
-#define QL_POOL		     1048576  /* Symbol name pool */
+/* Input, output, ROF list, symbols and the name pool have no fixed limit since 2026-12-08: the
+   input is read whole, the tables grow on demand (growTable). Offsets stay int, so 2 GiB is the
+   bound. */
 #define ROF_PROFILE_QCC	     1
 #define ROF_PROFILE_NATIVE16 2
 #define ROF_PROFILE_NATIVE92 3
 
-static char inBuf[QL_IN];
+static char *inBuf;
 static int inLen;
-static char outBuf[QL_OUT];
-static int outLen;
+static char *outBuf;
+static int outLen, outCap;
 
 /* ================================================================ Helpers */
 /*-------------------------------------------------------------------------------------------------
@@ -55,6 +55,37 @@ static void fatal(const char *msg)
 {
 	printf("ERROR: %s\n", msg);
 	exit(1);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    growTable
+ * Description: Make a table hold at least need elements: the capacity doubles (64 at first) and
+ *              the new part is cleared, as a static array would be.
+ * Parameter:   void *p                               table, NULL at first
+ *              int *cap                              capacity in elements, updated
+ *              int need                              number of elements needed
+ *              size_t elemSize                       size of one element in bytes
+ * Return:      void *                                the (possibly moved) table
+ *-------------------------------------------------------------------------------------------------*/
+static void *growTable(void *p, int *cap, int need, size_t elemSize)
+{
+	int n;
+	char *q;
+
+	if (need <= *cap)
+		return p;
+	n = *cap > 0 ? *cap * 2 : 64;
+	while (n < need) {
+		if (n > 0x3FFFFFFF)
+			fatal("table larger than 2 GiB");
+		n = n * 2;
+	}
+	q = (char *)realloc(p, (size_t)n * elemSize);
+	if (!q)
+		fatal("out of memory");
+	memset(q + (size_t)*cap * elemSize, 0, (size_t)(n - *cap) * elemSize);
+	*cap = n;
+	return q;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -180,18 +211,31 @@ static int skipName(int at)
 static int readFile(const char *path)
 {
 	FILE *fp = fopen(path, "rb");
+	long size = 0;
 	int n;
 
 	if (!fp) {
 		printf("File not found: %s\n", path);
 		return -1;
 	}
-	n = fread(inBuf, 1, QL_IN, fp);
-	if (n == QL_IN && fgetc(fp) != EOF) {
+	if (fseek(fp, 0, SEEK_END) != 0 || (size = ftell(fp)) < 0 || fseek(fp, 0, SEEK_SET) != 0) {
 		fclose(fp);
-		fatal("input file is larger than the input buffer");
+		fatal("cannot determine the size of the input file");
 	}
+	if (size > 0x7FFFFFFE) {
+		fclose(fp);
+		fatal("input file is larger than 2 GiB");
+	}
+	free(inBuf);
+	inBuf = (char *)malloc((size_t)size + 1);
+	if (!inBuf) {
+		fclose(fp);
+		fatal("out of memory");
+	}
+	n = (int)fread(inBuf, 1, (size_t)size, fp);
 	fclose(fp);
+	if (n != (int)size)
+		fatal("cannot read the input file");
 	return n;
 }
 
@@ -247,8 +291,20 @@ typedef struct {
 	int endAt;   /* Offset after this PSECT in the input stream */
 } RofInfo;
 
-static RofInfo rof[QL_ROF];
-static int rofN = 0;
+typedef struct {
+	int codeBase; /* Offset in output */
+	int codeSize; /* PSECT code size including alignment padding */
+	int idatBase; /* Offset in output */
+	int idatSize; /* PSECT initialized-data size including padding */
+	int statBase; /* Offset in the implicit BSS area */
+	int statSize; /* Uninitialized size including padding */
+} LayoutInfo;
+
+static LayoutInfo *layout;      /* one entry per rof[] entry, grown in rofParse */
+static int layoutCap;
+
+static RofInfo *rof;
+static int rofN = 0, rofCap;
 static int rofRoot = -1;
 
 /*-------------------------------------------------------------------------------------------------
@@ -304,8 +360,8 @@ static int rofParse(int at0)
 	RofInfo *r;
 	int i, at, width, refCount, tailAt;
 
-	if (rofN >= QL_ROF)
-		fatal("too many ROFs");
+	rof = (RofInfo *)growTable(rof, &rofCap, rofN + 1, sizeof(RofInfo));
+	layout = (LayoutInfo *)growTable(layout, &layoutCap, rofN + 1, sizeof(LayoutInfo));
 
 	r = &rof[rofN];
 	rofN++;
@@ -462,10 +518,10 @@ typedef struct {
 	int rofIdx; /* Which ROF defined this */
 } Symbol;
 
-static Symbol symTable[QL_SYM];
-static int symN = 0;
-static char symPool[QL_POOL];
-static int symPoolTop = 0;
+static Symbol *symTable;
+static int symN = 0, symCap;
+static char *symPool;
+static int symPoolTop = 0, symPoolCap;
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    symAdd
@@ -481,12 +537,9 @@ static void symAdd(const char *name, int value, int type, int rofIdx)
 	Symbol *s;
 	int len, i;
 
-	if (symN >= QL_SYM)
-		fatal("too many symbols");
-
+	symTable = (Symbol *)growTable(symTable, &symCap, symN + 1, sizeof(Symbol));
 	len = strLen(name);
-	if (symPoolTop + len + 1 >= QL_POOL)
-		fatal("symbol pool full");
+	symPool = (char *)growTable(symPool, &symPoolCap, symPoolTop + len + 1, 1);
 
 	s = &symTable[symN];
 	s->name = symPoolTop;
@@ -517,16 +570,6 @@ static int symFind(const char *name)
 }
 
 /* ================================================================ Layout */
-typedef struct {
-	int codeBase; /* Offset in output */
-	int codeSize; /* PSECT code size including alignment padding */
-	int idatBase; /* Offset in output */
-	int idatSize; /* PSECT initialized-data size including padding */
-	int statBase; /* Offset in the implicit BSS area */
-	int statSize; /* Uninitialized size including padding */
-} LayoutInfo;
-
-static LayoutInfo layout[QL_ROF];
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    alignAreaSize
@@ -735,8 +778,7 @@ static void applyRelocations(int rofIdx, int totalCode, int totalData)
  *-------------------------------------------------------------------------------------------------*/
 static void outByte(int v)
 {
-	if (outLen >= QL_OUT)
-		fatal("output buffer full");
+	outBuf = (char *)growTable(outBuf, &outCap, outLen + 1, 1);
 	outBuf[outLen] = v & 255;
 	outLen++;
 }

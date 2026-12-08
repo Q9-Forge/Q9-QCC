@@ -7,7 +7,7 @@
  *              unsupported input is rejected with the line number. Usage: qrx86 <input.sx86>
  *              <output.r>
  * Owner:       afoe / cla
- * Version:     0.22
+ * Version:     0.23
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,8 @@
  * 26-12-05| 0.21| Fixed-width types instead of long (CODING_RULES 4): numbers read with    | cla
  *         |     | strtoll into int64_t, so range checks match on every CPU                 |
  * 26-12-08| 0.22| adc, sbb (register forms), rcl and rcr by one bit                        | ada
+ * 26-12-08| 0.23| Dynamic tables: code, data, symbols and reference lists grow on demand   | ada
+ *         |     | (no CODE_MAX, DATA_MAX, SYMBOL_MAX, FIXUP_MAX), also the vsect labels    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -31,10 +33,8 @@
 #include <limits.h>
 
 #define QR_LINE_MAX 1024
-#define CODE_MAX    1048576
-#define DATA_MAX    1048576
-#define SYMBOL_MAX  8192
-#define FIXUP_MAX   8192
+/* Code, data, symbols and every reference list grow on demand (growTable, 2026-12-08). */
+#define QR_BSS_MAX  INT_MAX   /* bss only counts bytes: the guard keeps bssN from overflowing */
 
 /* ROF object file header */
 #define QR_ROF_SYNC    0xDEADFACE /* sync word */
@@ -96,20 +96,22 @@ typedef struct {
 	int site;
 	int type;
 } LocalRef;
-static unsigned char code[CODE_MAX], data[DATA_MAX];
+static unsigned char *code, *data;
+static int codeCap, dataCap;
 static int codeN, dataN, bssN, section, lineNo, entry = -1, vsectMode;
 static int psectTyLan, psectAttr, psectEdition, psectStack;
 static int sawPsect, sawVsect;
 static char entryName[128];
-static int pendingVLabels[SYMBOL_MAX], pendingVLabelN;
-static Symbol symbols[SYMBOL_MAX];
-static Fixup fixups[FIXUP_MAX];
-static ExtRef extRefs[FIXUP_MAX];
-static External externals[FIXUP_MAX];
-static DataFixup dataFixups[FIXUP_MAX];
-static CodeAddrFixup codeAddrFixups[FIXUP_MAX];
-static LocalRef localRefs[FIXUP_MAX];
+static int *pendingVLabels, pendingVLabelN, pendingVLabelCap;
+static Symbol *symbols;
+static Fixup *fixups;
+static ExtRef *extRefs;
+static External *externals;
+static DataFixup *dataFixups;
+static CodeAddrFixup *codeAddrFixups;
+static LocalRef *localRefs;
 static int symbolN, fixupN, extRefN, externalN, dataFixupN, codeAddrFixupN, localRefN;
+static int symbolCap, fixupCap, extRefCap, externalCap, dataFixupCap, codeAddrFixupCap, localRefCap;
 static char psectName[128] = "QCC_X86";
 static const char *reg32[8] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
 static void fail(const char *message, const char *detail);
@@ -127,6 +129,7 @@ typedef struct {
 #define O_MEM 3
 
 static void putCode(unsigned int b);
+static void *growTable(void *p, int *cap, int need, size_t elemSize);
 /*-------------------------------------------------------------------------------------------------
  * Function:    regIndex
  * Description: Map a register name (32, 16 or 8 bit) to its 3-bit register number.
@@ -298,8 +301,8 @@ static void emitRM(int regField, Operand *rm)
 			fail("memory operand without base register", NULL);
 		putCode(((regField & 7) << 3) | 5);
 		site = codeN;
-		if (codeAddrFixupN >= FIXUP_MAX)
-			fail("too many address references", NULL);
+		codeAddrFixups = (CodeAddrFixup *)growTable(codeAddrFixups, &codeAddrFixupCap,
+							    codeAddrFixupN + 1, sizeof(CodeAddrFixup));
 		strncpy(codeAddrFixups[codeAddrFixupN].name, rm->symbol,
 			sizeof(codeAddrFixups[codeAddrFixupN].name) - 1);
 		codeAddrFixups[codeAddrFixupN].site = site;
@@ -315,8 +318,8 @@ static void emitRM(int regField, Operand *rm)
 			     rm->symbol);
 		putCode((2 << 6) | ((regField & 7) << 3) | base);
 		site = codeN;
-		if (codeAddrFixupN >= FIXUP_MAX)
-			fail("too many address references", NULL);
+		codeAddrFixups = (CodeAddrFixup *)growTable(codeAddrFixups, &codeAddrFixupCap,
+							    codeAddrFixupN + 1, sizeof(CodeAddrFixup));
 		strncpy(codeAddrFixups[codeAddrFixupN].name, rm->symbol,
 			sizeof(codeAddrFixups[codeAddrFixupN].name) - 1);
 		codeAddrFixups[codeAddrFixupN].site = site;
@@ -411,6 +414,35 @@ static int parseIntegerToken(char *s, const char *what)
 	return (int)v;
 }
 /*-------------------------------------------------------------------------------------------------
+ * Function:    growTable
+ * Description: Make a table hold at least need elements: the capacity doubles (64 at first) and
+ *              the new part is cleared, as a static array would be.
+ * Parameter:   void *p                               table, NULL at first
+ *              int *cap                              capacity in elements, updated
+ *              int need                              number of elements needed
+ *              size_t elemSize                       size of one element in bytes
+ * Return:      void *                                the (possibly moved) table
+ *-------------------------------------------------------------------------------------------------*/
+static void *growTable(void *p, int *cap, int need, size_t elemSize)
+{
+	int n;
+	char *q;
+	if (need <= *cap)
+		return p;
+	n = *cap > 0 ? *cap * 2 : 64;
+	while (n < need) {
+		if (n > INT_MAX / 2)
+			fail("table too large", NULL);
+		n *= 2;
+	}
+	q = (char *)realloc(p, (size_t)n * elemSize);
+	if (!q)
+		fail("out of memory", NULL);
+	memset(q + (size_t)*cap * elemSize, 0, (size_t)(n - *cap) * elemSize);
+	*cap = n;
+	return q;
+}
+/*-------------------------------------------------------------------------------------------------
  * Function:    putCode
  * Description: Append one byte to the code section.
  * Parameter:   unsigned int b                        byte
@@ -418,8 +450,7 @@ static int parseIntegerToken(char *s, const char *what)
  *-------------------------------------------------------------------------------------------------*/
 static void putCode(unsigned int b)
 {
-	if (codeN >= CODE_MAX)
-		fail("code section too large", NULL);
+	code = (unsigned char *)growTable(code, &codeCap, codeN + 1, 1);
 	code[codeN++] = (unsigned char)b;
 }
 /*-------------------------------------------------------------------------------------------------
@@ -430,8 +461,7 @@ static void putCode(unsigned int b)
  *-------------------------------------------------------------------------------------------------*/
 static void putData(unsigned int b)
 {
-	if (dataN >= DATA_MAX)
-		fail("initialized data too large", NULL);
+	data = (unsigned char *)growTable(data, &dataCap, dataN + 1, 1);
 	data[dataN++] = (unsigned char)b;
 }
 /*-------------------------------------------------------------------------------------------------
@@ -459,8 +489,7 @@ static int getSymbol(const char *name)
 	int i = symbolIndex(name);
 	if (i >= 0)
 		return i;
-	if (symbolN >= SYMBOL_MAX)
-		fail("too many symbols", NULL);
+	symbols = (Symbol *)growTable(symbols, &symbolCap, symbolN + 1, sizeof(Symbol));
 	strncpy(symbols[symbolN].name, name, sizeof(symbols[symbolN].name) - 1);
 	symbols[symbolN].name[sizeof(symbols[symbolN].name) - 1] = 0;
 	symbols[symbolN].value = 0;
@@ -486,8 +515,11 @@ static void defineLabel(const char *name)
 	symbols[i].value = section == 1 ? codeN : (section == 2 && vsectMode == 3 ? bssN : dataN);
 	symbols[i].section = section == 2 && vsectMode == 3 ? 3 : section;
 	symbols[i].defined = 1;
-	if (section == 2)
+	if (section == 2) {
+		pendingVLabels = (int *)growTable(pendingVLabels, &pendingVLabelCap, pendingVLabelN + 1,
+						  sizeof(int));
 		pendingVLabels[pendingVLabelN++] = i;
+	}
 }
 /*-------------------------------------------------------------------------------------------------
  * Function:    settleVLabels
@@ -539,8 +571,7 @@ static void writeGlobals(FILE *f)
  *-------------------------------------------------------------------------------------------------*/
 static void addFixup(const char *name, int width)
 {
-	if (fixupN >= FIXUP_MAX)
-		fail("too many branch references", NULL);
+	fixups = (Fixup *)growTable(fixups, &fixupCap, fixupN + 1, sizeof(Fixup));
 	strncpy(fixups[fixupN].name, name, sizeof(fixups[fixupN].name) - 1);
 	fixups[fixupN].site = codeN;
 	fixups[fixupN].width = width;
@@ -569,16 +600,14 @@ static void recordExternal(const char *name, int site, int type)
 		if (strcmp(externals[e].name, name) == 0)
 			break;
 	if (e == externalN) {
-		if (externalN >= FIXUP_MAX)
-			fail("too many external symbols", NULL);
+		externals = (External *)growTable(externals, &externalCap, externalN + 1, sizeof(External));
 		strncpy(externals[e].name, name, sizeof(externals[e].name) - 1);
 		externals[e].name[sizeof(externals[e].name) - 1] = 0;
 		externals[e].count = 0;
 		externals[e].head = -1;
 		++externalN;
 	}
-	if (extRefN >= FIXUP_MAX)
-		fail("too many external references", NULL);
+	extRefs = (ExtRef *)growTable(extRefs, &extRefCap, extRefN + 1, sizeof(ExtRef));
 	r = extRefN++;
 	extRefs[r].site = site;
 	extRefs[r].type = type;
@@ -594,8 +623,7 @@ static void recordExternal(const char *name, int site, int type)
  *-------------------------------------------------------------------------------------------------*/
 static void addDataFixup(const char *name)
 {
-	if (dataFixupN >= FIXUP_MAX)
-		fail("too many symbolic data values", NULL);
+	dataFixups = (DataFixup *)growTable(dataFixups, &dataFixupCap, dataFixupN + 1, sizeof(DataFixup));
 	strncpy(dataFixups[dataFixupN].name, name, sizeof(dataFixups[dataFixupN].name) - 1);
 	dataFixups[dataFixupN].site = dataN;
 	++dataFixupN;
@@ -655,8 +683,7 @@ static void resolveFixups(void)
 		data[site + 1] = (unsigned char)(symbols[s].value >> 8);
 		data[site + 2] = (unsigned char)(symbols[s].value >> 16);
 		data[site + 3] = (unsigned char)(symbols[s].value >> 24);
-		if (localRefN >= FIXUP_MAX)
-			fail("too many local references", NULL);
+		localRefs = (LocalRef *)growTable(localRefs, &localRefCap, localRefN + 1, sizeof(LocalRef));
 		localRefs[localRefN].site = site;
 		localRefs[localRefN].type = symbols[s].section == 1   ? QR_LOC_DATA_CODE
 					    : symbols[s].section == 3 ? QR_LOC_DATA_BSS
@@ -682,8 +709,7 @@ static void resolveFixups(void)
 			code[site + 2] = (unsigned char)(value >> 16);
 			code[site + 3] = (unsigned char)(value >> 24);
 		}
-		if (localRefN >= FIXUP_MAX)
-			fail("too many local references", NULL);
+		localRefs = (LocalRef *)growTable(localRefs, &localRefCap, localRefN + 1, sizeof(LocalRef));
 		localRefs[localRefN].site = site;
 		localRefs[localRefN].type =
 		    (codeAddrFixups[i].relative ? QR_REF_CODE_PIC32 : QR_LOC_CODE_ABS) +
@@ -1188,21 +1214,21 @@ static void parseLine(char *line)
 	} else if (strcmp(line, "ds.l") == 0 && section == 2) {
 		int n = parseIntegerToken(arg, "invalid ds.l size");
 		settleVLabels(1);
-		if (n < 0 || n > DATA_MAX / 4 - bssN / 4)
+		if (n < 0 || n > QR_BSS_MAX / 4 - bssN / 4)
 			fail("invalid ds.l size", arg);
 		bssN += n * 4;
 		vsectMode = 3;
 	} else if (strcmp(line, "ds.b") == 0 && section == 2) {
 		int n = parseIntegerToken(arg, "invalid ds.b size");
 		settleVLabels(1);
-		if (n < 0 || n > DATA_MAX - bssN)
+		if (n < 0 || n > QR_BSS_MAX - bssN)
 			fail("invalid ds.b size", arg);
 		bssN += n;
 		vsectMode = 3;
 	} else if (strcmp(line, "ds.w") == 0 && section == 2) {
 		int n = parseIntegerToken(arg, "invalid ds.w size");
 		settleVLabels(1);
-		if (n < 0 || n > DATA_MAX / 2 - bssN / 2)
+		if (n < 0 || n > QR_BSS_MAX / 2 - bssN / 2)
 			fail("invalid ds.w size", arg);
 		bssN += n * 2;
 		vsectMode = 3;
