@@ -52,8 +52,8 @@ extern long ldiv(long, long);
 extern int rand(void);
 extern void srand(unsigned int);
 
-/* C99 long long functions (llabs, strtoll, strtoull). The x86 back end has no 64-bit
-   arithmetic yet, so the x86 library does not offer them. On 68k they are declared without
+/* C99 long long functions (llabs, strtoll, strtoull). The x86 library does not offer them yet
+   (it has no errno for the ERANGE of strtoll). On 68k they are declared without
    "extern" on purpose: QCC then calls them with its own long long convention (argument and
    result through an eight-byte buffer, KNOWN_BUGS 32), which is how the library functions are
    compiled; an "extern" call passes a long long argument in d0:d1, which the library does not

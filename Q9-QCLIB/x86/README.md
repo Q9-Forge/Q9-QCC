@@ -13,7 +13,7 @@ C library for the Q9 x86 target, built with QCC (`--target Q9-x86`).
 | `../common/ctype.c` | ASCII character classification (shared with 68k) |
 | `../common/string.c`, `../common/string_more.c` | `mem*`, `str*`, `bzero`/`bcopy`/`bcmp` (shared with 68k) |
 | `src/strerror.c` | `strerror` |
-| `../common/stdlib.c` | `strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs` (shared with 68k; `strtoll`/`llabs` are left out, the back end has no 64-bit arithmetic) |
+| `../common/stdlib.c` | `strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs` (shared with 68k; `strtoll`/`strtoull`/`llabs` are left out, the library has no `errno` yet) |
 | `src/memory.c` | 64 KiB arena heap: `malloc`, `free`, `calloc`, `realloc` |
 | `src/file.c` | unbuffered streams (16 slots, standard paths 0/1/2, pushback, positioning) |
 | `src/format.c` | `printf` core for integers and strings (no floating point, no `%n`): C99 `hh`, `ll`/`j` (two cells, low word first), `z`, `t`; `vsnprintf` |
@@ -42,6 +42,7 @@ format for x86 does not exist yet.
 ```sh
 python3 tests/run_backend_semantics.py             # code generator
 python3 tests/run_backend_semantics.py --clib      # C library integration
+python3 tests/run_backend_semantics.py --int64     # long long / unsigned long long (int64.c)
 python3 tests/run_backend_semantics.py --syscalls  # service wrappers against a mock
 cc -std=c89 -fno-builtin -Wall -Wextra -Werror src/file.c tests/stream_adapter.c -o /tmp/q9-stream-check
 /tmp/q9-stream-check

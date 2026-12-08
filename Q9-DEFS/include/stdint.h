@@ -3,8 +3,7 @@
  *
  * Description: Exact-width integer types for QCC on every CPU. QCC sizes: char 1, short 2,
  *              int 4, long 4 (68k, x86) or 8 (ARM64), long long 8 bytes. A pointer is 4 bytes
- *              on 68k and x86 but 8 bytes on ARM64. The x86 back end has no 64-bit arithmetic
- *              yet, so int64_t and uint64_t compile there but cannot be used in expressions.
+ *              on 68k and x86 but 8 bytes on ARM64.
  * Owner:       Q9-Forge
  * Version:     0.23
  *

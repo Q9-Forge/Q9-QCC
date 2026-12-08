@@ -248,6 +248,17 @@ Seit 05.12.2026 übersetzt qcir im Datenmodell LP64, wenn die vorverarbeitete Qu
   aus den gesicherten x-Registern, doubles (Kennung `d`) aus den gesicherten q-Registern, danach
   vom Stack.
 
+## Initialisierte Daten (Adresskonstanten, Strukturen)
+
+| Opcode | Beschreibung |
+|---|---|
+| `GINITAT <name> <byteoffset> <tag> <wert>` | skalares Feld einer globalen Struktur (oder eines Elements eines Struktur-Arrays) an einem Byte-Offset; das Backend legt den Wert in seiner Byte-Reihenfolge ab |
+| `GINITADDR <name> <idx> <ziel> [<offset>]` | Slot `idx` eines Zeiger-Arrays oder ein einzelner Zeiger enthält die Adresse von `ziel`, einer globalen Variable oder Funktion, plus Byte-Offset (`&t[2]`, seit 08.12.2026 auch auf 68k) |
+| `GINITADDRAT <name> <byteoffset> <ziel> [<offset>]` | Zeigerfeld im Byte-Block einer globalen Struktur (oder eines Struktur-Arrays): ein String-Literal (`__strN`), `&v`, ein Array- oder Funktionsname (seit 08.12.2026; 68k, ARM64, qccvm) |
+
+Byte-Offsets können einen Zeigeranteil tragen (`k+nP`). Das Backend lässt die Adressen beim
+Laden verschieben (68k: initialisierte vsect; ARM64: relozierte `.quad`).
+
 ## 64-Bit-Ganzzahlen (`long long`, `unsigned long long`)
 
 Ein 64-Bit-Wert (Tag `q`) belegt wie ein double acht Byte auf dem IR-Stack. `long long` und

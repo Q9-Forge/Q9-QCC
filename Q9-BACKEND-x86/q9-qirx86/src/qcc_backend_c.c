@@ -7,7 +7,7 @@
  *              LEA), relocation is done by the assembler and linker. Reference semantics:
  *              tools/qccvm.py; opcodes: docs/IR_OPCODES.md.
  * Owner:       afoe / cla
- * Version:     0.22
+ * Version:     0.23
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -22,6 +22,9 @@
  * 26-12-05| 0.22| Signed and unsigned char/short (KNOWN_BUGS 15): tags C (signed char) and | cla
  *         |     | H (unsigned short), h and C load sign-extended;                          |
  *         |     | LOADCS/LOADLHU/LOADGCS/LOADGHU, NARROWCS/NARROWHU                        |
+ * 26-12-08| 0.23| 64-bit integers (long long, unsigned long long): Q arithmetic, compare,  | ada
+ *         |     | shifts, inline 64-bit division, I2Q/U2Q(UNDER), Q2I, DDUP/DDROP, 8-byte  |
+ *         |     | loads/stores and indexing, GINITQ, CALLEXT with 8-byte arguments         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -163,7 +166,19 @@ static int tagSize(const char* tag) {
 	if (!tag || !*tag) return 4;
 	if (tag[0] == 'c' || tag[0] == 'C' || tag[0] == 'b') return 1;
 	if (tag[0] == 'h' || tag[0] == 'H') return 2;
+	if (tag[0] == 'q') return 8;   /* long long, unsigned long long (2026-12-08) */
 	return 4;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tagShift
+ * Description: Shift count that scales an index by the size of a type tag (0, 1, 2 or 3).
+ * Parameter:   const char* tag                       IR type tag
+ * Return:      int                                   log2 of the element size
+ *-------------------------------------------------------------------------------------------------*/
+static int tagShift(const char* tag) {
+	int size = tagSize(tag);
+	return size == 1 ? 0 : size == 2 ? 1 : size == 4 ? 2 : 3;
 }
 
 /* Load extension of a 1- or 2-byte tag (KNOWN_BUGS 15): C signed char and h short sign-extend,
@@ -698,6 +713,11 @@ static void emitAddrG(FILE* out, const char* globalName, int globalIndex) {
 static void emitLoadInd(FILE* out, const char* type) {
 	fprintf(out, "\tpop\teax\n");  /* pointer */
 	int elemSize = tagSize(type);
+	if (elemSize == 8) {
+		/* 64-bit value: high dword first, so the low dword ends on top (memory order) */
+		fprintf(out, "\tpush\tdword [eax + 4]\n\tpush\tdword [eax]\n");
+		return;
+	}
 	switch (elemSize) {
 		case 1:
 			fprintf(out, "\t%s\teax, byte [eax]\n", loadExt(type));
@@ -720,9 +740,14 @@ static void emitLoadInd(FILE* out, const char* type) {
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 static void emitStoreInd(FILE* out, const char* type) {
+	int elemSize = tagSize(type);
+	if (elemSize == 8) {
+		/* value low, high, then the pointer; eax/edx keep the value for STOREINDKEEP */
+		fprintf(out, "\tpop\teax\n\tpop\tedx\n\tpop\tecx\n\tmov\t[ecx], eax\n\tmov\t[ecx + 4], edx\n");
+		return;
+	}
 	fprintf(out, "\tpop\teax\n");  /* value */
 	fprintf(out, "\tpop\tecx\n");  /* pointer */
-	int elemSize = tagSize(type);
 	switch (elemSize) {
 		case 1:
 			fprintf(out, "\tmov\t[ecx], al\n");
@@ -748,6 +773,10 @@ static void emitLoadIdx(FILE* out, const char* type) {
 	fprintf(out, "\tpop\tecx\n");  /* index */
 	fprintf(out, "\tpop\teax\n");  /* array base */
 	int elemSize = tagSize(type);
+	if (elemSize == 8) {
+		fprintf(out, "\tshl\tecx, 3\n\tadd\teax, ecx\n\tpush\tdword [eax + 4]\n\tpush\tdword [eax]\n");
+		return;
+	}
 	if (elemSize == 1) {
 		fprintf(out, "\t%s\teax, byte [eax + ecx]\n", loadExt(type));
 	} else if (elemSize == 2) {
@@ -766,6 +795,12 @@ static void emitLoadIdx(FILE* out, const char* type) {
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 static void emitStoreIdx(FILE* out, const char* type) {
+	if (tagSize(type) == 8) {
+		/* [esp] value low, [esp+4] high, [esp+8] index, [esp+12] array base */
+		fprintf(out, "\tmov\tecx, [esp + 8]\n\tshl\tecx, 3\n\tmov\teax, [esp + 12]\n\tadd\teax, ecx\n");
+		fprintf(out, "\tpop\tecx\n\tmov\t[eax], ecx\n\tpop\tecx\n\tmov\t[eax + 4], ecx\n\tadd\tesp, 8\n");
+		return;
+	}
 	fprintf(out, "\tpop\teax\n");  /* value */
 	fprintf(out, "\tpop\tecx\n");  /* index */
 	fprintf(out, "\tpop\tedx\n");  /* array base */
@@ -789,7 +824,7 @@ static void emitStoreIdx(FILE* out, const char* type) {
 static void emitPAdd(FILE* out, const char *type) {
 	fprintf(out, "\tpop\tecx\n");  /* offset */
 	fprintf(out, "\tpop\teax\n");  /* pointer */
-    if (tagSize(type) > 1) fprintf(out, "\tshl\tecx, %d\n", tagSize(type) == 2 ? 1 : 2);
+    if (tagSize(type) > 1) fprintf(out, "\tshl\tecx, %d\n", tagShift(type));
 	fprintf(out, "\tadd\teax, ecx\n");
 	fprintf(out, "\tpush\teax\n");
 }
@@ -804,7 +839,7 @@ static void emitPAdd(FILE* out, const char *type) {
 static void emitPSub(FILE* out, const char *type) {
 	fprintf(out, "\tpop\tecx\n");  /* offset */
 	fprintf(out, "\tpop\teax\n");  /* pointer */
-    if (tagSize(type) > 1) fprintf(out, "\tshl\tecx, %d\n", tagSize(type) == 2 ? 1 : 2);
+    if (tagSize(type) > 1) fprintf(out, "\tshl\tecx, %d\n", tagShift(type));
 	fprintf(out, "\tsub\teax, ecx\n");
 	fprintf(out, "\tpush\teax\n");
 }
@@ -851,9 +886,9 @@ static void emitPtrIndex(FILE* out, const char* type) {
 		fprintf(out, "\tmov\tedx, ecx\n");
 		fprintf(out, "\tshl\tedx, 1\n");
 		fprintf(out, "\tadd\teax, edx\n");
-	} else { /* 4 */
+	} else { /* 4 and 8 */
 		fprintf(out, "\tmov\tedx, ecx\n");
-		fprintf(out, "\tshl\tedx, 2\n");
+		fprintf(out, "\tshl\tedx, %d\n", tagShift(type));
 		fprintf(out, "\tadd\teax, edx\n");
 	}
 	fprintf(out, "\tpush\teax\n");
@@ -868,7 +903,7 @@ static void emitPtrIndex(FILE* out, const char* type) {
  *-------------------------------------------------------------------------------------------------*/
 static void emitIPAdd(FILE* out, const char* type) {
 	fprintf(out, "\tpop\teax\n\tpop\tecx\n");
-    if (tagSize(type) > 1) fprintf(out, "\tshl\tecx, %d\n", tagSize(type) == 2 ? 1 : 2);
+    if (tagSize(type) > 1) fprintf(out, "\tshl\tecx, %d\n", tagShift(type));
     fprintf(out, "\tadd\teax, ecx\n\tpush\teax\n");
 }
 
@@ -883,7 +918,7 @@ static void emitPDiff(FILE* out, const char *type) {
 	fprintf(out, "\tpop\tecx\n");  /* ptr2 */
 	fprintf(out, "\tpop\teax\n");  /* ptr1 */
 	fprintf(out, "\tsub\teax, ecx\n");
-    if (tagSize(type) > 1) fprintf(out, "\tsar\teax, %d\n", tagSize(type) == 2 ? 1 : 2);
+    if (tagSize(type) > 1) fprintf(out, "\tsar\teax, %d\n", tagShift(type));
 	fprintf(out, "\tpush\teax\n");
 }
 
@@ -1052,6 +1087,182 @@ static void emitUMod(FILE* out) {
 	fprintf(out, "\tdiv\tecx\n");
 	fprintf(out, "\tmov\teax, edx\n");
 	fprintf(out, "\tpush\teax\n");
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    localArrayOffset
+ * Description: Frame offset (below ebp) of the local array of a slot (LARRAY), as PUSHADDR L
+ *              computes it.
+ * Parameter:   const Function* fn                    current function
+ *              int slot                              slot number
+ * Return:      int                                   positive offset, -1 if the slot has no LARRAY
+ *-------------------------------------------------------------------------------------------------*/
+static int localArrayOffset(const Function* fn, int slot) {
+	int ak;
+	int offset = fn->locals * 4;
+	for (ak = fn->first; ak < fn->last; ak++) {
+		if (strcmp(ir[ak].op, "LARRAY") != 0) continue;
+		offset += (number(ir[ak].args[2], ir[ak].line) * tagSize(ir[ak].args[1]) + 3) & ~3;
+		if (number(ir[ak].args[0], ir[ak].line) == slot) return offset;
+	}
+	return -1;
+}
+
+static int q64Serial = 0;   /* unique suffix for the local labels of the 64-bit operations */
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitQNegEaxEdx
+ * Description: Negate the 64-bit value edx:eax (two's complement); clobbers ecx.
+ * Parameter:   FILE* out                             output file
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitQNegEaxEdx(FILE* out) {
+	/* neg sets the carry when the low half is not zero; the high half is -(hi + carry) */
+	fprintf(out, "\tneg\teax\n\tmov\tecx, 0\n\tadc\tedx, ecx\n\tneg\tedx\n");
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitQDivMod
+ * Description: 64-bit division and remainder (QDIV, QMOD, QUDIV, QUMOD) as restoring long
+ *              division over 64 steps: dividend/quotient in edi:esi, remainder in ecx:ebx, the
+ *              divisor stays on the stack. ebx, esi and edi are saved (cdecl). A dividend bit
+ *              shifted out of the remainder means it exceeds 2^64 > divisor, so the divisor is
+ *              subtracted unconditionally (divisors of 2^63 and more). The signed forms divide the
+ *              magnitudes and give the quotient the sign of a xor b, the remainder that of a.
+ * Parameter:   FILE* out                             output file
+ *              const char* op                        QDIV, QMOD, QUDIV or QUMOD
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitQDivMod(FILE* out, const char* op) {
+	int id = q64Serial++;
+	int sgn = op[1] != 'U';
+	int isMod = strcmp(op, "QMOD") == 0 || strcmp(op, "QUMOD") == 0;
+	/* entry: [esp] b.lo, [esp+4] b.hi, [esp+8] a.lo, [esp+12] a.hi; after the three saves and
+	   the two flag slots: [esp] quotient sign, [esp+4] remainder sign, b at 20/24, a at 28/32 */
+	fprintf(out, "\tpush\tebx\n\tpush\tesi\n\tpush\tedi\n\tsub\tesp, 8\n");
+	fprintf(out, "\txor\teax, eax\n\tmov\t[esp], eax\n\tmov\t[esp + 4], eax\n");
+	fprintf(out, "\tmov\tesi, [esp + 28]\n\tmov\tedi, [esp + 32]\n");
+	if (sgn) {
+		/* jge after test: the sign flag alone decides (test clears the overflow flag) */
+		fprintf(out, "\ttest\tedi, edi\n\tjge\tq64_apos_%d\n", id);
+		fprintf(out, "\tneg\tesi\n\tmov\teax, 0\n\tadc\tedi, eax\n\tneg\tedi\n");
+		fprintf(out, "\tmov\teax, 1\n\tmov\t[esp], eax\n\tmov\t[esp + 4], eax\n");
+		fprintf(out, "q64_apos_%d:\n\tmov\tecx, [esp + 24]\n\ttest\tecx, ecx\n\tjge\tq64_bpos_%d\n", id, id);
+		fprintf(out, "\tmov\teax, [esp + 20]\n\tneg\teax\n\tmov\t[esp + 20], eax\n\tmov\teax, 0\n\tadc\tecx, eax\n");
+		fprintf(out, "\tneg\tecx\n\tmov\t[esp + 24], ecx\n\tmov\teax, [esp]\n\txor\teax, 1\n\tmov\t[esp], eax\n");
+		fprintf(out, "q64_bpos_%d:\n", id);
+	}
+	fprintf(out, "\txor\tebx, ebx\n\txor\tecx, ecx\n\tmov\tedx, 64\n");
+	fprintf(out, "q64_loop_%d:\n\tshl\tesi, 1\n\trcl\tedi, 1\n\trcl\tebx, 1\n\trcl\tecx, 1\n\tjb\tq64_force_%d\n", id, id);
+	fprintf(out, "\tmov\teax, [esp + 20]\n\tsub\tebx, eax\n\tmov\teax, [esp + 24]\n\tsbb\tecx, eax\n\tjb\tq64_restore_%d\n", id);
+	fprintf(out, "\tor\tesi, 1\n\tjmp\tq64_next_%d\n", id);
+	fprintf(out, "q64_force_%d:\n\tmov\teax, [esp + 20]\n\tsub\tebx, eax\n\tmov\teax, [esp + 24]\n\tsbb\tecx, eax\n", id);
+	fprintf(out, "\tor\tesi, 1\n\tjmp\tq64_next_%d\n", id);
+	fprintf(out, "q64_restore_%d:\n\tmov\teax, [esp + 20]\n\tadd\tebx, eax\n\tmov\teax, [esp + 24]\n\tadc\tecx, eax\n", id);
+	fprintf(out, "q64_next_%d:\n\tdec\tedx\n\tjnz\tq64_loop_%d\n", id, id);
+	if (isMod) fprintf(out, "\tmov\teax, ebx\n\tmov\tedx, ecx\n");
+	else fprintf(out, "\tmov\teax, esi\n\tmov\tedx, edi\n");
+	if (sgn) {
+		fprintf(out, "\tmov\tecx, [esp + %d]\n\ttest\tecx, ecx\n\tjz\tq64_done_%d\n", isMod ? 4 : 0, id);
+		emitQNegEaxEdx(out);
+		fprintf(out, "q64_done_%d:\n", id);
+	}
+	fprintf(out, "\tadd\tesp, 8\n\tpop\tedi\n\tpop\tesi\n\tpop\tebx\n\tadd\tesp, 16\n\tpush\tedx\n\tpush\teax\n");
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitQOp
+ * Description: 64-bit integer operations of long long and unsigned long long (2026-12-08). A
+ *              64-bit value takes two dwords on the stack, the low dword on top (the memory order
+ *              of i386, so a value is also a cdecl argument as it stands).
+ * Parameter:   FILE* out                             output file
+ *              const Function* fn                    current function (local arrays)
+ *              const Instr* insP                     instruction
+ * Return:      int                                   1 if the opcode was handled
+ *-------------------------------------------------------------------------------------------------*/
+static int emitQOp(FILE* out, const Function* fn, const Instr* insP) {
+	const char* op = insP->op;
+	if (strcmp(op, "PUSHQ") == 0) {
+		fprintf(out, "\tpush\tdword %d\n\tpush\tdword %d\n",
+		        (int)(uint32_t)strtoul(insP->args[0], 0, 10), (int)(uint32_t)strtoul(insP->args[1], 0, 10));
+	} else if (strcmp(op, "LOADQ") == 0 || strcmp(op, "STOREQ") == 0) {
+		int off = localArrayOffset(fn, number(insP->args[0], insP->line));
+		if (off < 0) fatal("LOADQ/STOREQ on a slot without LARRAY");
+		fprintf(out, "\tlea\teax, [ebp + %d]\n", -off);
+		if (strcmp(op, "LOADQ") == 0) fprintf(out, "\tpush\tdword [eax + 4]\n\tpush\tdword [eax]\n");
+		else fprintf(out, "\tpop\tecx\n\tmov\t[eax], ecx\n\tpop\tecx\n\tmov\t[eax + 4], ecx\n");
+	} else if (strcmp(op, "LOADGQ") == 0 || strcmp(op, "STOREGQ") == 0) {
+		emitLoadGlobalAddress(out, insP->args[0], findGlobal(insP->args[0]));
+		if (strcmp(op, "LOADGQ") == 0) fprintf(out, "\tpush\tdword [eax + 4]\n\tpush\tdword [eax]\n");
+		else fprintf(out, "\tpop\tecx\n\tmov\t[eax], ecx\n\tpop\tecx\n\tmov\t[eax + 4], ecx\n");
+	} else if (strcmp(op, "QADD") == 0 || strcmp(op, "QSUB") == 0 || strcmp(op, "QAND") == 0 ||
+	           strcmp(op, "QOR") == 0 || strcmp(op, "QXOR") == 0) {
+		const char* lo = strcmp(op, "QADD") == 0 ? "add" : strcmp(op, "QSUB") == 0 ? "sub" :
+		                 strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QOR") == 0 ? "or" : "xor";
+		const char* hi = strcmp(op, "QADD") == 0 ? "adc" : strcmp(op, "QSUB") == 0 ? "sbb" : lo;
+		/* b low/high into eax/edx, a low into ecx; pop does not touch the carry */
+		fprintf(out, "\tpop\teax\n\tpop\tedx\n\tpop\tecx\n\t%s\tecx, eax\n\tpop\teax\n\t%s\teax, edx\n", lo, hi);
+		fprintf(out, "\tpush\teax\n\tpush\tecx\n");
+	} else if (strcmp(op, "QNEG") == 0) {
+		fprintf(out, "\tpop\teax\n\tpop\tedx\n");
+		emitQNegEaxEdx(out);
+		fprintf(out, "\tpush\tedx\n\tpush\teax\n");
+	} else if (strcmp(op, "QNOT") == 0) {
+		fprintf(out, "\tpop\teax\n\tpop\tedx\n\tnot\teax\n\tnot\tedx\n\tpush\tedx\n\tpush\teax\n");
+	} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0 || strcmp(op, "QUSHR") == 0) {
+		int id = q64Serial++;
+		const char* body = strcmp(op, "QSHL") == 0 ? "\tshl\teax, 1\n\trcl\tedx, 1\n" :
+		                   strcmp(op, "QSHR") == 0 ? "\tsar\tedx, 1\n\trcr\teax, 1\n" : "\tshr\tedx, 1\n\trcr\teax, 1\n";
+		/* the count is a plain int on top, the value below it */
+		fprintf(out, "\tpop\tecx\n\tpop\teax\n\tpop\tedx\n");
+		fprintf(out, "q64_sh_%d:\n\ttest\tecx, ecx\n\tjz\tq64_shd_%d\n%s\tdec\tecx\n\tjmp\tq64_sh_%d\n", id, id, body, id);
+		fprintf(out, "q64_shd_%d:\n\tpush\tedx\n\tpush\teax\n", id);
+	} else if (strncmp(op, "QCMP", 4) == 0) {
+		/* a - b (or b - a for > and <=) as one 64-bit subtraction; its flags give the result */
+		int swapped = strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPLE") == 0 ||
+		              strcmp(op, "QCMPUGT") == 0 || strcmp(op, "QCMPULE") == 0;
+		const char* cc = strcmp(op, "QCMPEQ") == 0 ? "sete" : strcmp(op, "QCMPNE") == 0 ? "setne" :
+		                 strcmp(op, "QCMPLT") == 0 || strcmp(op, "QCMPGT") == 0 ? "setl" :
+		                 strcmp(op, "QCMPGE") == 0 || strcmp(op, "QCMPLE") == 0 ? "setge" :
+		                 strcmp(op, "QCMPULT") == 0 || strcmp(op, "QCMPUGT") == 0 ? "setb" : "setae";
+		fprintf(out, "\tpop\teax\n\tpop\tedx\n\tpop\tecx\n");   /* b.lo, b.hi, a.lo; a.hi stays at [esp] */
+		if (!swapped) {
+			fprintf(out, "\tsub\tecx, eax\n\tmov\teax, [esp]\n\tsbb\teax, edx\n");
+			if (strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPNE") == 0) fprintf(out, "\tor\teax, ecx\n");
+		} else {
+			fprintf(out, "\tsub\teax, ecx\n\tmov\tecx, [esp]\n\tsbb\tedx, ecx\n");
+		}
+		fprintf(out, "\t%s\tal\n\tand\teax, 255\n\tadd\tesp, 4\n\tpush\teax\n", cc);
+	} else if (strcmp(op, "QMUL") == 0) {
+		/* low 64 bits: a.lo * b.lo (64-bit product) + (a.hi * b.lo + a.lo * b.hi) << 32 */
+		fprintf(out, "\tmov\teax, [esp + 12]\n\tmov\tecx, [esp]\n\timul\teax, ecx\n");
+		fprintf(out, "\tmov\tecx, [esp + 4]\n\tmov\tedx, [esp + 8]\n\timul\tecx, edx\n\tadd\tecx, eax\n");
+		fprintf(out, "\tmov\teax, [esp + 8]\n\tmov\tedx, [esp]\n\tmul\tedx\n\tadd\tedx, ecx\n");
+		fprintf(out, "\tadd\tesp, 16\n\tpush\tedx\n\tpush\teax\n");
+	} else if (strcmp(op, "QDIV") == 0 || strcmp(op, "QMOD") == 0 ||
+	           strcmp(op, "QUDIV") == 0 || strcmp(op, "QUMOD") == 0) {
+		emitQDivMod(out, op);
+	} else if (strcmp(op, "I2Q") == 0) {
+		fprintf(out, "\tpop\teax\n\tcdq\n\tpush\tedx\n\tpush\teax\n");
+	} else if (strcmp(op, "U2Q") == 0) {
+		fprintf(out, "\tpop\teax\n\tpush\tdword 0\n\tpush\teax\n");
+	} else if (strcmp(op, "I2QUNDER") == 0 || strcmp(op, "U2QUNDER") == 0) {
+		/* the int lies below the 64-bit top: it moves down by one dword and gets its high
+		   dword (sign or zero) at its old place */
+		fprintf(out, "\tmov\teax, [esp + 8]\n");
+		if (strcmp(op, "I2QUNDER") == 0) fprintf(out, "\tcdq\n"); else fprintf(out, "\txor\tedx, edx\n");
+		fprintf(out, "\tmov\t[esp + 8], edx\n\tmov\tecx, [esp]\n\tmov\tedx, [esp + 4]\n\tsub\tesp, 4\n");
+		fprintf(out, "\tmov\t[esp], ecx\n\tmov\t[esp + 4], edx\n\tmov\t[esp + 8], eax\n");
+	} else if (strcmp(op, "Q2I") == 0) {
+		fprintf(out, "\tpop\teax\n\tadd\tesp, 4\n\tpush\teax\n");
+	} else if (strcmp(op, "DDUP") == 0) {
+		fprintf(out, "\tmov\teax, [esp]\n\tmov\tedx, [esp + 4]\n\tpush\tedx\n\tpush\teax\n");
+	} else if (strcmp(op, "DDROP") == 0) {
+		fprintf(out, "\tadd\tesp, 8\n");
+	} else {
+		return 0;
+	}
+	return 1;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -1344,11 +1555,28 @@ static void emitIR(FILE* out) {
 			else if (strcmp(op, "STOREIND") == 0 || strcmp(op, "STOREINDKEEP") == 0) {
 				fprintf(out, "\t; STOREIND %s\n", insP->args[0]);
 				emitStoreInd(out, insP->args[0]);
-                if (strcmp(op, "STOREINDKEEP") == 0) fprintf(out, "\tpush\teax\n");
+                if (strcmp(op, "STOREINDKEEP") == 0 && tagSize(insP->args[0]) == 8) fprintf(out, "\tpush\tedx\n\tpush\teax\n");
+                else if (strcmp(op, "STOREINDKEEP") == 0) fprintf(out, "\tpush\teax\n");
 			}
             else if (strcmp(op, "LOADIDX") == 0 || strcmp(op, "STOREIDX") == 0) {
                 int store = strcmp(op, "STOREIDX") == 0;
-                if (insP->argc == 3) {
+                if (insP->argc == 3 && tagSize(insP->args[2]) == 8) {
+                    /* 64-bit element: address first (index below an 8-byte value for a store,
+                       on top for a load), then the two dwords */
+                    if (strcmp(insP->args[0], "L") == 0) {
+                        int off = localArrayOffset(fn, number(insP->args[1], insP->line));
+                        if (off < 0) fatal("indexed local is not an array");
+                        fprintf(out, "\tlea\teax, [ebp + %d]\n", -off);
+                    } else if (strcmp(insP->args[0], "G") == 0) {
+                        emitLoadGlobalAddress(out, insP->args[1], findGlobal(insP->args[1]));
+                    } else fatal("unsupported indexed storage class");
+                    if (store) {
+                        fprintf(out, "\tmov\tecx, [esp + 8]\n\tshl\tecx, 3\n\tadd\teax, ecx\n");
+                        fprintf(out, "\tpop\tecx\n\tmov\t[eax], ecx\n\tpop\tecx\n\tmov\t[eax + 4], ecx\n\tadd\tesp, 4\n");
+                    } else {
+                        fprintf(out, "\tpop\tecx\n\tshl\tecx, 3\n\tadd\teax, ecx\n\tpush\tdword [eax + 4]\n\tpush\tdword [eax]\n");
+                    }
+                } else if (insP->argc == 3) {
                     int ak, offset = fn->locals * 4, found = 0;
                     if (store) fprintf(out, "\tpop\teax\n");
                     fprintf(out, "\tpop\tecx\n");
@@ -1466,8 +1694,27 @@ static void emitIR(FILE* out) {
 					exit(1);
 				}
 				nargs = number(insP->args[1], insP->line);
-                if (insP->argc == 4 && strchr(insP->args[3], '8')) fatal("x86 external 8-byte arguments are not implemented");
 				fprintf(out, "\t; %s %s (%d args)\n", op, fname, nargs);
+                if (insP->argc == 4 && strchr(insP->args[3], '8')) {
+                    /* 8-byte arguments (long long, 2026-12-08): the argument units are reversed
+                       into cdecl order through a copy below the IR arguments; inside a unit the
+                       dword order stays (low dword at the lower address). */
+                    int w[64], oldOff[64], newOff[64], total = 0, k, d;
+                    if (nargs > 64) fatal("too many CALLEXT arguments");
+                    for (k = 0; k < nargs; k++) { w[k] = insP->args[3][k] == '8' ? 8 : 4; total += w[k]; }
+                    for (k = 0; k < nargs; k++) {
+                        int j;
+                        oldOff[k] = 0; newOff[k] = 0;
+                        for (j = k + 1; j < nargs; j++) oldOff[k] += w[j];
+                        for (j = 0; j < k; j++) newOff[k] += w[j];
+                    }
+                    fprintf(out, "\tsub\tesp, %d\n", total);
+                    for (k = 0; k < nargs; k++)
+                        for (d = 0; d < w[k]; d += 4)
+                            fprintf(out, "\tmov\teax, [esp + %d]\n\tmov\t[esp + %d], eax\n", total + oldOff[k] + d, newOff[k] + d);
+                    fprintf(out, "\tcall\t%s\n\tadd\tesp, %d\n\tpush\teax\n", fname, 2 * total);
+                    continue;
+                }
 				/* Reverse the source-order IR stack into i386 cdecl order. */
                 {
                     int ai;
@@ -1497,6 +1744,9 @@ static void emitIR(FILE* out) {
 			}
 			else if (strcmp(op, "ENDFUNC") == 0) {
 				break;  /* end of function */
+			}
+			else if (emitQOp(out, fn, insP)) {
+				/* 64-bit operation (long long), see emitQOp */
 			}
 			else {
 				fprintf(stderr, "qirx86: line %d: unsupported IR opcode %s\n", insP->line, op);
@@ -1530,7 +1780,8 @@ static void emitIR(FILE* out) {
             if (g->isArray) {
                 int k, j, hasInit = 0;
                 for (k = 0; k < irCount; k++)
-                    if (strcmp(ir[k].op, "GINIT") == 0 && strcmp(ir[k].args[0], g->name) == 0) hasInit = 1;
+                    if ((strcmp(ir[k].op, "GINIT") == 0 || strcmp(ir[k].op, "GINITQ") == 0) &&
+                        strcmp(ir[k].args[0], g->name) == 0) hasInit = 1;
                 if (!hasInit) fprintf(out, "\tds.b\t%d\n", g->length * g->elemSize);
                 else {
                     unsigned int *values = calloc(g->length, sizeof(unsigned int));
@@ -1542,6 +1793,22 @@ static void emitIR(FILE* out) {
                             values[j] = (unsigned int)number(ir[k].args[2], ir[k].line);
                         }
                     }
+                    if (g->elemSize == 8) {
+                        /* long long array: GINITQ <name> <index> <hi> <lo>, little-endian bytes */
+                        for (k = 0; k < g->length; k++) {
+                            unsigned int qhi = 0, qlo = 0;
+                            int m;
+                            for (m = 0; m < irCount; m++) {
+                                if (strcmp(ir[m].op, "GINITQ") == 0 && strcmp(ir[m].args[0], g->name) == 0 &&
+                                    number(ir[m].args[1], ir[m].line) == k) {
+                                    qhi = (unsigned int)strtoul(ir[m].args[2], 0, 10);
+                                    qlo = (unsigned int)strtoul(ir[m].args[3], 0, 10);
+                                }
+                            }
+                            for (j = 0; j < 4; j++) fprintf(out, "\tdc.b\t%u\n", (qlo >> (8*j)) & 255U);
+                            for (j = 0; j < 4; j++) fprintf(out, "\tdc.b\t%u\n", (qhi >> (8*j)) & 255U);
+                        }
+                    } else
                     for (k = 0; k < g->length; k++)
                         for (j = 0; j < g->elemSize; j++)
                             fprintf(out, "\tdc.b\t%u\n", (values[k] >> (8*j)) & 255U);

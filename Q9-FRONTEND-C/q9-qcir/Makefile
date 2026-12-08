@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.42
+# Version:     0.44
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -28,6 +28,10 @@
 # 26-12-08| 0.41| Compound literals: cast operand, double from int, bit field, union      | ada
 # 26-12-08| 0.42| unsigned long long, optional int after short/long, CALLEXT width 8 for   | ada
 #         |     | long long (smoke cases)                                                  |
+# 26-12-08| 0.43| package 3 smoke cases: enums, constant and address initializers, arrays of| ada
+#         |     | structures with GINITADDRAT; string in a global struct now accepted      |
+# 26-12-08| 0.44| Review cases: local address initializers, last designator, double from   | ada
+#         |     | an integer expression, k+nP addend, long long beyond 32 bits rejected    |
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -168,8 +172,9 @@ test: $(TARGET)
 	@grep -q '^GINITAT gi 0+1P i 42$$' $(BUILD)/struct-desig-init.ir
 	@grep -q '^PUSHADDR G __str0$$' $(BUILD)/struct-desig-init.ir
 	@grep -q '^OK$$' $(BUILD)/struct-desig-init.ir
-	@if $(TARGET) 'struct Item { const char *name; int val; }; struct Item gi = { .name = "ok", .val = 42 }; int main(){ return gi.val; }' > $(BUILD)/struct-desig-gstr.ir 2> $(BUILD)/struct-desig-gstr.err; then exit 1; fi
-	@grep -q '^SEMERR$$' $(BUILD)/struct-desig-gstr.ir
+	@$(TARGET) 'struct Item { const char *name; int val; }; struct Item gi = { .name = "ok", .val = 42 }; int main(){ return gi.val; }' > $(BUILD)/struct-desig-gstr.ir
+	@grep -q '^GINITADDRAT gi 0 __str0$$' $(BUILD)/struct-desig-gstr.ir
+	@grep -q '^OK$$' $(BUILD)/struct-desig-gstr.ir
 	@if $(TARGET) 'struct P { int x; int y; }; int main(){ struct P p = { .nope = 1 }; return p.x; }' > $(BUILD)/struct-desig-unk.ir 2> $(BUILD)/struct-desig-unk.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/struct-desig-unk.ir
 	@if $(TARGET) 'int main(){ int a[2] = { .x = 1 }; return a[0]; }' > $(BUILD)/struct-desig-arr.ir 2> $(BUILD)/struct-desig-arr.err; then exit 1; fi
@@ -181,6 +186,15 @@ test: $(TARGET)
 	@grep -q '^OK$$' $(BUILD)/compound-lit.ir
 	@$(TARGET) 'struct B { unsigned int a : 3; unsigned int b : 3; }; union U { int x; int y; }; int main(){ long l = (long)(int){ 42 }; double d = (double){ 42 }; double e = (double){ 1.5 }; struct B *b = &(struct B){ .a = 1, .b = 2 }; union U *u = &(union U){ .x = 7 }; return (int)l + (int)d + (int)e + b->b + u->x; }' > $(BUILD)/clit-review.ir
 	@grep -q '^OK$$' $(BUILD)/clit-review.ir
+	@$(TARGET) 'int g; struct S { int *p; int x; }; struct S a[2]; struct S *q = &a[1]; struct P { int x; int y; }; struct P r[1] = { [0] = { 1, 5 }, [0] = { 9 } }; double d = 1 + 2; int main(){ struct S s = { &g, 1 }; int *t[1] = { &g }; return s.x + *t[0]; }' > $(BUILD)/init-review.ir
+	@grep -q '^OK$$' $(BUILD)/init-review.ir
+	@grep -q '^GINITADDR q 0 a 4+1P$$' $(BUILD)/init-review.ir
+	@grep -q '^GINITAT r 0 i 9$$' $(BUILD)/init-review.ir
+	@if grep -q '^GINITAT r 4 ' $(BUILD)/init-review.ir; then exit 1; fi
+	@grep -q '^GINITD d 0 1074266112 0$$' $(BUILD)/init-review.ir
+	@test `grep -c '^ADDRG g$$' $(BUILD)/init-review.ir` -ge 2
+	@if $(TARGET) 'long long b = 4294967296LL + 1; int main(){ return 0; }' > $(BUILD)/init-q64.ir 2> $(BUILD)/init-q64.err; then exit 1; fi
+	@grep -q '^SEMERR$$' $(BUILD)/init-q64.ir
 	@grep -q '^I2D$$' $(BUILD)/clit-review.ir
 	@grep -q '^PUSHD 1073217536 0$$' $(BUILD)/clit-review.ir
 	@grep -q '^BFSTORE 3 3 0$$' $(BUILD)/clit-review.ir
@@ -211,6 +225,24 @@ test: $(TARGET)
 	@grep -q '^OK$$' $(BUILD)/int-words.ir
 	@$(TARGET) 'extern int printf(const char *, ...); long long v; int main(){ printf("%lld", v); return 0; }' > $(BUILD)/callext-ll.ir
 	@grep -q '^CALLEXT printf 2 1 48$$' $(BUILD)/callext-ll.ir
+	@$(TARGET) 'enum E { A = 1 << 3, B, C = A + 0x10, }; enum { P0, P1, }; int x = C * 2; int f[3] = { 1 | 2, sizeof(int), P1 }; int main(){ return B; }' > $(BUILD)/enum-const.ir
+	@grep -q '^GLOBAL x 48 i 0$$' $(BUILD)/enum-const.ir
+	@grep -q '^GINIT f 0 3$$' $(BUILD)/enum-const.ir
+	@grep -q '^GINIT f 1 4$$' $(BUILD)/enum-const.ir
+	@grep -q '^GINIT f 2 1$$' $(BUILD)/enum-const.ir
+	@grep -q '^PUSH 9$$' $(BUILD)/enum-const.ir
+	@$(TARGET) 'int v; int arr[3]; int *t[2] = { &v, &arr[2] }; int *pe = &arr[1]; int tw(int a){ return a; } typedef int (*FN)(int); FN fs = tw; int main(){ return 0; }' > $(BUILD)/addr-const.ir
+	@grep -q '^GINITADDR t 0 v$$' $(BUILD)/addr-const.ir
+	@grep -q '^GINITADDR t 1 arr 8$$' $(BUILD)/addr-const.ir
+	@grep -q '^GINITADDR pe 0 arr 4$$' $(BUILD)/addr-const.ir
+	@grep -q '^GINITADDR fs 0 tw$$' $(BUILD)/addr-const.ir
+	@$(TARGET) 'typedef struct { const char *n; int f; } P; int g; struct R { int *p; int k; }; P t[] = { { "a", 1 }, [2] = { .f = 3 } }; struct R r[1] = { { &g, 5 } }; struct Q { int a; int b; }; struct Q fl[2] = { 1, 2, 3, 4 }; int main(){ return t[0].f; }' > $(BUILD)/struct-array.ir
+	@grep -q '^GARRAY t c 12+3P 0$$' $(BUILD)/struct-array.ir
+	@grep -q '^GINITADDRAT t 0 __str0$$' $(BUILD)/struct-array.ir
+	@grep -q '^GINITAT t 8+3P i 3$$' $(BUILD)/struct-array.ir
+	@grep -q '^GINITADDRAT r 0 g$$' $(BUILD)/struct-array.ir
+	@grep -q '^GINITAT fl 12 i 4$$' $(BUILD)/struct-array.ir
+	@grep -q '^OK$$' $(BUILD)/struct-array.ir
 	@if $(TARGET) 'int main(){ int *p = (int[]){ }; return p[0]; }' > $(BUILD)/clit-empty.ir 2> $(BUILD)/clit-empty.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/clit-empty.ir
 	@echo 'qcir smoke test: OK'
