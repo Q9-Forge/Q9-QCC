@@ -7,7 +7,7 @@
  *              LEA), relocation is done by the assembler and linker. Reference semantics:
  *              tools/qccvm.py; opcodes: docs/IR_OPCODES.md.
  * Owner:       afoe / cla
- * Version:     0.24
+ * Version:     0.25
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -27,6 +27,8 @@
  *         |     | loads/stores and indexing, GINITQ, CALLEXT with 8-byte arguments         |
  * 26-12-08| 0.24| long long by value (KNOWN_BUGS 32): FUNC/CALL/CALLIND signature, result  | ada
  *         |     | in edx:eax, cdecl wrapper and indirect calls with 8-byte arguments       |
+ * 26-12-08| 0.25| Dynamic tables: IR lines, functions and globals grow on demand, operand  | ada
+ *         |     | text in chunks (no MAX_IR_LINES/MAX_FUNCS/MAX_GLOBALS/ARG_POOL_BYTES)    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -35,16 +37,14 @@
 #include <string.h>
 #include <ctype.h>
 
-/* === Capacity limits (from 68k backend, adjusted for x86) === */
-#define MAX_IR_LINES    65536
-#define MAX_FUNCS       1024
-#define MAX_GLOBALS     3072
-#define MAX_ARRAY_LEN   4096
+/* === Capacity limits (from 68k backend, adjusted for x86) ===
+   Since 2026-12-08 the IR lines, functions, globals and the operand text have no fixed limit:
+   their tables grow on demand (growTable, poolArg). */
 #define MAX_ARGS        6
 #define NAME_LEN        256
 #define OP_LEN          32
 #define ARG_LEN         128
-#define ARG_POOL_BYTES  1048576
+#define ARG_CHUNK_BYTES 65536   /* operand text is kept in chunks of this size */
 
 /* === Data Structures === */
 
@@ -84,17 +84,22 @@ typedef struct {
 
 /* === Static IR storage === */
 
-static Instr ir[MAX_IR_LINES];
+static Instr* ir;
 static int irCount = 0;
+static int irCap;
 
-static Function funcs[MAX_FUNCS];
+static Function* funcs;
 static int funcCount = 0;
+static int funcCap;
 
-static Global globals[MAX_GLOBALS];
+static Global* globals;
 static int globalCount = 0;
+static int globalCap;
 
-static char argPool[ARG_POOL_BYTES];
-static int argPoolUsed = 0;
+/* Operand text: Instr.args points into it, so a full chunk is never moved; a new one follows. */
+static char* argChunk;
+static int argChunkUsed = 0;
+static int argChunkSize = 0;
 static char argEmpty[1];
 
 /* Label counter for conditional jumps */
@@ -124,6 +129,29 @@ static void* xmalloc(size_t size) {
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    growTable
+ * Description: Make a table hold at least need elements: the capacity doubles (64 at first) and
+ *              the new part is cleared, as a static array would be.
+ * Parameter:   void* p                               table, NULL at first
+ *              int* cap                              capacity in elements, updated
+ *              int need                              number of elements needed
+ *              size_t elemSize                       size of one element in bytes
+ * Return:      void*                                 the (possibly moved) table
+ *-------------------------------------------------------------------------------------------------*/
+static void* growTable(void* p, int* cap, int need, size_t elemSize) {
+	int n;
+	char* q;
+	if (need <= *cap) return p;
+	n = *cap > 0 ? *cap * 2 : 64;
+	while (n < need) n = n * 2;
+	q = (char*)realloc(p, (size_t)n * elemSize);
+	if (!q) fatal("out of memory");
+	memset(q + (size_t)*cap * elemSize, 0, (size_t)(n - *cap) * elemSize);
+	*cap = n;
+	return q;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    poolArg
  * Description: Copy an IR operand into the argument pool so that Instr can keep a pointer to it.
  * Parameter:   const char* arg                       operand text
@@ -131,12 +159,14 @@ static void* xmalloc(size_t size) {
  *-------------------------------------------------------------------------------------------------*/
 static const char* poolArg(const char* arg) {
 	int len = strlen(arg) + 1;
-	if (argPoolUsed + len > ARG_POOL_BYTES) {
-		fatal("argument pool exhausted");
+	if (argChunkUsed + len > argChunkSize) {
+		argChunkSize = len > ARG_CHUNK_BYTES ? len : ARG_CHUNK_BYTES;
+		argChunk = (char*)xmalloc(argChunkSize);
+		argChunkUsed = 0;
 	}
-	char* p = &argPool[argPoolUsed];
+	char* p = &argChunk[argChunkUsed];
 	strcpy(p, arg);
-	argPoolUsed += len;
+	argChunkUsed += len;
 	return p;
 }
 
@@ -257,9 +287,7 @@ static int readIR(FILE* in) {
 		/* Skip empty lines and comments */
 		if (!len || line[0] == ';' || line[0] == '#') continue;
 		
-		if (irCount >= MAX_IR_LINES) {
-			fatal("IR line limit exceeded");
-		}
+		ir = (Instr*)growTable(ir, &irCap, irCount + 1, sizeof(Instr));
 		
 		Instr* p = &ir[irCount];
 		p->line = lineNum;
@@ -313,7 +341,7 @@ static void collectGlobals(void) {
 			}
 			len = number(insP->args[2], insP->line);
 			if (len <= 0) fatal("GARRAY length must be positive");
-			if (globalCount >= MAX_GLOBALS) fatal("too many globals");
+			globals = (Global*)growTable(globals, &globalCap, globalCount + 1, sizeof(Global));
 			
 			gi = globalCount++;
 			memset(&globals[gi], 0, sizeof(Global));
@@ -341,7 +369,7 @@ static void collectGlobals(void) {
 			fatal(msg);
 		}
 		
-		if (globalCount >= MAX_GLOBALS) fatal("too many globals");
+		globals = (Global*)growTable(globals, &globalCap, globalCount + 1, sizeof(Global));
 		gi = globalCount++;
 		memset(&globals[gi], 0, sizeof(Global));
 		strncpy(globals[gi].name, insP->args[0], NAME_LEN - 1);
@@ -364,7 +392,7 @@ static void collectGlobals(void) {
 			sprintf(msg, "line %d: duplicate global %s", insP->line, insP->args[0]);
 			fatal(msg);
 		}
-		if (globalCount >= MAX_GLOBALS) fatal("too many globals");
+		globals = (Global*)growTable(globals, &globalCap, globalCount + 1, sizeof(Global));
 		
 		gi = globalCount++;
 		memset(&globals[gi], 0, sizeof(Global));
@@ -429,7 +457,7 @@ static void collectFunctions(void) {
 				fatal(msg);
 			}
 			current.last = i;
-			if (funcCount >= MAX_FUNCS) fatal("too many functions");
+			funcs = (Function*)growTable(funcs, &funcCap, funcCount + 1, sizeof(Function));
 			funcs[funcCount++] = current;
 			open = 0;
 		}
@@ -454,7 +482,7 @@ static void collectFunctions(void) {
 			fatal("duplicate function");
 		}
 		
-		if (funcCount >= MAX_FUNCS) fatal("too many functions");
+		funcs = (Function*)growTable(funcs, &funcCap, funcCount + 1, sizeof(Function));
 		memset(&current, 0, sizeof(current));
 		strncpy(current.name, insP->args[0], NAME_LEN - 1);
 		current.nargs = number(insP->args[1], insP->line);
