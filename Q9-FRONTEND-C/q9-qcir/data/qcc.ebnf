@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.73
+ * Version:     0.74
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -79,6 +79,8 @@
  *         |     | comma operator as a statement (KNOWN_BUGS 1)                             |
  * 26-12-08| 0.72| Floating-point literals with suffix f/F/l/L and with a leading dot (.5)  | ada
  * 26-12-08| 0.73| Compound literals with run-time values (items are expressions)           | ada
+ * 26-12-08| 0.74| Pointer to array as a global variable; p[i] of a pointer to array is the | ada
+ *         |     | address of row i                                                         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -423,7 +425,11 @@ externGlobalDecl = "extern" [ retConstKw ] [ volatileKw ] type pointerDecl globa
    Without this grammar change "char *a, *b;" would already have been a
    parse error here, BEFORE tc_globalend ever got its turn. */
 plainGlobalDecl  = [ staticKw ] [ constKw ] [ volatileKw ] type globalDeclarator { "," globalDeclarator } ";" .
-globalDeclarator = pointerDecl globalName [ arraySize { arraySizeN } ] [ "=" globalInit ] .
+globalDeclarator = ptrArrayGlobal | pointerDecl globalName [ arraySize { arraySizeN } ] [ "=" globalInit ] .
+/* POINTER TO ARRAY AS A GLOBAL VARIABLE (2026-12-08): "static char (*names)[32];" -- the global
+   sibling of ptrArrayDecl, the form a growing table of rows needs. tc_globalend (tcGlobalOne)
+   reads it from the raw text like every other global declarator; no initializer. */
+ptrArrayGlobal   = "(" "*" globalName ")" arraySizeN { arraySizeN } .
 constKw   = "const" .
 /* volatileKw deliberately has NO action -- and here, unlike the former
    fieldConstKw (2026-09-07), that is not a silent bug but verified to be

@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.60
+# Version:     0.61
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -47,6 +47,8 @@
 #         |     | structures; string literal in a global struct initializer now accepted   |
 # 26-12-08| 0.60| ARM64 CALLEXT check: expects the call (no longer a rejection) and runs   | ada
 #         |     | after the backend is built, no longer depending on an earlier run        |
+# 26-12-08| 0.61| Pointers to arrays: global declaration, partial index, rows of           | ada
+#         |     | structures, KNOWN_BUGS 19                                                |
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -595,6 +597,27 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 		tc_check68 'struct I{int x; int y;}; struct O{int k; struct I in;}; int main(){ struct O o; struct O *p; struct I v; v.x=6; v.y=7; o.k=1; p=&o; p->in = v; putint(p->in.x*10+p->in.y+o.k*100); }' '167'
 		tc_check 'struct S{int t[3];}; int main(){ struct S s; struct S *p; s.t[1]=7; p=&s; putint(p->t[1]); }' '7'
 		tc_check 'struct S{int i;}; int main(){ int t[3]; struct S s; s.i=1; t[1]=7; putint(t[s.i]); }' '7'
+		# POINTER TO ARRAY (2026-12-08): "T (*p)[N]" local and global. "p[i]" with fewer indexes
+		# than dimensions is the ADDRESS of row i (before: a load of one element, type "char"
+		# instead of "char *", which is also KNOWN_BUGS 19 for a two-dimensional parameter), all
+		# indexes give the element, "p[i] + 1" steps by the row that is left, and "p[i][j].a"
+		# reaches a member. The tables of qcir grow with exactly this form.
+		tc_check 'int buf[12]; int main(){ int (*p)[4]; int i; for(i=0;i<12;i++) buf[i]=i; p=buf; putint(p[2][1]); putint(*(p[1]+3)); }' '9\n7'
+		tc_check 'int buf[12]; int (*g)[4]; int f(int *r){ return r[3]; } int main(){ int i; for(i=0;i<12;i++) buf[i]=i; g=buf; g[2][0]=50; putint(g[2][0]); putint(f(g[1])); putint(buf[8]); }' '50\n7\n50'
+		tc_check 'int buf[24]; int main(){ int (*c)[2][3]; int (*r)[3]; int i; for(i=0;i<24;i++) buf[i]=i; c=buf; r=c[1]; r=r+1; putint(r[0][2]); putint(c[3][1][2]); }' '11\n23'
+		tc_check 'char t[4][8]; int g(char *s){ return s[1]; } int f(char b[4][8], int i){ return g(b[i]); } int main(){ t[2][1]=65; putint(f(t,2)); }' '65'
+		tc_check 'struct S{int a; int b;}; struct S buf[6]; struct S (*g)[3]; int main(){ g=buf; g[1][2].b=7; buf[4].a=3; putint(buf[5].b); putint(g[1][2].b); putint(g[1][1].a); }' '7\n7\n3'
+		tc_check68 'char buf[32]; char (*g)[8]; int main(){ char *s; g=buf; g[2][1]=66; g[3][0]=67; s=g[2]; putint(s[1]); putint(g[3][0]); putint(buf[24]); }' '66\n67\n67'
+		if build/qcc_p 'int buf[8]; int (*g)[4]; int main(){ g=buf; g[1] = 0; }' 2>&1 | grep -q 'cannot assign to an array'; then
+			echo 'ok    qcc: a row of a pointer to array is not assignable'
+		else
+			echo 'FAIL  qcc: assignment to a row of a pointer to array is not rejected'; tcfail=1; fail=1
+		fi
+		if build/qcc_p 'int buf[8]; int (*g)[4]; int main(){ g=buf; putint(g[1][2][3]); }' 2>&1 | grep -q 'dimension(s), but 3 index'; then
+			echo 'ok    qcc: too many indexes on a pointer to array are reported'
+		else
+			echo 'FAIL  qcc: too many indexes on a pointer to array are not reported'; tcfail=1; fail=1
+		fi
 		# CHAINED MEMBER ACCESS, now EMITTED (2026-09-16). "p->n->v" is the idiom
 		# linked lists are built with. The chain is generated in a function of its
 		# own (tcEmitMemberChain) instead of hooking into the branches of tc_varref.
