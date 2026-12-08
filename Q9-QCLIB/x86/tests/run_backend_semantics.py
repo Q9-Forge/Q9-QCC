@@ -7,7 +7,7 @@
 #              C library integration, --syscalls: service wrappers against a mock. Checks
 #              generated code only, not a target system.
 # Owner:       afoe / cla
-# Version:     0.21
+# Version:     0.22
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -18,6 +18,7 @@
 # 26-11-26| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
 # 26-12-02| 0.21| Library path Q9-QCLIB/x86 (moved from Q9-BACKEND-x86/q9-qclib)           | cla
+# 26-12-07| 0.22| --clib and --syscalls do not assemble external_pair.sx86                 | ada
 #---------+-----+--------------------------------------------------------------------------+------
 """Run QIRX86/QRX86/QLX86 output under QEMU (code generation check only)."""
 from pathlib import Path
@@ -41,7 +42,11 @@ with tempfile.TemporaryDirectory(prefix="q9-x86-semantics-") as directory:
     work = Path(directory)
     run(ROOT / "Q9-QCC/build/qcc", "--target", "Q9-x86", "-S", "--tmpdir", work / "tmp",
         "-o", work / "check.sx86", SOURCE, cwd=ROOT / "Q9-QCC")
-    for name, source in (("check", work / "check.sx86"), ("external", HERE / "external_pair.sx86")):
+    # external_pair.sx86 serves only the code generator test; the library runs do not link it.
+    pairs = [("check", work / "check.sx86")]
+    if not CLIB:
+        pairs.append(("external", HERE / "external_pair.sx86"))
+    for name, source in pairs:
         run(ROOT / "Q9-BACKEND-x86/q9-qrx86/build/qrx86", source, work / (name + ".r"))
     obj = (work / "check.r").read_bytes()
     at = obj.index(b"\0", 56) + 1

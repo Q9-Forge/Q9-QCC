@@ -16,11 +16,13 @@ beiden byte-identische Ausgaben.
 
 ## Sprachumfang
 
-ISO-C89-Abschnitt 3.8 sowie variadische Makros nach C99: `#define` (Objekt-,
+ISO-C89-Abschnitt 3.8 sowie die Präprozessor-Erweiterungen von C99 (variadische
+Makros, leere Makroargumente, `_Pragma`, `__STDC_VERSION__`): `#define` (Objekt-,
 Funktions- und variadische Makros),
 `#undef`, `#include` (`"…"` und `<…>`), `#if` / `#ifdef` / `#ifndef` / `#elif` /
 `#else` / `#endif`, `#line`, `#error`, `#pragma`, die Operatoren `#` und `##`,
-`defined`, `__FILE__` / `__LINE__` / `__DATE__` / `__TIME__` / `__STDC__`.
+`defined`, `__FILE__` / `__LINE__` / `__DATE__` / `__TIME__` / `__STDC__` /
+`__STDC_VERSION__`.
 
 Zusätzlich unterstützt `qcpp`:
 
@@ -33,6 +35,12 @@ Zusätzlich unterstützt `qcpp`:
 - **`//`-Zeilenkommentare** – nicht Teil von C89, aber in SDK-Quellen verwendet.
 - **`#pragma once`** – verhindert das erneute Einlesen eines Headers über
   denselben Pfad.
+- **`_Pragma("…")`** (C99 6.10.9), auch als Ergebnis einer Makroexpansion: Die
+  Zeichenkette wird entquotet und als eigene `#pragma`-Zeile ausgegeben;
+  `_Pragma("once")` wirkt wie `#pragma once`.
+- **Leere Makroargumente** (C99 6.10.3) wie `F(1, , 3)` oder `F()`; ein leerer
+  Operand von `##` ist ein Platzhalter, `CAT(, y)` ergibt also `y` und
+  `CAT(,)` nichts.
 - **`#warning`, `#ident` / `#sccs`** sowie Zeilenmarkierungen der Form
   `# <number> "file"` anderer Präprozessoren.
 - **Alle drei Zeilenenden**: LF, CR+LF und CR. Die Zeicheneingabe normalisiert
@@ -42,7 +50,8 @@ Zusätzlich unterstützt `qcpp`:
 
 `_Q9` und `_Q9OS` sind Kennungen der Q9-Werkzeugkette. `_OSK` und `_UCC` sind
 Kompatibilitätsmakros für bestehende Zielquellen. `__STDC__` wird nur mit
-`-ansi` gesetzt. `-nopredef` entfernt alle vier Zielmakros.
+`-ansi`, `-std=c89`/`-std=c90` oder `-std=c99` gesetzt; `-std=c99` setzt
+zusätzlich `__STDC_VERSION__` auf `199901L`. `-nopredef` entfernt alle vier Zielmakros.
 
 ## Optionen
 
@@ -51,7 +60,8 @@ Kompatibilitätsmakros für bestehende Zielquellen. `__STDC__` wird nur mit
 | `-D<Name>[=<Wert>]` | Makro vorab definieren |
 | `-U<Name>` | Makro entfernen |
 | `-I<Verzeichnis>` | Suchpfad für `#include` |
-| `-ansi` | `__STDC__` auf 1 setzen |
+| `-ansi`, `-std=c89`, `-std=c90` | `__STDC__` auf 1 setzen |
+| `-std=c99` | `__STDC__` auf 1 und `__STDC_VERSION__` auf `199901L` setzen |
 | `-nopredef` | Zielmakros nicht vordefinieren |
 | `-lines` | `#line`-Markierungen ausgeben |
 | `-min` | übersprungene Zeilen nicht mit Zeilenumbrüchen auffüllen |

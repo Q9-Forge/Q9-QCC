@@ -4,7 +4,7 @@
  * Description: Formatted output (printf, fprintf, sprintf) for the Q9 68k runtime without relying on
  *              compiler varargs support.
  * Owner:       afoe / cla
- * Version:     0.42
+ * Version:     0.44
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,6 +21,10 @@
  *         |     | stack, so the special case of a double as first argument is gone        |
  * 26-12-06| 0.41| Comments: -regabi is gone, the register convention is the only mode      | cla
  * 26-12-07| 0.42| Add bounded snprintf and vsnprintf output                         | lucy
+ * 26-12-07| 0.43| C99 length modifiers: hh and h narrow the value, ll and j read a 64-bit  | ada
+ *         |     | long long (two cells), z and t are 32 bits like l                       |
+ * 26-12-08| 0.44| j: two cells only for d and i (intmax_t); u, o, x, X read one cell,       | ada
+ *         |     | because uintmax_t has 32 bits on 68k (stdint.h)                          |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* printf, fprintf, and sprintf implementation for qclib.
@@ -566,30 +570,52 @@ static void qp_pad(int c, int n)
 	}
 }
 
+/* Length modifiers of an integer conversion (C99 7.19.6.1). On 68k int, long, size_t and
+   ptrdiff_t have 32 bits; long long and intmax_t have 64 bits and take two argument cells,
+   the high long first. uintmax_t has only 32 bits until QCC has unsigned long long
+   (stdint.h), so j takes two cells for d and i only (QP_LEN_JMAX). */
+#define QP_LEN_INT   0                  /* none, l, z, t */
+#define QP_LEN_CHAR  1                  /* hh */
+#define QP_LEN_SHORT 2                  /* h */
+#define QP_LEN_LLONG 3                  /* ll */
+#define QP_LEN_JMAX  4                  /* j */
+#define QP_DIGITS_MAX 24                /* 22 octal digits of 64 bits, rounded up */
+
 /* Function: qp_digits
- * Converts an unsigned value to digits in REVERSE order.
- * Parameters: v value; b base (8, 10, 16); up 1 for upper-case hex;
- *             d buffer (at least 12 bytes).
- * Returns: Number of digits (at least 1, "0" for v == 0). */
-static int qp_digits(unsigned int v, int b, int up, char *d)
+ * Converts an unsigned 64-bit value, given as two 32-bit halves, to digits in REVERSE order.
+ * The value is divided by the base in 16-bit steps, so only 32-bit arithmetic is needed.
+ * Parameters: hi high half; lo low half; b base (8, 10, 16); up 1 for upper-case hex;
+ *             d buffer (at least QP_DIGITS_MAX bytes).
+ * Returns: Number of digits (at least 1, "0" for a zero value). */
+static int qp_digits(unsigned int hi, unsigned int lo, int b, int up, char *d)
 {
 	int i;
-	int r;
+	unsigned int r;
+	unsigned int t;
+	unsigned int q1;
+	unsigned int ub;
 
 	i = 0;
-	if (v == 0) {
+	if (hi == 0 && lo == 0) {
 		d[0] = 48;                      /* 0 */
 		return 1;
 	}
-	while (v != 0) {
-		r = v % b;
+	ub = b;
+	while (hi != 0 || lo != 0) {
+		r = hi % ub;
+		hi = hi / ub;
+		t = (r << 16) | (lo >> 16);
+		q1 = t / ub;
+		r = t % ub;
+		t = (r << 16) | (lo & 65535);
+		lo = (q1 << 16) | (t / ub);
+		r = t % ub;
 		if (r < 10)
 			d[i] = 48 + r;          /* 0 */
 		else if (up)
 			d[i] = 65 + (r - 10);   /* A */
 		else
 			d[i] = 97 + (r - 10);   /* a */
-		v = v / b;
 		i = i + 1;
 	}
 	return i;
@@ -597,14 +623,15 @@ static int qp_digits(unsigned int v, int b, int up, char *d)
 
 /* Function: qp_conv
  * Emits one integer conversion with C89 flags, width and precision.
- * Parameters: v value (bit pattern); c conversion (d i u x X o p);
+ * Parameters: hi high half of the 64-bit value (sign extension for a 32-bit d/i, else 0);
+ *             lo low half (the 32-bit value itself); c conversion (d i u x X o p);
  *             fl flags (1 '-', 2 '0', 4 '+', 8 ' ', 16 '#');
  *             width minimum field width (-1 none); prec minimum digits
  *             (-1 none).
  * Returns: Nothing. */
-static void qp_conv(int v, int c, int fl, int width, int prec)
+static void qp_conv(unsigned int hi, unsigned int lo, int c, int fl, int width, int prec)
 {
-	char d[12];
+	char d[24];
 	char pre[3];
 	int npre;
 	int nd;
@@ -612,17 +639,19 @@ static void qp_conv(int v, int c, int fl, int width, int prec)
 	int total;
 	int neg;
 	int k;
-	unsigned int u;
 
 	npre = 0;
 	neg = 0;
-	u = v;
 	if (c == 100 || c == 105) {             /* d i */
-		if (v < 0) {
+		if ((hi >> 31) != 0) {
+			/* negate the 64-bit value: complement both halves, add one */
 			neg = 1;
-			u = -v;
+			hi = ~hi;
+			lo = ~lo + 1;
+			if (lo == 0)
+				hi = hi + 1;
 		}
-		nd = qp_digits(u, 10, 0, d);
+		nd = qp_digits(hi, lo, 10, 0, d);
 		if (neg)
 			{ pre[npre] = 45; npre = npre + 1; }   /* - */
 		else if (fl & 4)
@@ -630,22 +659,22 @@ static void qp_conv(int v, int c, int fl, int width, int prec)
 		else if (fl & 8)
 			{ pre[npre] = 32; npre = npre + 1; }   /* space */
 	} else if (c == 111) {                  /* o */
-		nd = qp_digits(u, 8, 0, d);
-		if ((fl & 16) && u != 0) {
+		nd = qp_digits(hi, lo, 8, 0, d);
+		if ((fl & 16) && (hi != 0 || lo != 0)) {
 			pre[0] = 48;                    /* 0 */
 			npre = 1;
 		}
 	} else if (c == 120 || c == 88 || c == 112) {   /* x X p */
-		nd = qp_digits(u, 16, c == 88, d);
-		if (((fl & 16) && u != 0) || c == 112) {
+		nd = qp_digits(hi, lo, 16, c == 88, d);
+		if (((fl & 16) && (hi != 0 || lo != 0)) || c == 112) {
 			pre[0] = 48;                    /* 0 */
 			pre[1] = c == 88 ? 88 : 120;    /* X x */
 			npre = 2;
 		}
 	} else {                                /* u */
-		nd = qp_digits(u, 10, 0, d);
+		nd = qp_digits(hi, lo, 10, 0, d);
 	}
-	if (prec == 0 && u == 0)
+	if (prec == 0 && hi == 0 && lo == 0)
 		nd = 0;                         /* C89: %.0d of 0 prints nothing */
 	zeros = 0;
 	if (prec > nd)
@@ -673,8 +702,9 @@ static void qp_conv(int v, int c, int fl, int width, int prec)
  *
  * Supported: %d %i %u %x %X %o %p %c %s %f %%, flags - 0 + space #, a
  * field width (number or *), a precision (.number or .*; for numbers the
- * minimum digit count, for %s the maximum length), length modifiers l h L
- * (ignored: int and long are both 32 bit on 68k). 2026-11-15 cla: flags,
+ * minimum digit count, for %s the maximum length), length modifiers hh and h
+ * (the value is narrowed to char or short), ll and j (64-bit long long in two
+ * cells), l z t (32 bits like int on 68k) and L (ignored). 2026-11-15 cla: flags,
  * width and number precision added -- the Q9-Tools print "%08lx", "%3d",
  * "%03d" everywhere, before they came out literally. %f ignores width
  * and flags.
@@ -697,6 +727,9 @@ int qp_run(const char *f, int *args)
 	int width;
 	int fl;
 	int n;
+	int len;
+	unsigned int hi;
+	unsigned int lo;
 	char *str;
 
 	ai = 0;
@@ -763,8 +796,26 @@ int qp_run(const char *f, int *args)
 			}
 		}
 		/* length modifiers */
-		while (*f == 108 || *f == 104 || *f == 76)      /* l h L */
+		len = QP_LEN_INT;
+		if (*f == 104) {                        /* h */
+			len = QP_LEN_SHORT;
 			f++;
+			if (*f == 104) {                /* hh */
+				len = QP_LEN_CHAR;
+				f++;
+			}
+		} else if (*f == 108) {                 /* l */
+			f++;
+			if (*f == 108) {                /* ll */
+				len = QP_LEN_LLONG;
+				f++;
+			}
+		} else if (*f == 106) {                 /* j */
+			len = QP_LEN_JMAX;
+			f++;
+		} else if (*f == 122 || *f == 116 || *f == 76) {   /* z t L */
+			f++;
+		}
 		c = *f;
 		if (c == 0)
 			break;
@@ -773,8 +824,28 @@ int qp_run(const char *f, int *args)
 			qp_putc(37);
 		} else if (c == 100 || c == 105 || c == 117 || c == 120 ||
 		           c == 88 || c == 111 || c == 112) {   /* d i u x X o p */
-			qp_conv(args[ai], c, fl, width, prec);
-			ai = ai + 1;
+			if ((len == QP_LEN_LLONG || (len == QP_LEN_JMAX && (c == 100 || c == 105))) &&
+			    c != 112) {
+				hi = args[ai];
+				lo = args[ai + 1];
+				ai = ai + 2;
+			} else {
+				lo = args[ai];
+				ai = ai + 1;
+				if (len == QP_LEN_CHAR && c != 112) {
+					lo = lo & 255;
+					if ((c == 100 || c == 105) && (lo & 128) != 0)
+						lo = lo | 4294967040U;  /* sign-extend from 8 bits */
+				} else if (len == QP_LEN_SHORT && c != 112) {
+					lo = lo & 65535;
+					if ((c == 100 || c == 105) && (lo & 32768) != 0)
+						lo = lo | 4294901760U;  /* sign-extend from 16 bits */
+				}
+				hi = 0;
+				if ((c == 100 || c == 105) && (lo >> 31) != 0)
+					hi = 4294967295U;       /* sign extension of a 32-bit d/i */
+			}
+			qp_conv(hi, lo, c, fl, width, prec);
 		} else if (c == 99) {                   /* c */
 			if ((fl & 1) == 0)
 				qp_pad(32, width - 1);

@@ -73,10 +73,10 @@ name), provides an empty `envp`, calls the hooks `_iobinit`, `_utinit` and
 |---|---|
 | stdio | `printf fprintf sprintf snprintf vsprintf vsnprintf fopen fclose freopen fread fwrite fgets gets fputs puts fputc putc putchar getchar getc fgetc ungetc ferror feof clearerr fflush fseek ftell rewind fgetpos fsetpos perror` |
 | scanf | `scanf fscanf sscanf` |
-| string/memory | `strlen strcmp strncmp strcpy strncpy strcat strncat strchr strrchr strstr strtok strpbrk strspn strcspn strcoll strxfrm strtol strtoul memset memcpy memmove memchr memcmp` |
+| string/memory | `strlen strcmp strncmp strcpy strncpy strcat strncat strchr strrchr strstr strtok strpbrk strspn strcspn strcoll strxfrm strtol strtoul strtoll memset memcpy memmove memchr memcmp` |
 | ctype | `isalnum isalpha isdigit isxdigit isupper islower isspace isprint isgraph ispunct iscntrl tolower toupper` |
 | memory | `malloc calloc realloc free` |
-| math | `fabs sqrt floor ceil fmod pow exp log sin cos tan atan` and the integer helpers `abs labs div ldiv rand srand` |
+| math | `fabs sqrt floor ceil fmod pow exp log sin cos tan atan` and the integer helpers `abs labs llabs div ldiv rand srand` |
 | stdlib | `atoi atol getenv system bsearch qsort mblen mbstowcs wcstombs` |
 | time | `time clock difftime gmtime localtime mktime asctime ctime strftime sleep` |
 | process | `exit abort atexit signal raise` |
@@ -92,10 +92,14 @@ always terminate a nonzero-sized destination.
 
 ## Behaviour and limitations
 
-* **printf** supports `%d %i %u %x %c %s %f %%`, the length modifier `l`
-  (ignored, `int` and `long` are both 32 bits) and a precision for `%s`
-  (`%.5s`, `%.*s`). `%f` prints six fraction digits. Widths and other forms
-  are passed through unchanged instead of being dropped silently.
+* **printf** supports `%d %i %u %o %x %X %p %c %s %f %%` with flags, width and
+  precision, and the C99 length modifiers `hh` and `h` (the value is narrowed to
+  `char`/`short`), `ll` and `j` (64-bit `long long`, two argument cells, high
+  long first) and `l`, `z`, `t` (32 bits like `int` on 68k). Other forms are
+  passed through unchanged instead of being dropped silently. A `long long`
+  argument in the `...` part of a call compiled by QCC does not arrive yet: the
+  frontend gives it the width 4 in `CALLEXT` (planned for package 2); through
+  `vsnprintf` with a cell array `%lld` works (`tests/c99.c`).
 * **FILE** handles are addresses of entries in a path table (16 open files).
   `fopen` supports the modes `"r"` and `"w"` only; `"w"` deletes an existing
   file first. A NULL `FILE*` writes to path 2, so `fprintf(stderr, …)` with an
@@ -107,7 +111,13 @@ always terminate a nonzero-sized destination.
   reserve, acquired on first use. The most recent block grows in place, so a
   doubling buffer needs no copies. `free` releases nothing; the system
   returns the arena at process exit.
-* **strtol** clamps on overflow but cannot set `errno = ERANGE`.
+* **strtol** clamps on overflow but does not set `errno = ERANGE`. **strtoll**
+  (C99) clamps to `LLONG_MIN`/`LLONG_MAX` and sets `errno = ERANGE`. `strtoll`
+  and `llabs` return their result in QCC's 68k `long long` convention (address
+  of an eight-byte buffer, KNOWN_BUGS 32), which `stdlib.h` selects by declaring
+  them without `extern`.
+* **errno** is per process; `errno.h` reads it through `_q9_errnop()`, so
+  `errno = 0;` works but `errno++` does not (write `errno += 1;`).
 * **getchar/getc/fgetc** read path 1 unbuffered with one byte of push-back;
   the stream argument is ignored.
 * `strerror` returns its own short texts for the common system codes and `Error <n>` for unknown ones.
