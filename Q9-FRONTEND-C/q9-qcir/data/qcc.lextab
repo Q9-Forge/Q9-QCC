@@ -1004,7 +1004,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.68
+ * Version:     0.69
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -1068,6 +1068,8 @@
  * 26-12-07| 0.67| C99 compound literals ((type){ ... }) and address-of &(type){ ... }   | gud
  * 26-12-08| 0.68| C99 unsigned long long ('Q'); optional int after short/long/long long;   | ada
  *         |     | signed/unsigned long long                                                |
+ * 26-12-08| 0.69| C99 initializers: constant expressions, address constants, arrays of     | ada
+ *         |     | structures, GINITADDRAT; enums: trailing comma, no tag, constant values  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -2085,9 +2087,7 @@ negFactor = ( "-" | "!" | "~" ) factor .
    a REAL syntactic ambiguity: both readings are grammatically valid, only
    one makes sense semantically, and the grammar has no exclusion operator
    to express "ident that is NOT a type".
-   SOLUTION WITHOUT TOUCHING THE GENERATOR: posFactor (the new "+") is added
-   ONLY to the general factor alternative, NOT to castOperand -- castOperand
-   instead gets a copy of its OWN of the old fa
+   SOLUTI
 [END]
 
 [TS-SYMBOL-TABLE]
