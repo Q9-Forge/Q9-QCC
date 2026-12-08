@@ -3,7 +3,7 @@
  *
  * Description: Number conversion and absolute values of stdlib.h, shared by all CPUs: strtol,
  *              strtoul, atoi, atol, abs, labs, and the C99 strtoll, strtoull and llabs (68k and ARM64;
- *              the x86 back end has no 64-bit arithmetic yet). The 68k library keeps its own assembler versions
+ *              the x86 library has no errno yet). The 68k library keeps its own assembler versions
  *              of atoi, atol, abs and labs and takes only strtol and strtoul from here: its
  *              build defines QCLIB_ASM_ATOI_ABS, which leaves those four out, so their names
  *              are defined only once in the library.

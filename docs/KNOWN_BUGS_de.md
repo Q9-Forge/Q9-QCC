@@ -97,7 +97,8 @@ des Namens.
   gibt einem `long long` in ILP32 die Breite 8, damit funktioniert `printf("%lld", v)` auf 68k
   (38). qir68k hat eine vorzeichenlose 64-Bit-Division (auch Divisoren ab 2^63) und `D2Q`/`D2UQ`
   über den vollen Bereich. `uint64_t` ist auf 68k und x86 jetzt `unsigned long long`. Offen: Das
-  x86-Backend kann gar nicht mit 64 Bit rechnen, und `long long`-Parameter und -Ergebnisse von
+  x86-Backend rechnet seit 08.12.2026 ebenfalls mit 64 Bit (die x86-Bibliothek hat noch kein
+strtoll/strtoull/llabs, ihr fehlt `errno`). Offen: `long long`-Parameter und -Ergebnisse von
   QCC-Funktionen laufen auf 68k/x86 weiter über Puffer (32). Tests:
   `Q9-BACKEND-68K/q9-qir68k/tests/test_int64.sh`, `Q9-QCLIB/68k/tests/c99.c` (68030-Emulator und
   ARM64-QEMU, identisch zur Host-libc), qcir-Smoke-Fälle.

@@ -94,7 +94,8 @@ the name.
   `unsigned int` widens with `U2Q` (zero extension; 39). `CALLEXT` gives a `long long` the width
   8 in ILP32, so `printf("%lld", v)` works on 68k (38). qir68k got an unsigned 64-bit division
   (divisors of 2^63 and more) and full-range `D2Q`/`D2UQ`. `uint64_t` is `unsigned long long`
-  on 68k and x86 now. Still open: the x86 back end has no 64-bit arithmetic at all, and
+  on 68k and x86 now; since 2026-12-08 the x86 back end computes with 64 bits as well (the x86
+library still has no strtoll/strtoull/llabs, it has no errno yet). Still open:
   `long long` parameters and results of QCC functions still go through buffers on 68k/x86 (32).
   Tests: `Q9-BACKEND-68K/q9-qir68k/tests/test_int64.sh`, `Q9-QCLIB/68k/tests/c99.c` (68030
   emulator and ARM64 QEMU, identical to the host libc), qcir smoke cases.

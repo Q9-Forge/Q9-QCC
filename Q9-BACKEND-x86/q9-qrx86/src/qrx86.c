@@ -7,7 +7,7 @@
  *              unsupported input is rejected with the line number. Usage: qrx86 <input.sx86>
  *              <output.r>
  * Owner:       afoe / cla
- * Version:     0.21
+ * Version:     0.22
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,7 @@
  * 26-11-30| 0.20| Migration: English, neutral wording, headers, named constants            | cla
  * 26-12-05| 0.21| Fixed-width types instead of long (CODING_RULES 4): numbers read with    | cla
  *         |     | strtoll into int64_t, so range checks match on every CPU                 |
+ * 26-12-08| 0.22| adc, sbb (register forms), rcl and rcr by one bit                        | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -1078,6 +1079,15 @@ static void encodeInstruction(char *mn, char *args)
 		putCode(0x0F);
 		putCode(0xAF);
 		emitRM(a.reg, &b);
+	} else if ((strcmp(mn, "adc") == 0 || strcmp(mn, "sbb") == 0) && a.kind == O_REG && b.kind == O_REG) {
+		/* add/subtract with carry (64-bit arithmetic of long long, 2026-12-08) */
+		putCode(strcmp(mn, "adc") == 0 ? 0x11 : 0x19);
+		emitRM(b.reg, &a);
+	} else if ((strcmp(mn, "rcl") == 0 || strcmp(mn, "rcr") == 0) && a.kind == O_REG &&
+		   b.kind == O_IMM && b.imm == 1) {
+		/* rotate through carry by one bit (64-bit shifts and division) */
+		putCode(0xD1);
+		emitRM(strcmp(mn, "rcl") == 0 ? 2 : 3, &a);
 	} else if ((strcmp(mn, "shl") == 0 || strcmp(mn, "shr") == 0 || strcmp(mn, "sar") == 0) &&
 		   a.kind == O_REG && (strcmp(right, "cl") == 0 || b.kind == O_IMM)) {
 		int ext = strcmp(mn, "shl") == 0 ? 4 : strcmp(mn, "shr") == 0 ? 5 : 7;
@@ -1224,7 +1234,9 @@ static void parseLine(char *line)
 		   strcmp(line, "imul") == 0 || strcmp(line, "mul") == 0 || strcmp(line, "div") == 0 ||
 		   strcmp(line, "idiv") == 0 || strcmp(line, "neg") == 0 || strcmp(line, "not") == 0 ||
 		   strcmp(line, "cdq") == 0 || strcmp(line, "int") == 0 || strcmp(line, "shl") == 0 ||
-		   strcmp(line, "shr") == 0 || strcmp(line, "sar") == 0 || strncmp(line, "j", 1) == 0) {
+		   strcmp(line, "shr") == 0 || strcmp(line, "sar") == 0 || strcmp(line, "adc") == 0 ||
+		   strcmp(line, "sbb") == 0 || strcmp(line, "rcl") == 0 || strcmp(line, "rcr") == 0 ||
+		   strncmp(line, "j", 1) == 0) {
 		if (section != 1)
 			fail("instruction outside psect", line);
 		encodeInstruction(line, arg);

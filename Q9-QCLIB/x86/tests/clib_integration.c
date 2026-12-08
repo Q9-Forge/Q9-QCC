@@ -4,7 +4,7 @@
  * Description: Integration test of the x86 C library under QEMU (run_backend_semantics.py
  *              --clib); the path functions are replaced by stubs.
  * Owner:       afoe / cla
- * Version:     0.21
+ * Version:     0.22
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -15,6 +15,7 @@
  * 26-11-26| 0.10| Initial version                                                          | afoe
  * 26-11-30| 0.20| Migration: English, neutral wording, headers, named constants            | cla
  * 26-12-07| 0.21| C99: snprintf, vsnprintf, length modifiers hh, z, t, ll (checks 44-50)  | ada
+ * 26-12-08| 0.22| checks 51-52: long long arguments of sprintf/snprintf (CALLEXT width 8)  | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -140,6 +141,11 @@ int main(void)
 		return 49;
 	if (sprintf(b, "%#llx", 0, 1) != 11 || strcmp(b, "0x100000000"))
 		return 50;
+	/* long long arguments passed straight through the variadic adapter (CALLEXT width 8) */
+	if (sprintf(b, "%lld|%d", -5000000000LL, 7) != 13 || strcmp(b, "-5000000000|7"))
+		return 51;
+	if (snprintf(b, sizeof(b), "%llu %s", 18446744073709551615ULL, "x") != 22 || strcmp(b, "18446744073709551615 x"))
+		return 52;
 	p = malloc(100);
 	q = malloc(100);
 	if (!p || !q)
