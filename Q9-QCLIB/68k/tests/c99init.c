@@ -10,7 +10,7 @@
  *              Usage: bash tests/libc68k.sh tests/c99init.c (68k)
  *                     python3 ../arm64/tests/run_qemu.py tests/c99init.c (ARM64)
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,9 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-08| 0.10| Initial version                                                          | ada
+ * 26-12-08| 0.11| Address constants in local and compound literal initializers, the last   | ada
+ *         |     | designator of a struct array element wins, double/float/long long from   |
+ *         |     | integer expressions, &a[i] of a struct with pointers                     |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -91,6 +94,20 @@ struct Ref {
 struct Ref refs[2] = { { &v1, 10 }, { &arr[3], 20 } };
 struct Ref single = { &v2, 30 };
 
+struct Pt {
+	int x;
+	int y;
+};
+
+struct Pt redo[2] = { [0] = { 1, 5 }, { 7, 8 }, [0] = { 9 } };
+double dsum = 1 + 2;
+float fprod = 2 * 3;
+double dneg = -4 * 5;
+long long lsmall = -1 + 3;
+unsigned long long usmall = 5 * 7;
+struct Ref *pref = &refs[1];
+struct Ref *ptab2[2] = { &refs[1], &refs[0] };
+
 /*-------------------------------------------------------------------------------------------------
  * Function:    falls_off
  * Description: A plain helper; main below ends without a return statement, which returns 0
@@ -127,5 +144,20 @@ int main(void)
 	printf("CASE refs %d %d %d %d %d %d\n", *refs[0].target, refs[0].tag, *refs[1].target,
 	       refs[1].tag, *single.target, single.tag);
 	printf("CASE falls %d\n", falls_off());
+	printf("CASE redo %d %d %d %d\n", redo[0].x, redo[0].y, redo[1].x, redo[1].y);
+	printf("CASE fexpr %d %d %d\n", (int)(dsum * 10.0), (int)(fprod * 10.0), (int)dneg);
+	printf("CASE qexpr %d %d %d\n", (int)lsmall, (int)(lsmall >> 32), (int)usmall);
+	printf("CASE prefs %d %d %d\n", pref == &refs[1], pref->tag, ptab2[0] == &refs[1] && ptab2[1] == &refs[0]);
+	{
+		struct Ref lr = { &v1, 40 };
+		int *la[3] = { &arr[2], &v2, arr };
+		Fn lf[2] = { thrice, twice };
+		struct Ref *cr = &(struct Ref){ &arr[3], 50 };
+		int **cp = (int *[]){ &v1, &arr[2] };
+
+		printf("CASE localaddr %d %d %d %d %d\n", *lr.target, lr.tag, *la[0], *la[1], *la[2]);
+		printf("CASE localfn %d %d\n", lf[0](4), lf[1](4));
+		printf("CASE clitaddr %d %d %d %d\n", *cr->target, cr->tag, *cp[0], *cp[1]);
+	}
 	printf("CASE done\n");
 }

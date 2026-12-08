@@ -6896,6 +6896,69 @@ static const char* tcSkipIntWord(const char* p, const char* e) {
 	return p;
 }
 /*-------------------------------------------------------------------------------------------------
+ * Function:    tcCENeeds64
+ * Description: Check whether an integer constant expression needs more than 32 bits, which the
+ *              evaluator (tcConstValue) does not have: a literal beyond 2^31 - 1, a literal with
+ *              the suffix LL, or a shift. Used for a long long initializer, which is then
+ *              reported instead of being stored with a value cut to 32 bits.
+ * Parameter:   const char* p                         start of the expression
+ *              const char* e                         end of the text
+ * Return:      int                                   1 if 64 bits may be needed
+ *-------------------------------------------------------------------------------------------------*/
+static int tcCENeeds64(const char* p, const char* e) {
+	const char* q;
+	uint32_t hi;
+	uint32_t lo;
+	while (p < e && *p != ';' && *p != ',') {
+		if ((*p == '<' || *p == '>') && p + 1 < e && p[1] == *p) return 1;
+		if (*p >= '0' && *p <= '9') {
+			q = p;
+			if (q + 1 < e && *q == '0' && (q[1] == 'x' || q[1] == 'X')) q += 2;
+			while (q < e && tcCEIdCharPlain(*q) && *q != 'u' && *q != 'U' && *q != 'l' && *q != 'L') q++;
+			tcNum64(p, q, &hi, &lo);
+			if (hi != 0u || lo > 0x7FFFFFFFu) return 1;
+			p = q;
+			while (p < e && (*p == 'u' || *p == 'U' || *p == 'l' || *p == 'L')) {
+				if ((*p == 'l' || *p == 'L') && p + 1 < e && (p[1] == 'l' || p[1] == 'L')) return 1;
+				p++;
+			}
+			continue;
+		}
+		if (tcCEIdCharPlain(*p)) {
+			while (p < e && tcCEIdCharPlain(*p)) p++;
+			continue;
+		}
+		p++;
+	}
+	return 0;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcIntToDouble
+ * Description: Convert a 32-bit integer (signed or unsigned) to the two halves of a double, for
+ *              a floating-point global with an integer constant expression ("double a = 1 + 2;").
+ *              Exact: every 32-bit integer is a double.
+ * Parameter:   int32_t v                             value
+ *              int uns                               1 if v is unsigned
+ *              uint32_t* hi                          upper half
+ *              uint32_t* lo                          lower half
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcIntToDouble(int32_t v, int uns, uint32_t* hi, uint32_t* lo) {
+	uint32_t m;
+	uint32_t f;
+	uint32_t sign = 0u;
+	int e = 31;
+	if (!uns && v < 0) { sign = 0x80000000u; m = (uint32_t)0 - (uint32_t)v; }
+	else m = (uint32_t)v;
+	*hi = 0u; *lo = 0u;
+	if (m == 0u) return;
+	while (!(m & 0x80000000u)) { m <<= 1; e--; }
+	/* m = 1.f * 2^31 now; the 31 fraction bits go to the top of the 52-bit field */
+	f = m & 0x7FFFFFFFu;
+	*hi = sign | ((uint32_t)(e + 1023) << 20) | (f >> 11);
+	*lo = f << 21;
+}
+/*-------------------------------------------------------------------------------------------------
  * Function:    tcInitIsPlainNumber
  * Description: Check whether the text of a scalar initializer is a single (possibly negative,
  *              hexadecimal or floating-point) number with suffixes: then the literal path of
@@ -7765,6 +7828,7 @@ static int tcEmitStringGlobal(const char* start, const char* end);
 #define TC_INIT_ADDR_MAX 256
 static char tcInitAddrName[256][32];
 static int tcInitAddrOff[256];
+static int tcInitAddrOffN[256];  /* pointer sizes in the offset (k+nP, tcEmitNum) */
 static int tcInitAddrCount = 0;
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcInitAddr
@@ -7782,6 +7846,7 @@ static int tcInitAddr(const char** pp, const char* end) {
 	int amp = 0;
 	int g;
 	int off = 0;
+	int offN = 0;
 	if (p < end && *p == '&') { amp = 1; p = tcSkipWs(p + 1, end); }
 	ns = p;
 	ne = tcWordEnd(p, end);
@@ -7799,11 +7864,18 @@ static int tcInitAddr(const char** pp, const char* end) {
 		p = tcSkipWs(p, end);
 		if (p >= end || *p != ']') return 0;
 		p++;
-		off = (int)idx * ((!tcIsPointer(et) && et.base == 's') ? tcStructByteSizeK[et.structId - 1] : tcElemByteSize(et));
+		/* the element size of a structure with pointers has a pointer part (k+nP) */
+		if (!tcIsPointer(et) && et.base == 's') {
+			off = (int)idx * tcStructByteSizeK[et.structId - 1];
+			offN = (int)idx * tcStructByteSizeN[et.structId - 1];
+		} else {
+			off = (int)idx * tcElemByteSize(et);
+		}
 	}
 	if (tcInitAddrCount >= TC_INIT_ADDR_MAX) return 0;
 	tcCopy(tcInitAddrName[tcInitAddrCount], ns, ne);
 	tcInitAddrOff[tcInitAddrCount] = off;
+	tcInitAddrOffN[tcInitAddrCount] = offN;
 	*pp = p;
 	return TC_INIT_ADDR0 - tcInitAddrCount++;
 }
@@ -7818,8 +7890,34 @@ static void tcPrintInitAddr(int sym) {
 	int k;
 	if (sym >= 0) { printf("__str%d", sym); return; }
 	k = TC_INIT_ADDR0 - sym;
-	if (tcInitAddrOff[k] != 0) printf("%s %d", tcInitAddrName[k], tcInitAddrOff[k]);
-	else printf("%s", tcInitAddrName[k]);
+	printf("%s", tcInitAddrName[k]);
+	if (tcInitAddrOff[k] != 0 || tcInitAddrOffN[k] != 0) {
+		printf(" ");
+		tcEmitNum(tcInitAddrOff[k], tcInitAddrOffN[k]);
+	}
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcPushInitAddr
+ * Description: Push the value of an address constant recorded by tcInitAddr at run time (local
+ *              initializers and compound literals): ADDRG for a scalar global, PUSHADDR G for an
+ *              array, PUSHFN for a function, plus the byte offset of an element.
+ * Parameter:   int sym                               syms value (<= TC_INIT_ADDR0)
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcPushInitAddr(int sym) {
+	int k = TC_INIT_ADDR0 - sym;
+	const char* nm = tcInitAddrName[k];
+	int g = tcLookupGlobal(nm, nm + strlen(nm));
+	int hasOff = tcInitAddrOff[k] != 0 || tcInitAddrOffN[k] != 0;
+	if (hasOff) {
+		printf("PUSH ");
+		tcEmitNum(tcInitAddrOff[k], tcInitAddrOffN[k]);
+		printf("\n");
+	}
+	if (g >= 0 && tcGlobalArrayLen[g] > 0) printf("PUSHADDR G %s\n", nm);
+	else if (g >= 0) printf("ADDRG %s\n", nm);
+	else printf("PUSHFN %s\n", nm);
+	if (hasOff) printf("IPADD c\n");
 }
 /* Side results of the last tcInitList call (compound literals, 2026-12-08):
    tcInitGiven[i] marks a position that received an explicit value (an
@@ -9843,6 +9941,43 @@ static const char* tcMatchBrace(const char* p, const char* end) {
 	return 0;
 }
 /*-------------------------------------------------------------------------------------------------
+ * Function:    tcStructArrayLater
+ * Description: Check whether a later element of a braced struct array list initializes element
+ *              target again ("[0] = {1}, [0] = {0}"): the last initializer wins (C99 6.7.8), so
+ *              an earlier one must not be emitted -- GINITAT data cannot be taken back.
+ * Parameter:   const char* p                         behind the "}" of the current element
+ *              const char* end                       end of the text
+ *              int pos                               position of the next element without designator
+ *              int target                            element to look for
+ * Return:      int                                   1 if a later element initializes target
+ *-------------------------------------------------------------------------------------------------*/
+static int tcStructArrayLater(const char* p, const char* end, int pos, int target) {
+	const char* r;
+	for (;;) {
+		p = tcSkipWs(p, end);
+		if (p >= end || *p != ',') return 0;
+		p = tcSkipWs(p + 1, end);
+		if (p >= end || *p == '}') return 0;
+		if (*p == '[') {
+			int32_t di;
+			p++;
+			if (!tcConstValue(&p, end, &di, 1, "array designator")) return 0;
+			p = tcSkipWs(p, end);
+			if (p >= end || *p != ']') return 0;
+			p = tcSkipWs(p + 1, end);
+			if (p >= end || *p != '=') return 0;
+			p = tcSkipWs(p + 1, end);
+			pos = (int)di;
+		}
+		if (p >= end || *p != '{') return 0;
+		r = tcMatchBrace(p, end);
+		if (r == 0) return 0;
+		if (pos == target) return 1;
+		pos++;
+		p = r + 1;
+	}
+}
+/*-------------------------------------------------------------------------------------------------
  * Function:    tcStructArrayInit
  * Description: Initializer list of a global array of structures (2026-12-08, KNOWN_BUGS 16):
  *              "{ {..}, [3] = {..}, .. }" with one braced list per element (field designators
@@ -9912,7 +10047,8 @@ static int tcStructArrayInit(const char* p, const char* end, int ssid, const cha
 			if (n == -5) { tcErrAt(start); fprintf(stderr, "array designator in struct initializer\n"); actionErrors++; return -1; }
 			if (n == -4) { tcErrAt(start); fprintf(stderr, "nested initializer list is not supported for a struct in this version\n"); actionErrors++; return -1; }
 			if (n < 0) { tcErrAt(start); fprintf(stderr, "bad struct initializer\n"); actionErrors++; return -1; }
-			if (!tcEmitStructInit(name, ssid, pos, n, vals, syms, start)) return -1;
+			if (!tcStructArrayLater(r + 1, end, pos + 1, pos) &&
+			    !tcEmitStructInit(name, ssid, pos, n, vals, syms, start)) return -1;
 		}
 		pos++;
 		if (pos > maxCount) maxCount = pos;
@@ -10205,6 +10341,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	char ptrAddrSym[32];  /* target of an address-constant initializer (&v, &t[i], t, f) */
 	int ptrAddrSet = 0;
 	int ptrAddrOff = 0;   /* byte offset into the target (&t[i]) */
+	int ptrAddrOffN = 0;  /* pointer sizes in that offset (element with pointers, k+nP) */
 	int rowLen = 1;
 	int dimI;
 	/* Initializer on a global double: the value goes into the data as a BIT
@@ -10553,18 +10690,32 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 					p++;
 					esize = (!tcIsPointer(et) && et.base == 's') ? tcStructByteSizeK[et.structId - 1] : tcElemByteSize(et);
 					ptrAddrOff = idx * esize;
+					if (!tcIsPointer(et) && et.base == 's') ptrAddrOffN = idx * tcStructByteSizeN[et.structId - 1];
 				}
 			}
 			if (ptrAddrSet) value = 0;
 			else if (!type.pointers && (type.base == 'b' || type.base == 'B') && p + 4 <= end && p[0] == 't') value = 1;
-			else if (ptrStrSym < 0 && !tcIsDouble(type) && p < end && *p != '{' && !tcInitIsPlainNumber(p, end)) {
+			else if (ptrStrSym < 0 && p < end && *p != '{' && !tcInitIsPlainNumber(p, end)) {
 				/* An integer constant expression ("1 << 4", "A + 1", 'x', sizeof(int),
-				   2026-12-08); 32 bits wide, a 64-bit target gets it widened. */
+				   2026-12-08); 32 bits wide, a 64-bit target gets it widened. The evaluator
+				   has no 64 bits: a long long expression that may need them is reported
+				   instead of being cut. A double or float gets the converted value. */
 				int32_t cv;
+				if (!type.pointers && TC_IS_QUAD(type.base) && tcCENeeds64(p, end)) {
+					tcErrAt(start);
+					fprintf(stderr, "constant expression with more than 32 bits as a long long initializer is not supported in this version\n");
+					actionErrors++;
+					return;
+				}
 				if (!tcConstValue(&p, end, &cv, 0, "initializer")) return;
-				value = cv;
-				exprInit = 1;
-				exprUns = tcCEUns;
+				if (tcIsDouble(type)) {
+					tcIntToDouble(cv, tcCEUns, &dblHi, &dblLo);
+					hasDbl = 1;
+				} else {
+					value = cv;
+					exprInit = 1;
+					exprUns = tcCEUns;
+				}
 			}
 			else {
 				const char* dot;
@@ -10765,7 +10916,11 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	printf("GLOBAL %s %d %c %d\n", name, (int)value, tcTypeTag(type), isStatic);
 	if (ptrStrSym >= 0) printf("GINITADDR %s 0 __str%d\n", name, ptrStrSym);
 	if (ptrAddrSet) {
-		if (ptrAddrOff != 0) printf("GINITADDR %s 0 %s %d\n", name, ptrAddrSym, ptrAddrOff);
+		if (ptrAddrOff != 0 || ptrAddrOffN != 0) {
+			printf("GINITADDR %s 0 %s ", name, ptrAddrSym);
+			tcEmitNum(ptrAddrOff, ptrAddrOffN);
+			printf("\n");
+		}
 		else printf("GINITADDR %s 0 %s\n", name, ptrAddrSym);
 	}
 }
@@ -10933,6 +11088,7 @@ ROUTINE C tc_varinit
  *-------------------------------------------------------------------------------------------------*/
 void tc_varinit(const char* start, const char* end) {
 	int slot = (tcVarInitSlot >= 0) ? tcVarInitSlot : (tcLocalCount - 1), count, i; int32_t values[256];
+	int asyms[256];
 	tcVarInitSlot = -1;
 	if (slot >= 0 && tcLocalArrayLen[slot]) {
 		/* String literal as an array initializer (char msg[6] = "hello";):
@@ -10941,7 +11097,8 @@ void tc_varinit(const char* start, const char* end) {
 		   NOT passed through tcInitList again (which wrongly reported "no
 		   '{'"). */
 		{ const char* q = start; while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++; if (q < end && *q == '"') return; }
-		count = tcInitList(start, end, values, 0, 256, 0, -1);
+		/* A pointer array may hold address constants (2026-12-08): "int *t[2] = { &a, &b };". */
+		count = tcInitList(start, end, values, tcIsPointer(tcLocalTypes[slot]) ? asyms : 0, 256, 0, -1);
 		/* Tell the return values apart instead of reporting everything as "bad
 		   or oversized": -3 means a string literal in the list, -4 a nesting,
 		   and "too many values" is something else again. Until 2026-09-15 all
@@ -10951,8 +11108,19 @@ void tc_varinit(const char* start, const char* end) {
 		if (count == -4) { actionErrors++; tcErrAt(start); fprintf(stderr, "nested initializer list is only supported for a global in this version\n"); return; }
 		if (count < 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "malformed array initializer\n"); return; }
 		if (count > tcLocalArrayLen[slot]) { actionErrors++; tcErrAt(start); fprintf(stderr, "too many values in array initializer (array holds %d)\n", tcLocalArrayLen[slot]); return; }
+		if (tcIsPointer(tcLocalTypes[slot])) {
+			for (i = 0; i < count; i++) {
+				if (asyms[i] >= 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "string literal in an initializer list is only supported for a global in this version\n"); return; }
+			}
+		}
 		for (i = 0; i < tcLocalArrayLen[slot]; i++) {
 			int32_t v = (i < count) ? values[i] : 0;
+			if (tcIsPointer(tcLocalTypes[slot]) && i < count && asyms[i] <= TC_INIT_ADDR0) {
+				printf("PUSH %d\n", i);
+				tcPushInitAddr(asyms[i]);
+				printf("STOREIDX L %d %c\n", slot, tcTypeTag(tcLocalTypes[slot]));
+				continue;
+			}
 			printf("PUSH %d\nPUSH %d\nSTOREIDX L %d %c\n", i, (int)tcTruncInit(tcLocalTypes[slot], v), slot, tcTypeTag(tcLocalTypes[slot]));
 		}
 		return;
@@ -11015,13 +11183,15 @@ void tc_varinit(const char* start, const char* end) {
 					}
 					{ printf("PUSH "); tcEmitFieldOffset(lsid, li); printf("\n"); }
 					printf("PUSHADDR L %d\nIPADD c\n", slot);
-					if (li < lcount && lsyms[li] >= 0) {
-						if (!tcIsPointer(lft)) {
+					if (li < lcount && lsyms[li] != -1) {
+						if (!tcIsPointer(lft) && !tcIsFnPtr(lft)) {
 							actionErrors++; tcErrAt(start);
-							fprintf(stderr, "string literal in struct initializer requires a pointer field\n");
+							fprintf(stderr, "%s in struct initializer requires a pointer field\n",
+							        lsyms[li] >= 0 ? "string literal" : "address constant");
 							return;
 						}
-						printf("PUSHADDR G __str%d\n", lsyms[li]);
+						if (lsyms[li] >= 0) printf("PUSHADDR G __str%d\n", lsyms[li]);
+						else tcPushInitAddr(lsyms[li]);
 					} else {
 						int32_t lv = (li < lcount) ? values[li] : 0;
 						printf("PUSH %d\n", (int)tcTruncInit(lft, lv));
@@ -16486,29 +16656,6 @@ static void tcClitPushValue(TCType t, int pos, int32_t v) {
 	}
 }
 /*-------------------------------------------------------------------------------------------------
- * Function:    tcClitHasAddr
- * Description: Report an address constant ("&v", an array or a function name) in the initializer
- *              list of a compound literal: not supported there yet, and without this check it
- *              would silently be stored as zero.
- * Parameter:   const char* start                     start of the compound literal (diagnostic)
- *              const int* syms                       symbol numbers of the list, or 0
- *              int count                             number of list positions
- * Return:      int                                   1 if an address constant was reported
- *-------------------------------------------------------------------------------------------------*/
-static int tcClitHasAddr(const char* start, const int* syms, int count) {
-	int i;
-	if (!syms) return 0;
-	for (i = 0; i < count && i < TC_INIT_SIDE; i++) {
-		if (syms[i] <= TC_INIT_ADDR0) {
-			actionErrors++; tcErrAt(start);
-			fprintf(stderr, "address constant in a compound literal is not supported in this version\n");
-			tcTypePush(tcBadType());
-			return 1;
-		}
-	}
-	return 0;
-}
-/*-------------------------------------------------------------------------------------------------
  * Function:    tcEmitClitZero
  * Description: Clear the buffer of a struct compound literal (C99 6.7.8: members without an
  *              initializer are zero). A pointer-free size up to 64 bytes is cleared unrolled in
@@ -16639,7 +16786,6 @@ void tc_compoundlit(const char* start, const char* end) {
 		tcInitAllowFloat = 1;
 		lcount = tcInitList(initStart, end, values, syms, 256, 0, sid);
 		tcInitAllowFloat = 0;
-		if (tcClitHasAddr(start, syms, lcount)) return;
 		if (lcount == -6) { actionErrors++; tcErrAt(start); fprintf(stderr, "unknown field in struct initializer\n"); tcTypePush(tcBadType()); return; }
 		if (lcount == -5) { actionErrors++; tcErrAt(start); fprintf(stderr, "array designator in struct initializer\n"); tcTypePush(tcBadType()); return; }
 		if (lcount == -4) { actionErrors++; tcErrAt(start); fprintf(stderr, "nested initializer list is not supported for a struct in this version\n"); tcTypePush(tcBadType()); return; }
@@ -16682,14 +16828,16 @@ void tc_compoundlit(const char* start, const char* end) {
 				fprintf(stderr, "array field in an initializer list is not supported in this version\n");
 				tcTypePush(tcBadType()); return;
 			}
-			if (syms[li] >= 0 && !tcIsPointer(lft)) {
+			if (syms[li] != -1 && !tcIsPointer(lft) && !tcIsFnPtr(lft)) {
 				actionErrors++; tcErrAt(start);
-				fprintf(stderr, "string literal in struct initializer requires a pointer field\n");
+				fprintf(stderr, "%s in struct initializer requires a pointer field\n",
+				        syms[li] >= 0 ? "string literal" : "address constant");
 				tcTypePush(tcBadType()); return;
 			}
 			printf("PUSH "); tcEmitFieldOffset(sid, li); printf("\n");
 			printf("PUSHADDR L %d\nIPADD c\n", slot);
 			if (syms[li] >= 0) printf("PUSHADDR G __str%d\n", syms[li]);
+			else if (syms[li] <= TC_INIT_ADDR0) tcPushInitAddr(syms[li]);
 			else tcClitPushValue(lft, li, values[li]);
 			if (tcStructFieldBitWidth[sid][li] > 0)
 				printf("BFSTORE %d %d %d\n", tcStructFieldBitOffset[sid][li], tcStructFieldBitWidth[sid][li],
@@ -16714,7 +16862,6 @@ void tc_compoundlit(const char* start, const char* end) {
 		tcInitAllowFloat = 1;
 		count = tcInitList(initStart, end, values, tcIsPointer(target) ? syms : 0, 256, 0, -1);
 		tcInitAllowFloat = 0;
-		if (tcIsPointer(target) && tcClitHasAddr(start, syms, count)) return;
 		if (count == -5) { actionErrors++; tcErrAt(start); fprintf(stderr, "field designator in non-struct initializer\n"); tcTypePush(tcBadType()); return; }
 		if (count == -4) { actionErrors++; tcErrAt(start); fprintf(stderr, "nested initializer list is not supported in compound literal in this version\n"); tcTypePush(tcBadType()); return; }
 		if (count == -3) { actionErrors++; tcErrAt(start); fprintf(stderr, "string literal in initializer list requires a pointer array\n"); tcTypePush(tcBadType()); return; }
@@ -16753,7 +16900,9 @@ void tc_compoundlit(const char* start, const char* end) {
 		printf("LARRAY %d %c %d\n", slot, tcTypeTag(target), arrLen);
 		for (i = 0; i < arrLen; i++) {
 			printf("PUSH %d\n", i);
-			if (tcIsPointer(target) && i < count && syms[i] >= 0) {
+			if (tcIsPointer(target) && i < count && syms[i] <= TC_INIT_ADDR0) {
+				tcPushInitAddr(syms[i]);
+			} else if (tcIsPointer(target) && i < count && syms[i] >= 0) {
 				printf("PUSHADDR G __str%d\n", syms[i]);
 			} else {
 				tcClitPushValue(target, i < count ? i : -1, i < count ? values[i] : 0);
@@ -16771,13 +16920,14 @@ void tc_compoundlit(const char* start, const char* end) {
 		tcInitAllowFloat = 1;
 		count = tcInitList(initStart, end, values, tcIsPointer(target) ? syms : 0, 256, 0, -1);
 		tcInitAllowFloat = 0;
-		if (tcIsPointer(target) && tcClitHasAddr(start, syms, count)) return;
 		if (count == -5) { actionErrors++; tcErrAt(start); fprintf(stderr, "field designator in non-struct initializer\n"); tcTypePush(tcBadType()); return; }
 		if (count == -4) { actionErrors++; tcErrAt(start); fprintf(stderr, "nested initializer list is not supported for a scalar\n"); tcTypePush(tcBadType()); return; }
 		if (count == -3) { actionErrors++; tcErrAt(start); fprintf(stderr, "string literal in scalar compound literal requires a pointer type\n"); tcTypePush(tcBadType()); return; }
 		if (count < 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "malformed scalar compound literal\n"); tcTypePush(tcBadType()); return; }
 		if (count > 1) { actionErrors++; tcErrAt(start); fprintf(stderr, "too many values in scalar compound literal\n"); tcTypePush(tcBadType()); return; }
-		if (count == 1 && tcIsPointer(target) && syms[0] >= 0) {
+		if (count == 1 && tcIsPointer(target) && syms[0] <= TC_INIT_ADDR0) {
+			tcPushInitAddr(syms[0]);
+		} else if (count == 1 && tcIsPointer(target) && syms[0] >= 0) {
 			printf("PUSHADDR G __str%d\n", syms[0]);
 		} else {
 			tcClitPushValue(target, count == 1 ? 0 : -1, count == 1 ? values[0] : 0);
