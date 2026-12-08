@@ -5,7 +5,7 @@
  *              native assembler syntax and writes a relocatable object file in the ROF format.
  *              Usage: qr68 [options] <input.a> <output.r>
  * Owner:       afoe / cla
- * Version:     0.31
+ * Version:     0.32
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,6 +17,8 @@
  * 26-09-11| 0.20| English source header format                                             | cla
  * 26-11-30| 0.30| Migration: English, neutral wording, headers                             | cla
  * 26-12-05| 0.31| Stream source files and allocate output blocks on demand                  | luc
+ * 26-12-08| 0.32| Host PENT 65536, SYM 65536 (hashes 8192/16384): self-compiling qcir      | ada
+ *         |     | needs more after the C99 work                                            |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -116,17 +118,20 @@ extern void exit(int code);
 #define QR_REF      65536
 #define QR_MACTEXT 131072
 #else
+/* PENT and POOLHASH raised to the target values on 2026-12-08: the self-compilation of
+   qcir (qcc_p.c) passed 32768 names after the C99 work. Host only. */
 #define QR_POOL   2097152
-#define QR_POOLHASH  4096
-#define QR_PENT     32768
+#define QR_POOLHASH  8192
+#define QR_PENT     65536
 /* Increased from 16 to 32 MiB on 2026-09-07: building QCC as a 68k module
    produces a 20.7 MiB assembly source (277,744 lines), the largest source
    currently passed through qr68. Target sizes below remain unchanged. */
 #define QR_SRC   33554432
 /* Raised from 16384 to 32768 on 2026-09-27: the self-compilation of qcir
-   (qcc_p.c) needs 21399 symbols. Host only. */
-#define QR_SYM      32768
-#define QR_SYMHASH   8192
+   (qcc_p.c) needs 21399 symbols. Raised to 65536 (hash 16384) on 2026-12-08: after
+   the C99 work it passed 32768. Host only. */
+#define QR_SYM      65536
+#define QR_SYMHASH  16384
 #define QR_CODE  16777216
 #define QR_IDATA  8388608
 #define QR_REF      65536

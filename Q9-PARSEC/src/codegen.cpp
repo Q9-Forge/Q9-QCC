@@ -8,7 +8,7 @@
 //              options and repetitions save and restore the input position on failure, so the
 //              generated code has no committed boundary of the flat table.
 // Owner:       afoe / cla
-// Version:     1.81
+// Version:     1.82
 //
 // This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 //
@@ -31,6 +31,8 @@
 //         |     | the furthest point reached (#line markers honoured) and the text there  |
 // 26-12-05| 1.81| Buffered output of generated parsers with int32_t/uint32_t instead of    | cla
 //         |     | long (CODING_RULES 4); %l is skipped                                     |
+// 26-12-08| 1.82| Input of any size: the buffer grows instead of cutting the input at      | ada
+//         |     | 512 KB without a message                                                 |
 //---------+-----+--------------------------------------------------------------------------+------
 #include <stdio.h>
 #include <string.h>
@@ -1521,12 +1523,16 @@ int genParserC(const char* path) {
 		fprintf(fp, "\treturn 0;\n}\n\n");
 	}
 	sanitizeName(rules[0].name, cName);
-	fprintf(fp, "#define INPUT_FILE_MAX 524288\n");
+	/* The input buffer starts at 512 KB and doubles while the file is not read completely
+	   (2026-12-08). A fixed 512 KB cut the input without a message: the self-translation of
+	   qcir (588 KB after preprocessing) ended with "syntax error at end of input" in the
+	   middle of the file. */
+	fprintf(fp, "#define INPUT_FILE_CHUNK 524288\n");
 	fprintf(fp, "static char* inputFileBuf;\n\n");
 	/* `char**` avoids the parameter-array spelling in the self-hosting
 	   frontend; it has the same ABI as `char* argv[]`. */
 	fprintf(fp, "int main(int argc, char** argv) {\n");
-	fprintf(fp, "\tFILE* inputFile; size_t inputLen;\n");
+	fprintf(fp, "\tFILE* inputFile; size_t inputLen; size_t inputCap; size_t inputGot; char* inputGrow;\n");
 	fprintf(fp, "\tif (argc < 2) { fprintf(stderr, \"usage: %%s <input>\\n\", argv[0]); return 2; }\n");
 	/* `*argv[1]` is equivalent to argv[1][0], but keeps the generated
 	   bootstrap driver within QCC's single-level pointer-index subset. */
@@ -1541,9 +1547,18 @@ int genParserC(const char* path) {
 	fprintf(fp, "can't open %%s\\n");
 	fputc(34, fp);
 	fprintf(fp, ", argv[1] + 1); return 2; }\n");
-	fprintf(fp, "\t\tinputFileBuf = realloc(0, INPUT_FILE_MAX);\n");
+	fprintf(fp, "\t\tinputCap = INPUT_FILE_CHUNK;\n");
+	fprintf(fp, "\t\tinputFileBuf = realloc(0, inputCap);\n");
 	fprintf(fp, "\t\tif (!inputFileBuf) { fclose(inputFile); fprintf(stderr, \"out of memory\\n\"); return 2; }\n");
-	fprintf(fp, "\t\tinputLen = fread(inputFileBuf, 1, INPUT_FILE_MAX - 1, inputFile);\n");
+	fprintf(fp, "\t\tinputLen = 0;\n");
+	fprintf(fp, "\t\tfor (;;) {\n");
+	fprintf(fp, "\t\t\tinputGot = fread(inputFileBuf + inputLen, 1, inputCap - 1 - inputLen, inputFile);\n");
+	fprintf(fp, "\t\t\tinputLen = inputLen + inputGot;\n");
+	fprintf(fp, "\t\t\tif (inputLen < inputCap - 1) break;\n");
+	fprintf(fp, "\t\t\tinputGrow = realloc(inputFileBuf, inputCap * 2);\n");
+	fprintf(fp, "\t\t\tif (!inputGrow) { fclose(inputFile); fprintf(stderr, \"out of memory\\n\"); return 2; }\n");
+	fprintf(fp, "\t\t\tinputFileBuf = inputGrow; inputCap = inputCap * 2;\n");
+	fprintf(fp, "\t\t}\n");
 	fprintf(fp, "\t\tfclose(inputFile); inputFileBuf[inputLen] = '\\0'; p = inputFileBuf;\n");
 	fprintf(fp, "\t} else p = argv[1];\n");
 	/* Both branches above set p; one assignment here covers both file and

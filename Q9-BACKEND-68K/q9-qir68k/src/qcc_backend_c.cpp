@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.77
+ * Version:     0.78
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -58,6 +58,7 @@
  *         |     | D2UQ; D2Q over the full 64-bit range (16-bit pieces, emitD2QSplit)       |
  * 26-12-08| 0.77| GINITADDR with a byte offset and function targets; GINITADDRAT (pointer  | ada
  *         |     | fields in structure byte blocks, emitted as dc.b/dc.l in the vsect)      |
+ * 26-12-08| 0.78| MAX_GLOBALS 5120: self-hosting needs 3453 globals after the C99 work     | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -125,8 +126,11 @@
    TC_MAX_CTRL). Price: the global table is a static array of a good 100
    bytes per entry, so the increase costs about 110 KB in the backend module
    -- acceptable next to the 16 MB of the Q9, and far away from the 16.8 MB
-   at which the old init[]-in-the-global-array design had failed. */
-#define MAX_GLOBALS     3072
+   at which the old init[]-in-the-global-array design had failed.
+   Raised from 3072 to 5120 on 2026-12-08: after the C99 work the self-hosting
+   build needs 3453 (measured), again mostly string literals; about 200 KB more.
+   GLOBAL_HASH_SIZE stays above the limit. */
+#define MAX_GLOBALS     5120
 #define GLOBAL_HASH_SIZE 8192
 #define MAX_ARRAY_LEN   4096
 

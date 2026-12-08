@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.70
+ * Version:     0.71
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -72,6 +72,11 @@
  *         |     | signed/unsigned long long                                                |
  * 26-12-08| 0.70| C99 initializers: constant expressions, address constants, arrays of     | ada
  *         |     | structures, GINITADDRAT; enums: trailing comma, no tag, constant values  |
+ * 26-12-08| 0.71| Function pointers as global variables and structure fields (KNOWN_BUGS   | ada
+ *         |     | 2, 3); member access on a parenthesized expression "((T *)p)->a",        |
+ *         |     | also as an assignment target (KNOWN_BUGS 10)                             |
+ *         |     | sizeof(const T) (KNOWN_BUGS 21); offsetof(type, member) (KNOWN_BUGS 18)  |
+ *         |     | comma operator as a statement (KNOWN_BUGS 1)                             |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -284,7 +289,12 @@ structName  = ident .
    only affects fields: tc_fieldconst sets it, the declarators of the line
    consume it ("const int a, b;" hits both), and tc_fieldconstend clears it
    after the whole structField line. tcPendingConst stays untouched. */
-structField = [ fieldConstKw ] [ volatileKw ] type structDeclarator { "," structDeclarator } ";" .
+structField = fnPtrField | [ fieldConstKw ] [ volatileKw ] type structDeclarator { "," structDeclarator } ";" .
+/* FUNCTION POINTER AS A STRUCTURE FIELD (2026-12-08, KNOWN_BUGS 3):
+   "struct S { int (*fp)(int); };". tc_fnptrfield builds the signature and creates the field
+   through tc_structfield, as a field of a function pointer typedef. */
+fnPtrField     = { castQualKw } type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrFieldName ")" fnPtrParams ";" .
+fnPtrFieldName = ident .
 fieldConstKw = "const" .
 /* Second dimension ("char args[6][64];"). An access "x.args[i]" then
    yields the POINTER to row i (base + i*row length), not an element -- see
@@ -386,7 +396,15 @@ typedefTargetName = ident .
    since "extern" is an unambiguous first token.
    An array dimension is allowed (2026-12-01): "extern unsigned long T[];"
    names the array of another file, see tc_externglobaldecl. */
-globalDecl       = externGlobalDecl | plainGlobalDecl .
+globalDecl       = externGlobalDecl | fnPtrGlobalDecl | plainGlobalDecl .
+/* FUNCTION POINTER AS A GLOBAL VARIABLE (2026-12-08, KNOWN_BUGS 2): "int (*gfp)(int);",
+   "static int (*tab)(int) = twice;". The same form as fnPtrVarDecl, plus "static" and an
+   initializer. tc_fnptrglobal registers the signature as a hidden typedef and hands the
+   declaration to the ordinary global path, so initializers and "static" work as for a
+   typedef name. It comes before plainGlobalDecl, which would fail at the pointer
+   parenthesis. */
+fnPtrGlobalDecl  = [ staticKw ] { castQualKw } type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrGlobalName ")" fnPtrParams [ "=" globalInit ] ";" .
+fnPtrGlobalName  = ident .
 /* "extern const T x;" (2026-12-01): retConstKw instead of constKw, because
    tc_const would leave tcPendingConst set for the next local; the raw-text
    action reads the qualifier itself. */
@@ -643,6 +661,7 @@ unlabeledStmt = ifStmt
           | callStmt
           | incDecStmt
           | assignStmt
+          | commaStmt
           | fnPtrVarDecl
           | staticVarDecl
           | varDecl .
@@ -654,7 +673,7 @@ unlabeledStmt = ifStmt
    The signature is registered as for the typedef; the variable itself is
    created by the same routine as every other local (tc_local), so that slot
    allocation, const handling and call checking apply unchanged. */
-fnPtrVarDecl = type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrVarName ")" fnPtrParams ";" .
+fnPtrVarDecl = { castQualKw } type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrVarName ")" fnPtrParams ";" .
 fnPtrVarName = ident .
 
 /* "static" local variables: a constant initializer (globalValue, the same
@@ -902,6 +921,12 @@ forComma  = "," .
 forCond   = expr .
 forStep   = forStepItem { forComma forStepItem } .
 forStepItem = target assignop expr | postIncDec | preIncDec .
+/* COMMA OPERATOR AS A STATEMENT (2026-12-08, KNOWN_BUGS 1): "i = 1, j = 2;", "i++, j--;".
+   The items of the for header (forStepItem, action tc_forstep) with a ";" at the end. It
+   stands AFTER assignStmt in unlabeledStmt and is tried only when assignStmt failed, so
+   assignStmt and its actions stay exactly as they are (an earlier attempt that changed
+   them broke the self-hosted compiler, see KNOWN_BUGS). */
+commaStmt = forStepItem forComma forStepItem { forComma forStepItem } ";" .
 forBody   = statement .
 
 doStmt    = doKw doBody doWhileTok "(" doCond ")" doClose .
@@ -987,12 +1012,13 @@ mulop     = "*" | "/" | "%" .
    keyword -- no side effect on other forms as there (see the comment at
    posFactor below). */
 factor    = sizeofExpr
+          | offsetofExpr
           | vaArgExpr
           | compoundLit [ postfixIndex ] [ callMember ]
           | castExpr
           | preIncDec
           | postIncDec
-          | parenOpen commaExpr parenClose [ postfixIndex ]
+          | parenOpen commaExpr parenClose [ postfixIndex ] [ callMember ]
           | call [ postfixIndex ] [ callMember ]
           | indirectCall
           | boolLit
@@ -1117,7 +1143,16 @@ sizeofExpr = "sizeof" ( "(" sizeofArg ")" | sizeofPostfix | sizeofVarName ) .
 /* "sizeof x" WITHOUT parentheses (2026-09-16) is valid in C89 and failed
    silently. Only the variable form -- "sizeof int" without parentheses
    does not exist in C; a type name always needs them. */
-sizeofArg  = sizeofType | sizeofPostfix | sizeofVarName | sizeofStringLit .
+sizeofArg  = sizeofType | sizeofQualName | sizeofPostfix | sizeofVarName | sizeofStringLit .
+/* "sizeof(const T)" with a typedef name (2026-12-08, KNOWN_BUGS 21): the qualifier has no
+   effect on the size; sizeofVarName reads the name. */
+sizeofQualName = castQualKw { castQualKw } sizeofVarName .
+/* offsetof(type, member) (2026-12-08, KNOWN_BUGS 18): built in, like sizeof, because the
+   usual macro "((size_t)&((T *)0)->m)" needs a constant address computation. The member may
+   be a chain "a.b" through embedded structures; the result is the constant k+nP. */
+offsetofExpr   = "offsetof" "(" offsetofType "," ident { "." ident } ")" .
+offsetofType   = offsetofTag ident | ident .
+offsetofTag    = "struct" | "union" .
 sizeofPostfix = { "*" } ident sizeofSuffix { sizeofSuffix } .
 sizeofSuffix  = "->" ident | "." ident | "[" ceCond "]" .
 /* REAL BUG FOUND + FIXED (2026-09-01, measured): sizeofType used to go
@@ -1131,7 +1166,7 @@ sizeofSuffix  = "->" ident | "." ident | "[" ceCond "]" .
    identifier goes to sizeofVarName, which resolves variable AND typedef
    names; sizeof(ActionLogEntry) thus stays possible (the bootstrap needs
    exactly that). */
-sizeofType = sizeofBaseType pointerDecl .
+sizeofType = { castQualKw } sizeofBaseType pointerDecl .
 /* ADDENDUM 2026-09-09 -- "short" added (see type/unsignedInt further
    down): the same extension, so that sizeof(short)/sizeof(unsigned short)
    do not bypass this separate copy of the type list.
@@ -1166,13 +1201,14 @@ castQualKw = "const" | "volatile" .
    name in parentheses, it does NOT automatically belong here as well, but
    only after a deliberate check as for posFactor. */
 castOperand = sizeofExpr
+          | offsetofExpr
           | vaArgExpr
           | compoundLit [ postfixIndex ] [ callMember ]
           | castExpr
           | negFactor
           | preIncDec
           | postIncDec
-          | parenOpen commaExpr parenClose
+          | parenOpen commaExpr parenClose [ callMember ]
           | call [ postfixIndex ] [ callMember ]
           | indirectCall
           | boolLit
@@ -1219,7 +1255,11 @@ indCallOpen  = "(" .
 argList   = [ arg { "," arg } ] .
 arg       = expr .
 
-target    = directTarget | indirectTarget .
+target    = directTarget | indirectTarget | parenTarget .
+/* MEMBER OF A PARENTHESIZED EXPRESSION AS A TARGET (2026-12-08, KNOWN_BUGS 10):
+   "((struct S *)p)->a = 1;", "(*q).a = 1;". tc_parentarget turns the struct pointer
+   (or the address of the struct value) into the address of the field. */
+parenTarget = parenOpen commaExpr parenClose member .
 /* A repeated index reference to the same rule covers "arr[i][j][k]..."
    (any number of CONSECUTIVE, not nested bracket pairs) -- no grammar or
    action addition needed, ACTION AFTER index simply fires once per bracket
