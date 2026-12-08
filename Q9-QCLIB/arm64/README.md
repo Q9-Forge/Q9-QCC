@@ -13,7 +13,8 @@ The bounded formatters return the full output length and terminate every nonzero
 `hh` and `h` narrow the value. `va_copy` (`stdarg.h`) copies the 32-byte block into a free one
 of 16 copy blocks of the library (`q9_va_copy`); `va_end` (`q9_va_end`) releases it again. At
 most 16 copies can be live at once; one more stops the program instead of reusing a live block.
-`strtoll` and `llabs` come from `../common/stdlib.c`.
+`strtoll`, `strtoull` and `llabs` come from `../common/stdlib.c`; `unsigned long` is unsigned
+in comparisons, division and shifts since 2026-12-08 (KNOWN_BUGS 20).
 Test against the host libc under QEMU: `python3 tests/run_qemu.py tests/snprintf.c
 ../68k/tests/c99.c` (`Q9_FORGE_ROOT` names the workspace with Q9-OS and DriveWire).
 Rebuild the library after every change of the data model or the calling convention in QCC.

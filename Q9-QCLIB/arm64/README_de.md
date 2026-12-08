@@ -13,8 +13,9 @@ Die begrenzten Formatierer liefern die vollständige Ausgabelänge und terminier
 mit positiver Größe. `hh` und `h` kürzen den Wert. `va_copy` (`stdarg.h`) kopiert den
 32-Byte-Block in einen freien von 16 Kopierblöcken der Bibliothek (`q9_va_copy`); `va_end`
 (`q9_va_end`) gibt ihn wieder frei. Höchstens 16 Kopien können gleichzeitig in Gebrauch sein;
-eine weitere hält das Programm an, statt einen belegten Block wiederzuverwenden. `strtoll` und
-`llabs` kommen aus `../common/stdlib.c`.
+eine weitere hält das Programm an, statt einen belegten Block wiederzuverwenden. `strtoll`,
+`strtoull` und `llabs` kommen aus `../common/stdlib.c`; `unsigned long` rechnet seit 08.12.2026
+bei Vergleich, Division und Schieben vorzeichenlos (KNOWN_BUGS 20).
 Test gegen die Host-libc unter QEMU: `python3 tests/run_qemu.py tests/snprintf.c
 ../68k/tests/c99.c` (`Q9_FORGE_ROOT` nennt den Arbeitsbereich mit Q9-OS und DriveWire).
 Nach jeder Änderung am Datenmodell oder an der Aufrufkonvention in QCC die

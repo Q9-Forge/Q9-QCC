@@ -3,12 +3,12 @@
  *
  * Description: Compare the C99 additions of the library on the host and the Q9 68k runtime:
  *              strtoll (bases, signs, end pointer, overflow clamp and ERANGE), llabs, the
- *              printf length modifiers hh, h, z, t, ll and j, and va_copy. The source also runs
- *              on ARM64.
+ *              printf length modifiers hh, h, z, t, ll and j, va_copy, strtoull and unsigned long
+ *              long arithmetic. The source also runs on ARM64.
  *              Usage: bash tests/libc68k.sh tests/c99.c (68k)
  *                     python3 ../arm64/tests/run_qemu.py tests/c99.c (ARM64)
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.13
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,9 @@
  * 26-12-07| 0.10| Initial version                                                          | ada
  * 26-12-08| 0.11| "0x" without a hex digit, %ju/%jx/%jo, a va_copy that stays live while   | ada
  *         |     | 20 more copies are made and ended                                        |
+ * 26-12-08| 0.12| strtoull, ULLONG_MAX, unsigned long long operations, %lld/%llu passed    | ada
+ *         |     | straight to printf (package 2)                                           |
+ * 26-12-08| 0.13| Conditional expression with long long and unsigned long long branches   | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -27,6 +30,7 @@
 #include <string.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <limits.h>
 #include <stdint.h>
 
 /* A long long argument in the "..." part of an extern call is not passed correctly by QCC on
@@ -90,6 +94,27 @@ static void check_strtoll(const char *tag, const char *s, int base)
 	hi = (unsigned int)(v >> 32);
 	lo = (unsigned int)(v & 4294967295LL);
 	printf("CASE %s %08x%08x end %d range %d\n", tag, hi, lo, (int)(end - (char *)s), range);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    check_strtoull
+ * Description: Convert one string with strtoull and print value, end offset and ERANGE.
+ * Parameter:   const char *tag                       case name
+ *              const char *s                         input
+ *              int base                              base
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void check_strtoull(const char *tag, const char *s, int base)
+{
+	char *end;
+	unsigned long long v;
+	int range;
+
+	errno = 0;
+	end = (char *)0;
+	v = strtoull(s, &end, base);
+	range = errno == ERANGE;
+	printf("CASE %s %llu end %d range %d\n", tag, v, (int)(end - (char *)s), range);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -232,6 +257,29 @@ int main(void)
 	n = snprintf(buf, sizeof(buf), "%ju|%jx|%jo|%u", (uintmax_t)42, (uintmax_t)255, (uintmax_t)8, 7);
 	printf("CASE ju %d [%s]\n", n, buf);
 	printf("CASE va_copy %d\n", sum_twice(4, 1, 2, 3, 4));
+
+	/* unsigned long long and long long passed straight to printf */
+	check_strtoull("ull_max", "18446744073709551615", 10);
+	check_strtoull("ull_over", "18446744073709551616", 10);
+	check_strtoull("ull_hex", "0xFFFFFFFFFFFFFFFE", 16);
+	check_strtoull("ull_neg", "-1", 10);
+	check_strtoull("ull_none", "x", 10);
+	printf("CASE ullmax %llu %llx %d\n", ULLONG_MAX, (unsigned long long)UINT64_MAX, ULLONG_MAX > 5);
+	printf("CASE lldirect %lld|%llu|%d|%lli\n", -1234567890123LL, 5000000000ULL, 42, LLONG_MIN);
+	{
+		unsigned long long a;
+		unsigned int u;
+
+		a = 18446744073709551615ULL;
+		u = 4000000000U;
+		printf("CASE ullops %llu %llu %llu %d %llu\n", a / 3, a % 10, a >> 60, a > 5ULL, (unsigned long long)u);
+		{
+			long long sb;
+
+			sb = -2;
+			printf("CASE ullcond %llu %llu\n", 1 ? a : sb, 0 ? a : sb);
+		}
+	}
 	printf("CASE va_keep %d\n", copy_keep(3, 1, 2, 3));
 	printf("CASE done\n");
 	return 0;

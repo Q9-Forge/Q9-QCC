@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.41
+# Version:     0.42
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -26,6 +26,8 @@
 # 26-12-07| 0.39| C99 struct designated initializers (.field = val) smoke cases           | gud
 # 26-12-07| 0.40| C99 compound literals ((type){ ... }) and &(type){ ... } smoke cases    | gud
 # 26-12-08| 0.41| Compound literals: cast operand, double from int, bit field, union      | ada
+# 26-12-08| 0.42| unsigned long long, optional int after short/long, CALLEXT width 8 for   | ada
+#         |     | long long (smoke cases)                                                  |
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -194,6 +196,21 @@ test: $(TARGET)
 	@grep -q '^SEMERR$$' $(BUILD)/clit-str-many.ir
 	@if $(TARGET) 'int main(){ int x = (int){ 1, 2 }; return x; }' > $(BUILD)/clit-scl-many.ir 2> $(BUILD)/clit-scl-many.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/clit-scl-many.ir
+	@$(TARGET) 'unsigned long long x; unsigned int u; long long s; int main(){ x = 18446744073709551615ULL; s = u; if (x > 5) x = x / 3; x >>= 2; x = x % 7; return (int)x; }' > $(BUILD)/ullong.ir
+	@grep -q '^QCMPUGT$$' $(BUILD)/ullong.ir
+	@grep -q '^QUDIV$$' $(BUILD)/ullong.ir
+	@grep -q '^QUSHR$$' $(BUILD)/ullong.ir
+	@grep -q '^QUMOD$$' $(BUILD)/ullong.ir
+	@grep -q '^U2Q$$' $(BUILD)/ullong.ir
+	@grep -q '^PUSHQ 4294967295 4294967295$$' $(BUILD)/ullong.ir
+	@$(TARGET) 'long int a; short int b; long long int c; unsigned long long int d; signed long long e; unsigned short int f; unsigned long int g; int main(){ return sizeof(long long int) + sizeof(unsigned long long) + sizeof(short int); }' > $(BUILD)/int-words.ir
+	@grep -q '^GLOBAL a 0 i 0$$' $(BUILD)/int-words.ir
+	@grep -q '^GLOBAL b 0 h 0$$' $(BUILD)/int-words.ir
+	@grep -q '^GARRAY d q 1 0$$' $(BUILD)/int-words.ir
+	@grep -q '^PUSH 8$$' $(BUILD)/int-words.ir
+	@grep -q '^OK$$' $(BUILD)/int-words.ir
+	@$(TARGET) 'extern int printf(const char *, ...); long long v; int main(){ printf("%lld", v); return 0; }' > $(BUILD)/callext-ll.ir
+	@grep -q '^CALLEXT printf 2 1 48$$' $(BUILD)/callext-ll.ir
 	@if $(TARGET) 'int main(){ int *p = (int[]){ }; return p[0]; }' > $(BUILD)/clit-empty.ir 2> $(BUILD)/clit-empty.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/clit-empty.ir
 	@echo 'qcir smoke test: OK'

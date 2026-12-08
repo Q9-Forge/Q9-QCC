@@ -184,6 +184,35 @@ it the model is ILP32 and the IR is exactly as described above (68k, x86). In LP
   `__vr_top`, `__gr_offs`, `__vr_offs`). `VASTART` fills it, `VAARG` reads integers and pointers
   from the saved x registers, doubles (tag `d`) from the saved q registers, then from the stack.
 
+## 64-bit integers (`long long`, `unsigned long long`)
+
+A 64-bit value (tag `q`) takes eight bytes on the IR stack, like a double. `long long` and
+`unsigned long long` (C99, since 2026-12-08; in LP64 also `unsigned long`) share every load,
+store and arithmetic opcode; only the operations in the second table depend on the sign.
+
+| Opcode | Stack effect | Description |
+|---|---|---|
+| `PUSHQ <hi> <lo>` | `→ q` | 64-bit constant as two unsigned 32-bit halves |
+| `LOADQ`/`STOREQ <i>`, `LOADGQ`/`STOREGQ <name>`, `LOADIND q`/`STOREIND q` | | as the 32-bit forms |
+| `QADD` `QSUB` `QMUL` `QAND` `QOR` `QXOR` | `a, b → r` | two's complement, the same for both types |
+| `QNEG` `QNOT` | `a → r` | negation, bitwise complement |
+| `QSHL` | `a, n → r` | shift left; the count `n` is a 32-bit int |
+| `QCMPEQ` `QCMPNE` | `a, b → 0\|1` | equality |
+| `I2Q` / `I2QUNDER` | `i → q` / `i, q → q, q` | sign extension of the int on top / below a 64-bit top |
+| `Q2I` | `q → i` | low 32 bits |
+| `Q2P` / `P2Q` | | LP64 only, no-ops |
+
+| Signed (`long long`) | Unsigned (`unsigned long long`) | Description |
+|---|---|---|
+| `QDIV` `QMOD` | `QUDIV` `QUMOD` | division and remainder (signed: truncated towards 0) |
+| `QSHR` | `QUSHR` | shift right: sign or zeros shifted in |
+| `QCMPLT` `QCMPLE` `QCMPGT` `QCMPGE` | `QCMPULT` `QCMPULE` `QCMPUGT` `QCMPUGE` | order comparisons |
+| `I2Q` `I2QUNDER` | `U2Q` `U2QUNDER` | widening of a 32-bit value: `U2Q` zero-extends an `unsigned int` (before 2026-12-08 an `unsigned int` was sign-extended, KNOWN_BUGS 39) |
+| `D2Q` `Q2D` | `D2UQ` `UQ2D` | conversion from/to double, truncated towards 0 |
+
+In ILP32 a `long long` argument of `CALLEXT` has the width `8` in the width list (since
+2026-12-08; it used to be `4`, KNOWN_BUGS 38).
+
 ## See also
 
 - `Q9-PARSEC/docs/PARSEC_ARCHITECTURE.md` section 6 -- how the IR comes about, emission

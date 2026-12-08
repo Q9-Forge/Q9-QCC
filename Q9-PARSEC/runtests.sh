@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.57
+# Version:     0.58
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -42,6 +42,7 @@
 # 26-12-07| 0.55| C99 _Bool cast disambiguation after minus, dereference and address       | lucy
 # 26-12-07| 0.56| C99 for-init declaration syntax and loop scope                          | lucy
 # 26-12-07| 0.57| C99 flexible array member layout, access and diagnostics                | lucy
+# 26-12-08| 0.58| unsigned long long and optional int after short/long through qccvm       | ada
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -1210,6 +1211,18 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 7000000000'
 		tc_check 'int main(){ int x; x=sizeof(long long); putint(x); }' '8'
 		tc_check 'int main(){ int x; x=(int)(long long)12345; putint(x); }' '12345'
+		# unsigned long long (C99, 2026-12-08): unsigned comparison, division, remainder and
+		# right shift; unsigned int widens with zero extension (KNOWN_BUGS 39).
+		tc_check 'unsigned long long x; int main(){ x = 0; x = x - 1; putint(x > 5); x = x / 3; putint((int)(x >> 60)); x = 18446744073709551615ULL; putint((int)(x % 10)); putint(x >= 18446744073709551614ULL); return 0; }' '1
+5
+5
+1'
+		tc_check 'int main(){ unsigned int u; long long s; unsigned long long q; u = 4000000000U; s = u; putint(s > 0); q = u; q >>= 31; putint((int)q); s = -8; s >>= 1; putint((int)s); return 0; }' '1
+1
+-4'
+		tc_check 'int main(){ unsigned long long int a; long int b; short int c; signed long long d; a = 7; b = 3; c = 2; d = -1; putint((int)(a / b) + c); putint(d < 0); putint(sizeof(unsigned long long int)); return 0; }' '4
+1
+8'
 		# deliberate gap: ++/-- through pointer/index/field stays rejected for long
 		# long (the fallback would only hit the lower half with a 32-bit ADD/SUB, see
 		# tcDerefIncDec/tcIndexIncDec/tcMemberIncDec).

@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.72
+ * Version:     0.73
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -59,6 +59,7 @@
  *         |     | assignments; global unsigned short no longer rejected                    |
  * 26-12-06| 0.72| Named structure parameters of variadic functions copied into the frame;  | cla
  *         |     | one va_list block per va_list variable                                   |
+ * 26-12-08| 0.73| unsigned long long: QUDIV, QUMOD, QUSHR, QCMPU*, U2Q(UNDER), UQ2D, D2UQ     | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -2050,6 +2051,12 @@ static void emitFunction(FILE* o, Function* f) {
 			pop(o, "x1"); pop(o, "x0");
 			fputs("\tsdiv\tx2,x0,x1\n\tmsub\tx0,x2,x1,x0\n", o);
 			push(o, "x0");
+		} else if (strcmp(op, "QUDIV") == 0 || strcmp(op, "QUMOD") == 0) {
+			/* unsigned long long (also unsigned long in LP64) */
+			pop(o, "x1"); pop(o, "x0");
+			if (strcmp(op, "QUDIV") == 0) fputs("\tudiv\tx0,x0,x1\n", o);
+			else fputs("\tudiv\tx2,x0,x1\n\tmsub\tx0,x2,x1,x0\n", o);
+			push(o, "x0");
 		} else if (strcmp(op, "QNEG") == 0) {
 			pop(o, "x0"); fputs("\tneg\tx0,x0\n", o); push(o, "x0");
 		} else if (strcmp(op, "QNOT") == 0) {
@@ -2058,14 +2065,16 @@ static void emitFunction(FILE* o, Function* f) {
 			pop(o, "x0"); fputs("\tmov\tx1,x0\n", o); pop(o, "x0");
 			fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QXOR") == 0 ? "eor" : "orr");
 			push(o, "x0");
-		} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0) {
+		} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0 || strcmp(op, "QUSHR") == 0) {
 			pop(o, "w1"); pop(o, "x0");
-			fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QSHL") == 0 ? "lslv" : "asrv");
+			fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QSHL") == 0 ? "lslv" : strcmp(op, "QUSHR") == 0 ? "lsrv" : "asrv");
 			push(o, "x0");
 		} else if (strncmp(op, "QCMP", 4) == 0) {
 			const char* cc = strcmp(op, "QCMPLT") == 0 ? "lt" : strcmp(op, "QCMPGT") == 0 ? "gt" :
 			                 strcmp(op, "QCMPLE") == 0 ? "le" : strcmp(op, "QCMPGE") == 0 ? "ge" :
-			                 strcmp(op, "QCMPEQ") == 0 ? "eq" : strcmp(op, "QCMPNE") == 0 ? "ne" : NULL;
+			                 strcmp(op, "QCMPEQ") == 0 ? "eq" : strcmp(op, "QCMPNE") == 0 ? "ne" :
+			                 strcmp(op, "QCMPULT") == 0 ? "lo" : strcmp(op, "QCMPUGT") == 0 ? "hi" :
+			                 strcmp(op, "QCMPULE") == 0 ? "ls" : strcmp(op, "QCMPUGE") == 0 ? "hs" : NULL;
 			if (!cc) fatal("unknown long long comparison");
 			pop(o, "x1"); pop(o, "x0");
 			fprintf(o, "\tcmp\tx0,x1\n\tcset\tw0,%s\n", cc);
@@ -2076,6 +2085,13 @@ static void emitFunction(FILE* o, Function* f) {
 			push(o, "x0");
 		} else if (strcmp(op, "I2QUNDER") == 0) {
 			fputs("\tldr\tw0,[sp,#16]\n\tsxtw\tx0,w0\n\tstr\tx0,[sp,#16]\n", o);
+		} else if (strcmp(op, "U2Q") == 0) {
+			/* Zero extension of an unsigned int: a write to a W register clears the upper half. */
+			pop(o, "w0");
+			fputs("\tmov\tw0,w0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "U2QUNDER") == 0) {
+			fputs("\tldr\tw0,[sp,#16]\n\tstr\tx0,[sp,#16]\n", o);
 		} else if (strcmp(op, "Q2P") == 0 || strcmp(op, "P2Q") == 0) {
 			/* LP64: long long and pointers are both 64-bit stack slots; nothing to convert. */
 		} else if (strcmp(op, "Q2I") == 0) {
@@ -2088,6 +2104,14 @@ static void emitFunction(FILE* o, Function* f) {
 		} else if (strcmp(op, "Q2D") == 0) {
 			pop(o, "x0");
 			fputs("\tscvtf\td0,x0\n\tfmov\tx0,d0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "D2UQ") == 0) {
+			pop(o, "x0");
+			fputs("\tfmov\td0,x0\n\tfcvtzu\tx0,d0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "UQ2D") == 0) {
+			pop(o, "x0");
+			fputs("\tucvtf\td0,x0\n\tfmov\tx0,d0\n", o);
 			push(o, "x0");
 		} else if (strcmp(op, "SWAP") == 0) {
 			fputs("\tldr\tx0,[sp]\n\tldr\tx1,[sp,#16]\n\tstr\tx1,[sp]\n\tstr\tx0,[sp,#16]\n", o);

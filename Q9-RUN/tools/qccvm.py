@@ -4,7 +4,7 @@
 #
 # Description: Interpret Q9 stack IR for compiler and optimizer tests.
 # Owner:       Q9-Forge
-# Version:     0.13
+# Version:     0.14
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -19,6 +19,7 @@
 #         |     | (KNOWN_BUGS 15)                                                          |
 # 26-12-05| 0.13| float as a 4-byte type: tag f rounds to single precision, LOADF/STOREF,  | cla
 #         |     | LOADGF/STOREGF, GINITF, FROUND                                           |
+# 26-12-08| 0.14| unsigned long long: QUDIV, QUMOD, QUSHR, QCMPU*, U2Q(UNDER), UQ2D, D2UQ     | ada
 #---------+-----+--------------------------------------------------------------------------+------
 import re
 import struct
@@ -491,6 +492,30 @@ def run(prog):
         elif op == "QSHR":
             # Python right shifts negative integers arithmetically.
             b = opstack.pop(); a = opstack.pop(); opstack.append(a >> b); ip += 1
+        elif op == "QUSHR":
+            # unsigned long long: shift the 64-bit pattern in zeros.
+            b = opstack.pop(); a = opstack.pop()
+            opstack.append(s64((a & 0xffffffffffffffff) >> b)); ip += 1
+        elif op in ("QUDIV", "QUMOD"):
+            # unsigned long long: divide the 64-bit patterns.
+            b = opstack.pop() & 0xffffffffffffffff; a = opstack.pop() & 0xffffffffffffffff
+            if b == 0:
+                sys.stderr.write("qccvm: Division durch null (long long)\n")
+                return 2
+            opstack.append(s64(a // b if op == "QUDIV" else a % b)); ip += 1
+        elif op in ("QCMPULT", "QCMPULE", "QCMPUGT", "QCMPUGE"):
+            b = opstack.pop() & 0xffffffffffffffff; a = opstack.pop() & 0xffffffffffffffff
+            r = {"QCMPULT": a < b, "QCMPULE": a <= b, "QCMPUGT": a > b, "QCMPUGE": a >= b}[op]
+            opstack.append(1 if r else 0); ip += 1
+        elif op == "U2Q":
+            # Zero extension of an unsigned int.
+            opstack.append(opstack.pop() & 0xffffffff); ip += 1
+        elif op == "U2QUNDER":
+            opstack[-2] = opstack[-2] & 0xffffffff; ip += 1
+        elif op == "UQ2D":
+            opstack.append(float(opstack.pop() & 0xffffffffffffffff)); ip += 1
+        elif op == "D2UQ":
+            opstack.append(s64(int(opstack.pop()))); ip += 1
         elif op in ("QCMPEQ", "QCMPNE", "QCMPLT", "QCMPLE", "QCMPGT", "QCMPGE"):
             b = opstack.pop(); a = opstack.pop()
             r = {"QCMPEQ": a == b, "QCMPNE": a != b, "QCMPLT": a < b,

@@ -2,13 +2,13 @@
  * File:        stdlib.c
  *
  * Description: Number conversion and absolute values of stdlib.h, shared by all CPUs: strtol,
- *              strtoul, atoi, atol, abs, labs, and the C99 strtoll and llabs (68k and ARM64;
+ *              strtoul, atoi, atol, abs, labs, and the C99 strtoll, strtoull and llabs (68k and ARM64;
  *              the x86 back end has no 64-bit arithmetic yet). The 68k library keeps its own assembler versions
  *              of atoi, atol, abs and labs and takes only strtol and strtoul from here: its
  *              build defines QCLIB_ASM_ATOI_ABS, which leaves those four out, so their names
  *              are defined only once in the library.
  * Owner:       afoe / cla
- * Version:     0.13
+ * Version:     0.14
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,6 +21,7 @@
  * 26-12-06| 0.11| QCLIB_ASM_ATOI_ABS leaves out atoi/atol/abs/labs (68k, real names)      | ada
  * 26-12-07| 0.12| C99 strtoll (errno ERANGE on overflow) and llabs                         | ada
  * 26-12-08| 0.13| 0x prefix only before a hexadecimal digit ("0xg" reads the 0)            | ada
+ * 26-12-08| 0.14| C99 strtoull (unsigned long long)                                        | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #define Q9_LONG_MAX  2147483647
@@ -201,6 +202,7 @@ unsigned long strtoul(char *s, char **end, int base)
 
 #ifndef __Q9_X86__
 #define Q9_LLONG_MAX 9223372036854775807LL
+#define Q9_ULLONG_MAX 18446744073709551615ULL
 #define Q9_ERANGE    34          /* ERANGE of errno.h */
 
 #ifdef __Q9_ARM64__
@@ -314,7 +316,95 @@ static void q9_strtoll(char *s, char **end, int base, long long *result)
 		*result = -acc;
 }
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9_strtoull
+ * Description: Core of strtoull: as q9_strtoll, but in unsigned long long; overflow is clamped
+ *              to ULLONG_MAX with errno ERANGE, and a minus sign negates the result in unsigned
+ *              arithmetic (C99 7.20.1.4).
+ * Parameter:   char *s                               string
+ *              char **end                            receives the end of the number, may be 0
+ *              int base                              0 or 2..36
+ *              unsigned long long *result            receives the converted value
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void q9_strtoull(char *s, char **end, int base, unsigned long long *result)
+{
+	char *p;
+	int neg;
+	unsigned long long acc;
+	unsigned long long cut;
+	unsigned long long ubase;
+	int last;
+	int digits;
+	int over;
+	int d;
+
+	*result = 0;
+	if (s == 0) {
+		if (end != 0)
+			*end = 0;
+		return;
+	}
+	p = q9_number_start(s, &base, &neg);
+	if (base < 2 || base > 36) {
+		if (end != 0)
+			*end = s;
+		return;
+	}
+	ubase = (unsigned long long) base;
+	cut = Q9_ULLONG_MAX / ubase;
+	last = (int) (Q9_ULLONG_MAX % ubase);
+	acc = 0;
+	digits = 0;
+	over = 0;
+	while (*p != 0) {
+		d = q9_digit(*p);
+		if (d >= base)
+			break;
+		if (over == 0) {
+			if (acc > cut || (acc == cut && d > last))
+				over = 1;
+			else
+				acc = acc * ubase + (unsigned long long) d;
+		}
+		digits++;
+		p++;
+	}
+	if (digits == 0) {
+		if (end != 0)
+			*end = s;
+		return;
+	}
+	if (end != 0)
+		*end = p;
+	if (over != 0) {
+		q9_range_error();
+		*result = Q9_ULLONG_MAX;
+		return;
+	}
+	if (neg != 0)
+		*result = 0 - acc;
+	else
+		*result = acc;
+}
+
 #ifdef __Q9_ARM64__
+/*-------------------------------------------------------------------------------------------------
+ * Function:    strtoull
+ * Description: Convert a string to unsigned long long (C99 7.20.1.4), see q9_strtoull.
+ * Parameter:   char *s                               string
+ *              char **end                            receives the end of the number, may be 0
+ *              int base                              0 or 2..36
+ * Return:      unsigned long long                    converted value
+ *-------------------------------------------------------------------------------------------------*/
+unsigned long long strtoull(char *s, char **end, int base)
+{
+	unsigned long long value;
+
+	q9_strtoull(s, end, base, &value);
+	return value;
+}
+
 /*-------------------------------------------------------------------------------------------------
  * Function:    strtoll
  * Description: Convert a string to long long (C99 7.20.1.4). The end pointer receives the first
@@ -352,6 +442,22 @@ long long llabs(long long value)
    a long long return statement would define the compiler's program-wide __llRet buffer here,
    and a program with long long functions of its own defines it as well. */
 static long long q9_ll_result;
+static unsigned long long q9_ull_result;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    strtoull
+ * Description: Convert a string to unsigned long long (C99 7.20.1.4), see q9_strtoull.
+ * Parameter:   char *s                               string
+ *              char **end                            receives the end of the number, may be 0
+ *              int base                              0 or 2..36
+ * Return:      unsigned long long *                  address of the converted value (the
+ *                                                    long long result of QCC on 68k)
+ *-------------------------------------------------------------------------------------------------*/
+unsigned long long *strtoull(char *s, char **end, int base)
+{
+	q9_strtoull(s, end, base, &q9_ull_result);
+	return &q9_ull_result;
+}
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    strtoll

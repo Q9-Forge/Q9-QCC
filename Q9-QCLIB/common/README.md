@@ -13,7 +13,7 @@ C functions that are the same on every target CPU. Rules for the files here:
 On 68k the files are built with the register convention (the only mode of `qir68k`) and called directly
 under their own names, as on x86. The 68k build defines `QCLIB_ASM_ATOI_ABS`, which leaves
 `atoi`, `atol`, `abs` and `labs` out of `stdlib.c`, because 68k has them in assembler. Files: `search.c` (`qsort`, `bsearch`), `ctype.c` (classification, `tolower`, `toupper`),
-`stdlib.c` (`strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs`; C99 `strtoll` and `llabs` on 68k
+`stdlib.c` (`strtol`, `strtoul`, `atoi`, `atol`, `abs`, `labs`; C99 `strtoll`, `strtoull` and `llabs` on 68k
 and ARM64 only, the x86 back end has no 64-bit arithmetic yet), `string.c` (12 string and
 memory functions), `string_more.c` (the string functions that 68k has in assembler; x86 only),
 `inet.c` (byte order, `inet_addr`, `inet_ntoa`), `xdr.c` (XDR memory streams), `time.c` (time conversions),

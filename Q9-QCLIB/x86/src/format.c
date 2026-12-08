@@ -6,7 +6,7 @@
  *              bounded output of snprintf/vsnprintf. Floating point and %n are refused with -1,
  *              so no argument is skipped silently.
  * Owner:       afoe / cla
- * Version:     0.31
+ * Version:     0.32
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,8 @@
  *         |     | j (64 bits as two cells, low word first), z and t (32 bits)              |
  * 26-12-08| 0.31| j: two cells only for d and i (intmax_t); u, o, x, X read one cell,       | ada
  *         |     | because uintmax_t has 32 bits on x86 (stdint.h)                          |
+ * 26-12-08| 0.32| j reads two cells again for every conversion: uintmax_t is now unsigned  | ada
+ *         |     | long long (package 2)                                                    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 extern int fputc(int, int *);
@@ -27,14 +29,12 @@ extern int *q9_standard_stream(int);
 int vsnprintf(char *dst, unsigned int size, const char *fmt, int *args);
 
 /* Length modifiers (C99 7.19.6.1). int, long, size_t and ptrdiff_t have 32 bits on x86; long
-   long and intmax_t have 64 bits and take two argument cells, the low word first (cdecl).
-   uintmax_t has only 32 bits until QCC has unsigned long long (stdint.h), so j takes two
-   cells for d and i only (Q9_FMT_JMAX). */
+   long, intmax_t and uintmax_t have 64 bits and take two argument cells, the low word first
+   (cdecl). */
 #define Q9_FMT_INT    0                 /* none, l, z, t */
 #define Q9_FMT_CHAR   1                 /* hh */
 #define Q9_FMT_SHORT  2                 /* h */
-#define Q9_FMT_LLONG  3                 /* ll */
-#define Q9_FMT_JMAX   4                 /* j */
+#define Q9_FMT_LLONG  3                 /* ll, j */
 #define Q9_FMT_NOLIMIT 0xffffffffU      /* no buffer limit (sprintf) */
 
 /* Kinds of q9_format: which cells come before the format in the argument array. */
@@ -199,7 +199,7 @@ static int q9_format_core(int *stream, char *dest, unsigned int size, const char
 				++format;
 			}
 		} else if (*format == 'j') {
-			length = Q9_FMT_JMAX;
+			length = Q9_FMT_LLONG;
 			++format;
 		} else if (*format == 'z' || *format == 't')
 			++format;
@@ -223,8 +223,7 @@ static int q9_format_core(int *stream, char *dest, unsigned int size, const char
 				return -1;
 			numeric = 1;
 			base = c == 'o' ? 8 : (c == 'x' || c == 'X' || c == 'p' ? 16 : 10);
-			if ((length == Q9_FMT_LLONG || (length == Q9_FMT_JMAX && (c == 'd' || c == 'i'))) &&
-			    c != 'p') {
+			if (length == Q9_FMT_LLONG && c != 'p') {
 				lo = (unsigned int)args[ai++];
 				hi = (unsigned int)args[ai++];
 			} else {
