@@ -51,6 +51,7 @@ Q9-Make/tools/path-bootstrap/cache/
 *.sx86
 # hand-written x86 assembler sources of the library
 !Q9-QCLIB/x86/src/*.sx86
+!Q9-QCLIB/x86/tests/external_pair.sx86
 *.r
 !Q9-BACKEND-68K/q9-qr68k/tests/expect/*.r
 !Q9-QCLIB/68k/tests/expect/lib/*.r

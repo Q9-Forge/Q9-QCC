@@ -1,0 +1,24 @@
+;-------------------------------------------------------------------------------------------------
+; File:        external_pair.sx86
+;
+; Description: External cdecl function used by the x86 backend-semantics test.
+; Owner:       afoe / cla
+; Version:     0.10
+;
+; This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+;-------------------------------------------------------------------------------------------------
+
+        psect   q9_external_pair,0,0,0,0,0
+        global  tc_external_pair,external_pair
+
+external_pair:
+tc_external_pair:
+        mov     eax,[esp+4]             ; first cdecl argument
+        mov     ecx,eax
+        shl     eax,3                   ; 8 * first argument
+        shl     ecx,1                   ; 2 * first argument
+        add     eax,ecx                 ; 10 * first argument
+        mov     ecx,[esp+8]             ; second cdecl argument
+        add     eax,ecx
+        ret
+        ends

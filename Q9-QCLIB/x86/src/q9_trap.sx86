@@ -1,0 +1,33 @@
+;-------------------------------------------------------------------------------------------------
+; File:        q9_trap.sx86
+;
+; Description: Bridge from the QCC cdecl ABI to the Q9/x86 INT 0xFF service-block ABI.
+;              Q9-OS passes the block in EAX and ECX and stores the error code at offset 4.
+; Owner:       afoe / cla
+; Version:     0.10
+;
+; This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+;-------------------------------------------------------------------------------------------------
+
+        psect   qclib_q9_trap,0,0,0,0,0
+        global  tc_q9_trap_block,q9_trap_block
+
+q9_trap_block:
+tc_q9_trap_block:
+        push    ebp
+        mov     ebp,esp
+        push    ebx
+        push    esi
+        push    edi
+        mov     esi,[ebp+8]             ; retain the block across the interrupt
+        mov     eax,esi
+        mov     ecx,esi
+        int     0xff
+        mov     eax,[esi+4]             ; Q9X_PB_ERROR
+        pop     edi
+        pop     esi
+        pop     ebx
+        mov     esp,ebp
+        pop     ebp
+        ret
+        ends

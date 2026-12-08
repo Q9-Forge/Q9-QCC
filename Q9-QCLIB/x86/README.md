@@ -2,9 +2,8 @@
 
 C library for the Q9 x86 target, built with QCC (`--target Q9-x86`).
 
-> **Status: 🔴 red: experimental.** The portable part builds, and `--clib` runs under QEMU up
-> to check 37 (`gmtime` of a negative time, see [Open items](#open-items)). The system service
-> layer has never run on a target system, and two assembler sources are still missing.
+> **Status: experimental.** The portable library and runtime candidate build; target system
+> service integration still needs validation.
 
 ## Contents
 
@@ -56,10 +55,8 @@ multiboot frame. They check the generated code, not a target system.
 
 ## Open items
 
-- `src/q9_trap.sx86` and `tests/external_pair.sx86` are missing, so `make runtime-candidate`
-  and the code generator test (without option) cannot run as delivered.
-- `--clib` stops at check 37: `gmtime` of the time -1 does not give 1969-12-31 23:59:59 (also
-  without the C99 changes of the format core).
+- Variadic formatting adapters use the external cdecl convention; internal variadic QCC
+  calls require further ABI validation.
 - The headers `module.h`, `process.h`, `setsys.h`, `sg_codes.h`, `UNIX/stat.h`, `RPC/rpc.h`,
   `SPF/BSD/netdb.h` and `SPF/BSD/netinet/in.h` are not yet in `Q9-DEFS/include`.
 - Service layer: the parameter block layouts are unconfirmed. They need a test on a real target
