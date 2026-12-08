@@ -5,7 +5,7 @@
 # Description: Regression suite of qcpp: macros, #if evaluation, predefinitions, #include, #asm,
 #              comments, pragmas, Q9 directives, line fidelity, line ends and error cases.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -18,6 +18,7 @@
 # 26-09-22| 0.12| Q9 directives #defos/#defmodul/#org/#section                             | afoe
 # 26-11-29| 0.20| Header layout as in all files, comments, test names and test data in     | cla
 #         |     | English                                                                  |
+# 26-12-07| 0.21| C99 cases: -std=c99, empty macro arguments, placemarkers, _Pragma        | ada
 #---------+-----+--------------------------------------------------------------------------+------
 # The cases live IN this script on purpose instead of in file pairs next to
 # it: seeing input and expected output right below each other is half the
@@ -919,6 +920,117 @@ t_exp <<'EOF'
 int x = 1 + 2;
 EOF
 t_run "39c line continuation with CR line ends"
+
+# ------------------------------------------------------------------ C99 ----
+t_src <<'EOF2'
+#ifdef __STDC__
+stdc=__STDC__
+#endif
+#ifdef __STDC_VERSION__
+version=__STDC_VERSION__
+#endif
+#if __STDC_VERSION__ >= 199901L
+c99
+#endif
+EOF2
+t_exp <<'EOF2'
+stdc=1 version=199901L c99
+EOF2
+t_run "52 -std=c99 sets __STDC__ and __STDC_VERSION__" -std=c99
+
+t_exp <<'EOF2'
+stdc=1
+EOF2
+t_run "52a -std=c89 sets only __STDC__" -std=c89
+t_run "52b -ansi sets only __STDC__" -ansi
+
+t_exp <<'EOF2'
+EOF2
+t_run "52c without option neither is set"
+
+t_src <<'EOF2'
+#define F3(a, b, c) [a;b;c]
+#define F2(a, b) [a;b]
+#define F1(a) [a]
+#define F0() [x]
+#define V(a, ...) <a;__VA_ARGS__>
+#define VO(...) <__VA_ARGS__>
+#define S(a) #a
+F3(1, , 3) F3(, , ) F2(, 2) F2(1, ) F1() F0()
+V(1, ) V(, ) V(, 2, 3) VO() VO(, ) S()
+EOF2
+t_exp <<'EOF2'
+[1;;3] [;;] [;2] [1;] [] [x]
+<1;> <;> <;2, 3> <> <,> ""
+EOF2
+t_run "53 empty macro arguments"
+
+t_src <<'EOF2'
+#define C2(a, b) [a##b]
+#define C3(a, b, c) [a##b##c]
+#define PX(a) [x##a]
+#define VC(a, ...) a##__VA_ARGS__
+C2(, y) C2(x, ) C2(, ) C3(, , ) C3(a, , c) C3(, b, ) PX() PX(1)
+VC(, z) VC(k, ) VC(k, 2)
+EOF2
+t_exp <<'EOF2'
+[y] [x] [] [] [ac] [b] [x] [x1]
+z k k2
+EOF2
+t_run "53a ## with empty operands (placemarkers)"
+
+t_src <<'EOF2'
+#define DO_PRAGMA(x) _Pragma(#x)
+#define PACK1 DO_PRAGMA(pack(push, 1))
+_Pragma("message(\"a \\\\ b\")")
+PACK1
+_Pragma ( "once" )
+_Pragma(L"weak sym")
+int x;
+EOF2
+t_exp <<'EOF2'
+#pragma message("a \\ b")
+#pragma pack(push, 1)
+#pragma weak sym
+int x;
+EOF2
+t_run "54 _Pragma direct, from a macro and wide"
+
+t_src <<'EOF2'
+#define P(x) _Pragma(#x)
+int a;
+P(one) int b;
+_Pragma("two")
+int c;
+EOF2
+printf '\nint a;\n#pragma one\nint b;\n#pragma two\nint c;\n' > "$TMP/exp.txt"
+t_exact "54a _Pragma keeps the line count"
+
+t_file once.h <<'EOF2'
+_Pragma("once")
+int h;
+EOF2
+t_src <<'EOF2'
+#include "once.h"
+#include "once.h"
+EOF2
+t_exp <<'EOF2'
+int h;
+EOF2
+t_run "54b _Pragma(\"once\") prevents double inclusion" "-I$TMP"
+
+t_src <<'EOF2'
+#define X 1
+X
+Y
+EOF2
+printf '\n1\nY\n' > "$TMP/exp.txt"
+t_exact "55 macro at the end of a line adds no empty line"
+
+t_src <<'EOF2'
+_Pragma(once)
+EOF2
+t_fail "56 _Pragma without a string literal" "_Pragma requires"
 
 # --------------------------------------------------------------- Aborts ---
 t_src <<'EOF'

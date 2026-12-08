@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.75
+ * Version:     0.80
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -54,6 +54,15 @@
  *         |     | and the d0/d1 copy of the old indirect call removed                      |
  * 26-12-06| 0.75| Merge #67 (4-byte float, C/H) with register convention: functionUsesFpu  | isa
  *         |     | also covers LOADF/STOREF/LOADGF/STOREGF/FROUND and tag "f"               |
+ * 26-12-08| 0.76| unsigned long long: QUDIV/QUMOD (tc_udiv_u64), QUSHR, QCMPU*, U2Q, UQ2D, | ada
+ *         |     | D2UQ; D2Q over the full 64-bit range (16-bit pieces, emitD2QSplit)       |
+ * 26-12-08| 0.77| GINITADDR with a byte offset and function targets; GINITADDRAT (pointer  | ada
+ *         |     | fields in structure byte blocks, emitted as dc.b/dc.l in the vsect)      |
+ * 26-12-08| 0.78| MAX_GLOBALS 5120: self-hosting needs 3453 globals after the C99 work     | ada
+ * 26-12-08| 0.79| long long/double by value (KNOWN_BUGS 32): FUNC/CALL/CALLIND signature,  | ada
+ *         |     | 8-byte arguments in d0:d1 or on the stack, result in d0:d1               |
+ * 26-12-08| 0.80| Dynamic tables: functions, globals (hash grows), initializers (no        | ada
+ *         |     | MAX_ARRAY_LEN, no pool), address initializers, IR blocks, externs        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -101,7 +110,7 @@
    old and the new table at the same time. */
 /* 2026-08-10 increased from 256 to 1024: Data/qcc_p.c alone has 354
    functions, so self-hosting reached this limit. */
-#define MAX_FUNCS       1024
+#define MAX_SIG_LEN         40   /* type signature "R:A1A2..." of FUNC/CALL (at most 32 arguments) */
 /* 2026-07-25: increased from 256. During the SourceQCC/codegen.tc
    self-hosting test, this cap blocked verification: every string literal in
    the QCC source becomes an anonymous __strN global, and the cumulative
@@ -121,10 +130,13 @@
    TC_MAX_CTRL). Price: the global table is a static array of a good 100
    bytes per entry, so the increase costs about 110 KB in the backend module
    -- acceptable next to the 16 MB of the Q9, and far away from the 16.8 MB
-   at which the old init[]-in-the-global-array design had failed. */
-#define MAX_GLOBALS     3072
-#define GLOBAL_HASH_SIZE 8192
-#define MAX_ARRAY_LEN   4096
+   at which the old init[]-in-the-global-array design had failed.
+   Raised from 3072 to 5120 on 2026-12-08: after the C99 work the self-hosting
+   build needs 3453 (measured), again mostly string literals; about 200 KB more.
+   GLOBAL_HASH_SIZE stays above the limit.
+   Since 2026-12-08 (later the same day) there is no limit at all: functions, globals, their
+   hash index, initializers, address initializers, IR blocks and externs live in tables that
+   grow on demand (growTable); a fixed limit broke again with every new string literal. */
 
 /* 2026-08-11: `args` used to be `char args[MAX_ARGS][ARG_LEN]`, or 6x64 = 384
    bytes, making each instruction 416 bytes. At MAX_IR_LINES=65536 this
@@ -175,6 +187,21 @@ typedef struct {
 	int regAbi;
 	int regArgs;
 	int usesFpu;  /* the body touches fp0/fp1, so the register entry saves them as well */
+	/* ILP32 by value (2026-12-08, KNOWN_BUGS 32): the type signature "R:A1A2..." of FUNC, present
+	   when a long long or double is involved. With it (wideLayout) every parameter has its own
+	   place by the byte window of the ABI (docs/ABI_68K.md section 3): paramKind 1 d0, 2 d1,
+	   3 d0:d1 (8 bytes), 0 stack at paramStack. The slot of an 8-byte parameter holds its
+	   ADDRESS (the body reads it with LOADP/LOADIND): the value lies in the 8-byte box of the
+	   frame (from d0:d1, boxOff) or on the stack of the caller. paramOff is the frame offset of
+	   every slot; regArgs counts the slots inside the frame. retWide: the result is 8 bytes and
+	   returns in d0:d1. */
+	char sig[MAX_SIG_LEN];
+	int wideLayout;
+	int retWide;
+	int boxOff;
+	signed char paramKind[MAX_SIG_LEN];
+	int paramOff[MAX_SIG_LEN];
+	int paramStack[MAX_SIG_LEN];
 } Function;
 
 typedef struct {
@@ -189,10 +216,10 @@ typedef struct {
 	/* 2026-08-11: formerly `int init[MAX_ARRAY_LEN]`, or 16 KB per global; with
 	   MAX_GLOBALS=1024 required a 16.8 MB static field, the backend's largest
 	   single allocation and already too large for the Q9's 16 MB RAM. It is now
-	   a pointer into initPool, allocated only at the FIRST GINIT: arrays without
+	   allocated (malloc since 2026-12-08) only at the FIRST GINIT: arrays without
 	   initializers cost nothing. Measured actual usage: ebnf.tc 20.5 KB and
 	   codegen.tc 34.9 KB.
-	   initLen is the number of actually allocated elements (<= MAX_ARRAY_LEN);
+	   initLen is the number of actually allocated elements (the array length);
 	   init == NULL means "no initializer; all values are zero". */
 	int* init;
 	int initLen;
@@ -208,19 +235,21 @@ typedef struct {
    the only place that happens is an initialized (NON-remote) vsect -- a
    "dc.l <label>" in the psect is NOT a relocated address on the target.
    Globals with such an initializer therefore move into the vsect. */
-#define MAX_INITADDR    4096
-static int initAddrGidx[MAX_INITADDR];
-static int initAddrIdx[MAX_INITADDR];
-static char* initAddrSym[MAX_INITADDR];
+static int* initAddrGidx;
+static int* initAddrIdx;    /* slot (GINITADDR) or byte offset (GINITADDRAT) */
+static char** initAddrSym;  /* target: a global or a function (2026-12-08) */
+static int* initAddrAdd;    /* byte offset into the target ("&t[2]") */
+static int* initAddrAt;     /* 1: GINITADDRAT, initAddrIdx is a byte offset */
 static int initAddrCount;
+static int initAddrCap[5];  /* capacities of the five tables above */
 
 /* Instructions are retained in blocks for the metadata pass or one function.
    resetIR() reuses these blocks in the next phase. */
 #define IR_BLOCK_SHIFT  12
 #define IR_BLOCK_LINES  (1 << IR_BLOCK_SHIFT)
 #define IR_BLOCK_MASK   (IR_BLOCK_LINES - 1)
-#define MAX_IR_BLOCKS   1024
-static Instr* irBlocks[MAX_IR_BLOCKS];
+static Instr** irBlocks;
+static int irBlockCap;
 static int irBlockCount = 0;
 
 /* Operand chunks have the same lifetime as the current instruction table. */
@@ -249,18 +278,46 @@ static Instr* irAt(int i) {
 	return &block[i & IR_BLOCK_MASK];
 }
 
-static Function funcs[MAX_FUNCS];
+static Function* funcs;
 static int funcCount = 0;
+static int funcCap;
 
-static Global globals[MAX_GLOBALS];
+static Global* globals;
 static int globalCount = 0;
+static int globalCap;
 /* The backend resolves globals both while collecting thousands of GINIT
    records and again while emitting instructions. A linear scan here made
    large self-host inputs quadratic in (initializers x globals). Keep a small
    open-addressed index; entry zero means empty, otherwise index+1. */
-static int globalHash[GLOBAL_HASH_SIZE];
+static int* globalHash;
+static int globalHashSize;   /* power of two, at least twice the number of globals */
 
 static void fatal(const char* msg); /* Defined below; forward declaration for registerExtern()/externTableOffset(). */
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    growTable
+ * Description: Make a table hold at least need elements: the capacity doubles (64 at first) and
+ *              the new part is cleared, as a static array would be.
+ * Parameter:   char* p                               table, 0 at first
+ *              int* cap                              capacity in elements, updated
+ *              int need                              number of elements needed
+ *              int elemSize                          size of one element in bytes
+ *              const char* what                      name of the table for the message
+ * Return:      char*                                 the (possibly moved) table
+ *-------------------------------------------------------------------------------------------------*/
+static char* growTable(char* p, int* cap, int need, int elemSize, const char* what) {
+	int n;
+	char* q;
+	char msg[120];
+	if (need <= *cap) return p;
+	n = *cap > 0 ? *cap * 2 : 64;
+	while (n < need) n = n * 2;
+	q = (char*)realloc(p, n * elemSize);
+	if (!q) { sprintf(msg, "out of memory for the %s table", what); fatal(msg); }
+	memset(q + *cap * elemSize, 0, (n - *cap) * elemSize);
+	*cap = n;
+	return q;
+}
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    argIntern
@@ -302,35 +359,20 @@ static char* argIntern(const char* tok, int irLine)
 	return dst;
 }
 
-/* Pool for global-array initializers (see the Global.init comment).
-   Sized on real data: ebnf.tc needs 20.5 KB, codegen.tc 34.9 KB -- so 256 KB
-   leave more than seven times the room. As with the other capacity limits,
-   exhaustion is reported loudly via fatal(). */
-#define INIT_POOL_INTS  65536
-static int initPool[INIT_POOL_INTS];
-static int initPoolUsed;
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    initAlloc
- * Description: Allocate n zero-initialized elements from the initializer pool; aborts when the
- *              pool is exhausted.
- * Parameter:   int n                                 number of elements
- *              int irLine                            IR line for the error message
- * Return:      int*                                  first element
- *-------------------------------------------------------------------------------------------------*/
+/* Initializer storage of a global array (see the Global.init comment): since 2026-12-08 from
+   malloc, as large as the array, instead of a fixed pool of 65536 elements. */
 static int* initAlloc(int n, int irLine)
 {
 	char msg[160];
 	int* dst;
 	int k;
 
-	if (initPoolUsed + n > INIT_POOL_INTS) {
-		sprintf(msg, "IR line %d: initializer pool exhausted (%d elements)", irLine, INIT_POOL_INTS);
+	dst = (int*)malloc(n * (int)sizeof(int));
+	if (!dst) {
+		sprintf(msg, "IR line %d: out of memory for an initializer (%d elements)", irLine, n);
 		fatal(msg);
 	}
-	dst = &initPool[initPoolUsed];
 	for (k = 0; k < n; k++) dst[k] = 0;
-	initPoolUsed += n;
 	return dst;
 }
 
@@ -349,14 +391,14 @@ static int* initAlloc(int n, int irLine)
    invoke the wrapper through the same a4 table-indirection mechanism used for
    internal QCC functions (emitCall()), which supports arbitrary distances via
    register-indirect jsr without a PC-relative distance limit. */
-#define MAX_EXTERNS 128
 /* Return-address stack of the extern wrappers (2026-12-03, KNOWN_BUGS 14, see emitIR()): one
    slot per nesting level of "program -> library -> callback in the program -> library". A
    wrapper that finds it full ends the program with QErr$StkOvf. */
 #define EXTRET_SLOTS 64
 #define EXTRET_FULL_STATUS 166  /* QErr$StkOvf: exit status when the stack is full */
-static char externNames[MAX_EXTERNS][NAME_LEN];
+static char** externNames;
 static int externCount = 0;
+static int externCap;
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    findExtern
@@ -380,8 +422,10 @@ static int findExtern(const char* name) {
 static int registerExtern(const char* name) {
 	int idx = findExtern(name);
 	if (idx >= 0) return idx;
-	if (externCount >= MAX_EXTERNS) fatal("too many different external functions (CALLEXT/CALLEXTP)");
-	strncpy(externNames[externCount], name, NAME_LEN - 1);
+	externNames = (char**)growTable((char*)externNames, &externCap, externCount + 1, (int)sizeof(char*), "extern");
+	externNames[externCount] = (char*)malloc(strlen(name) + 1);
+	if (!externNames[externCount]) fatal("out of memory for an extern name");
+	strcpy(externNames[externCount], name);
 	return externCount++;
 }
 
@@ -455,7 +499,7 @@ static int peepholeMode = 0;
 #define REGABI_WINDOW_ARGS   2   /* 4-byte arguments that fit into the d0:d1 window */
 #define REGABI_SAVE_REGS     "d1-d7/a0-a4"
 #define REGABI_SAVE_BYTES    48  /* 12 long registers saved by REGABI_SAVE_REGS */
-#define EXTCALL_TMP_BYTES    64  /* size of tc_extcall_tmp: stack bytes of one CALLEXT */
+#define EXTCALL_TMP_BYTES   128  /* size of tc_extcall_tmp: stack bytes of one call (window path) */
 #define REGABI_FPSAVE_BYTES  24  /* fp0/fp1 in extended format, 12 bytes each */
 #define FUNC_PREFIX          ""  /* assembler prefix of a QCC function name: the plain C name */
 /*-------------------------------------------------------------------------------------------------
@@ -718,12 +762,13 @@ static int findGlobal(const char* name) {
 	int i;
 	for (i = 0; name[i] != '\0'; i++)
 		hash = ((hash << 5) + hash) ^ (unsigned char)name[i];
-	slot = hash & (GLOBAL_HASH_SIZE - 1);
-	for (i = 0; i < GLOBAL_HASH_SIZE; i++) {
+	if (globalHashSize == 0) return -1;
+	slot = hash & (globalHashSize - 1);
+	for (i = 0; i < globalHashSize; i++) {
 		int entry = globalHash[slot];
 		if (entry == 0) return -1;
 		if (strcmp(globals[entry - 1].name, name) == 0) return entry - 1;
-		slot = (slot + 1) & (GLOBAL_HASH_SIZE - 1);
+		slot = (slot + 1) & (globalHashSize - 1);
 	}
 	return -1;
 }
@@ -734,22 +779,44 @@ static int findGlobal(const char* name) {
  * Parameter:   int idx                               index into globals[]
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void indexGlobal(int idx) {
+static void indexGlobalSlot(int idx) {
 	unsigned int hash = 5381u;
 	unsigned int slot;
 	int i;
 	const char* name = globals[idx].name;
 	for (i = 0; name[i] != '\0'; i++)
 		hash = ((hash << 5) + hash) ^ (unsigned char)name[i];
-	slot = hash & (GLOBAL_HASH_SIZE - 1);
-	for (i = 0; i < GLOBAL_HASH_SIZE; i++) {
+	slot = hash & (globalHashSize - 1);
+	for (i = 0; i < globalHashSize; i++) {
 		if (globalHash[slot] == 0) {
 			globalHash[slot] = idx + 1;
 			return;
 		}
-		slot = (slot + 1) & (GLOBAL_HASH_SIZE - 1);
+		slot = (slot + 1) & (globalHashSize - 1);
 	}
 	fatal("internal error: global index full");
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    indexGlobal
+ * Description: Enter a global variable into the hash index; the index doubles and is rebuilt
+ *              when it would become more than half full.
+ * Parameter:   int idx                               index into globals[]
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void indexGlobal(int idx) {
+	if ((idx + 1) * 2 > globalHashSize) {
+		int n = globalHashSize > 0 ? globalHashSize * 2 : 1024;
+		int k;
+		while ((idx + 1) * 2 > n) n = n * 2;
+		free((char*)globalHash);
+		globalHash = (int*)malloc(n * (int)sizeof(int));
+		if (!globalHash) fatal("out of memory for the global index");
+		for (k = 0; k < n; k++) globalHash[k] = 0;
+		globalHashSize = n;
+		for (k = 0; k < idx; k++) indexGlobalSlot(k);
+	}
+	indexGlobalSlot(idx);
 }
 
 /* -largedata (function-call part, 2026-07-25, requested as "automatically
@@ -1016,11 +1083,12 @@ static const char* resolvePtrExpr(const char* tok, char* buf)
 }
 
 /* Offsets and source line numbers are retained in definition order. */
-static int64_t functionOffsets[MAX_FUNCS];
-static int functionLines[MAX_FUNCS];
+static int64_t* functionOffsets;
+static int* functionLines;
 static int functionOffsetCount;
-static int functionHighest[MAX_FUNCS];
-static int functionArrayBytes[MAX_FUNCS];
+static int* functionHighest;
+static int* functionArrayBytes;
+static int functionOffsetCap[4];  /* capacities of the four tables above */
 static FILE* irFile;
 
 /*-------------------------------------------------------------------------------------------------
@@ -1132,7 +1200,10 @@ static void readIR(const char* path, int functionIndex) {
 				if (markerOffset < 0) { markerOffset = offset; markerLine = line; }
 			} else {
 				if (strcmp(tok, "FUNC") == 0) {
-					if (functionOffsetCount >= MAX_FUNCS) fatal("too many functions");
+					functionOffsets = (int64_t*)growTable((char*)functionOffsets, &functionOffsetCap[0], functionOffsetCount + 1, (int)sizeof(int64_t), "function offset");
+					functionLines = (int*)growTable((char*)functionLines, &functionOffsetCap[1], functionOffsetCount + 1, (int)sizeof(int), "function line");
+					functionHighest = (int*)growTable((char*)functionHighest, &functionOffsetCap[2], functionOffsetCount + 1, (int)sizeof(int), "function slot");
+					functionArrayBytes = (int*)growTable((char*)functionArrayBytes, &functionOffsetCap[3], functionOffsetCount + 1, (int)sizeof(int), "function array");
 					functionHighest[functionOffsetCount] = -1;
 					functionArrayBytes[functionOffsetCount] = 0;
 					functionOffsets[functionOffsetCount] = markerOffset >= 0 ? markerOffset : offset;
@@ -1158,7 +1229,7 @@ static void readIR(const char* path, int functionIndex) {
 			}
 		}
 		if ((irCount >> IR_BLOCK_SHIFT) >= irBlockCount) {
-			if (irBlockCount >= MAX_IR_BLOCKS) fatal("IR: too many lines");
+			irBlocks = (Instr**)growTable((char*)irBlocks, &irBlockCap, irBlockCount + 1, (int)sizeof(char*), "IR block");
 			irBlocks[irBlockCount] = (Instr*)malloc(IR_BLOCK_LINES * sizeof(Instr));
 			if (!irBlocks[irBlockCount]) fatal("IR: out of memory");
 			irBlockCount++;
@@ -1229,23 +1300,36 @@ static void collectGlobals(void) {
 	int i, gi, idx, len;
 	char msg[300];
 	globalCount = 0;
-	for (i = 0; i < GLOBAL_HASH_SIZE; i++) globalHash[i] = 0;
+	for (i = 0; i < globalHashSize; i++) globalHash[i] = 0;
 	for (i = 0; i < irCount; i++) {
 		Instr* insP = irAt(i);
-		if (strcmp(insP->op, "GINITADDR") == 0) {
+		if (strcmp(insP->op, "GINITADDR") == 0 || strcmp(insP->op, "GINITADDRAT") == 0) {
+			/* GINITADDR <name> <slot> <target> [<offset>]: the slot of a pointer array or a
+			   pointer; GINITADDRAT <name> <byte offset> <target> [<offset>]: a pointer field in
+			   the byte block of a structure (2026-12-08). The target is a global or a
+			   function, the optional offset a byte offset into it. */
 			int found = 0;
-			if (insP->argc != 3) fatal("invalid GINITADDR");
+			int at = strcmp(insP->op, "GINITADDRAT") == 0;
+			if (insP->argc != 3 && insP->argc != 4) fatal("invalid GINITADDR");
 			gi = findGlobal(insP->args[0]);
 			if (gi >= 0) {
 					idx = number(insP->args[1], insP->line);
-					if (idx < 0 || (globals[gi].isArray && idx >= globals[gi].length))
+					if (at && (globals[gi].elemSize != 1 || idx < 0 || idx + 4 > globals[gi].length))
+						fatal("GINITADDRAT offset outside the object");
+					if (!at && (idx < 0 || (globals[gi].isArray && idx >= globals[gi].length)))
 						fatal("GINITADDR index outside the array");
-					if (initAddrCount >= MAX_INITADDR) fatal("too many GINITADDR");
+					initAddrGidx = (int*)growTable((char*)initAddrGidx, &initAddrCap[0], initAddrCount + 1, (int)sizeof(int), "GINITADDR");
+					initAddrIdx = (int*)growTable((char*)initAddrIdx, &initAddrCap[1], initAddrCount + 1, (int)sizeof(int), "GINITADDR");
+					initAddrSym = (char**)growTable((char*)initAddrSym, &initAddrCap[2], initAddrCount + 1, (int)sizeof(char*), "GINITADDR");
+					initAddrAdd = (int*)growTable((char*)initAddrAdd, &initAddrCap[3], initAddrCount + 1, (int)sizeof(int), "GINITADDR");
+					initAddrAt = (int*)growTable((char*)initAddrAt, &initAddrCap[4], initAddrCount + 1, (int)sizeof(int), "GINITADDR");
 					initAddrGidx[initAddrCount] = gi;
 					initAddrIdx[initAddrCount] = idx;
 					initAddrSym[initAddrCount] = (char*)malloc(strlen(insP->args[2]) + 1);
 					if (!initAddrSym[initAddrCount]) fatal("out of memory for initializer");
 					strcpy(initAddrSym[initAddrCount], insP->args[2]);
+					initAddrAdd[initAddrCount] = insP->argc == 4 ? number(insP->args[3], insP->line) : 0;
+					initAddrAt[initAddrCount] = at;
 					initAddrCount++;
 					globals[gi].hasInitAddr = 1;
 					found = 1;
@@ -1262,17 +1346,12 @@ static void collectGlobals(void) {
 					int* initP;
 					idx = number(insP->args[1], insP->line);
 					if (idx < 0 || idx >= globals[gi].length) fatal("GINIT index outside the array");
-					/* 2026-07-25: MAX_ARRAY_LEN now limits only indices assigned by
-					   GINIT (init[] is a fixed buffer), not the declared GARRAY length.
-					   A large unused/zero-initialized array needs no initializer storage;
-					   see the zero fill in emitIR(). */
-					if (idx >= MAX_ARRAY_LEN) fatal("GINIT index exceeds MAX_ARRAY_LEN");
+					/* An array without GINIT needs no initializer storage (see the zero
+					   fill in emitIR()); with the first GINIT it gets storage for its
+					   whole length (2026-12-08, before: at most MAX_ARRAY_LEN elements). */
 					if (globals[gi].init == NULL) {
-						/* Allocate only now, and only as much as GINIT can reach (the
-						   check above rejects indices >= MAX_ARRAY_LEN). */
-						int want = globals[gi].length < MAX_ARRAY_LEN ? globals[gi].length : MAX_ARRAY_LEN;
-						globals[gi].init = initAlloc(want, insP->line);
-						globals[gi].initLen = want;
+						globals[gi].init = initAlloc(globals[gi].length, insP->line);
+						globals[gi].initLen = globals[gi].length;
 					}
 					/* Use an intermediate pointer so QCC can translate this file
 					   (2026-09-07): nested indexing through a pointer field is outside
@@ -1305,11 +1384,9 @@ static void collectGlobals(void) {
 					int b;
 					idx = number(insP->args[1], insP->line);
 					if (idx < 0 || idx + fsz > globals[gi].length) fatal("GINITAT offset outside the object");
-					if (idx + fsz > MAX_ARRAY_LEN) fatal("GINITAT offset exceeds MAX_ARRAY_LEN");
 					if (globals[gi].init == NULL) {
-						int wantA = globals[gi].length < MAX_ARRAY_LEN ? globals[gi].length : MAX_ARRAY_LEN;
-						globals[gi].init = initAlloc(wantA, insP->line);
-						globals[gi].initLen = wantA;
+						globals[gi].init = initAlloc(globals[gi].length, insP->line);
+						globals[gi].initLen = globals[gi].length;
 					}
 					initA = globals[gi].init;
 					for (b = 0; b < fsz; b++)
@@ -1332,11 +1409,9 @@ static void collectGlobals(void) {
 					int* initD;
 					idx = number(insP->args[1], insP->line);
 					if (idx < 0 || idx >= globals[gi].length) fatal("GINITD index outside the array");
-					if (idx >= MAX_ARRAY_LEN / 2) fatal("GINITD index exceeds MAX_ARRAY_LEN");
 					if (globals[gi].init == NULL) {
-						int wantD = globals[gi].length < MAX_ARRAY_LEN / 2 ? globals[gi].length : MAX_ARRAY_LEN / 2;
-						globals[gi].init = initAlloc(wantD * 2, insP->line);
-						globals[gi].initLen = wantD * 2;
+						globals[gi].init = initAlloc(globals[gi].length * 2, insP->line);
+						globals[gi].initLen = globals[gi].length * 2;
 					}
 					initD = globals[gi].init;
 					initD[2 * idx] = numberU(insP->args[2], insP->line);
@@ -1359,11 +1434,9 @@ static void collectGlobals(void) {
 					int* initQ;
 					idx = number(insP->args[1], insP->line);
 					if (idx < 0 || idx >= globals[gi].length) fatal("GINITQ index outside the array");
-					if (idx >= MAX_ARRAY_LEN / 2) fatal("GINITQ index exceeds MAX_ARRAY_LEN");
 					if (globals[gi].init == NULL) {
-						int wantQ = globals[gi].length < MAX_ARRAY_LEN / 2 ? globals[gi].length : MAX_ARRAY_LEN / 2;
-						globals[gi].init = initAlloc(wantQ * 2, insP->line);
-						globals[gi].initLen = wantQ * 2;
+						globals[gi].init = initAlloc(globals[gi].length * 2, insP->line);
+						globals[gi].initLen = globals[gi].length * 2;
 					}
 					initQ = globals[gi].init;
 					initQ[2 * idx] = numberU(insP->args[2], insP->line);
@@ -1386,7 +1459,7 @@ static void collectGlobals(void) {
 			/* No MAX_ARRAY_LEN limit here; see the GINIT comment above. A large
 			   array never assigned by GINIT needs no init[] storage and is filled
 			   compactly below. */
-			if (globalCount >= MAX_GLOBALS) fatal("too many global variables");
+			globals = (Global*)growTable((char*)globals, &globalCap, globalCount + 1, (int)sizeof(Global), "global");
 			gi = globalCount++;
 			memset(&globals[gi], 0, sizeof(Global));
 			strncpy(globals[gi].name, insP->args[0], NAME_LEN - 1);
@@ -1411,7 +1484,7 @@ static void collectGlobals(void) {
 			sprintf(msg, "IR line %d: unknown global type", insP->line);
 			fatal(msg);
 		}
-		if (globalCount >= MAX_GLOBALS) fatal("too many global variables");
+		globals = (Global*)growTable((char*)globals, &globalCap, globalCount + 1, (int)sizeof(Global), "global");
 		gi = globalCount++;
 		memset(&globals[gi], 0, sizeof(Global));
 		strncpy(globals[gi].name, insP->args[0], NAME_LEN - 1);
@@ -1432,7 +1505,7 @@ static void collectGlobals(void) {
 			sprintf(msg, "IR line %d: duplicate global variable %s", insP->line, insP->args[0]);
 			fatal(msg);
 		}
-		if (globalCount >= MAX_GLOBALS) fatal("too many global variables");
+		globals = (Global*)growTable((char*)globals, &globalCap, globalCount + 1, (int)sizeof(Global), "global");
 		gi = globalCount++;
 		memset(&globals[gi], 0, sizeof(Global));
 		strncpy(globals[gi].name, insP->args[0], NAME_LEN - 1);
@@ -1521,7 +1594,7 @@ static void collectFunctions(void) {
 	for (i = 0; i < irCount; i++) {
 		Instr* insP = irAt(i);
 		if (strcmp(insP->op, "Q9SRC") == 0) continue;
-		if (strcmp(insP->op, "GLOBAL") == 0 || strcmp(insP->op, "GARRAY") == 0 || strcmp(insP->op, "GINIT") == 0 || strcmp(insP->op, "GINITD") == 0 || strcmp(insP->op, "GINITF") == 0 || strcmp(insP->op, "GINITQ") == 0 || strcmp(insP->op, "GINITAT") == 0 || strcmp(insP->op, "GINITADDR") == 0) {
+		if (strcmp(insP->op, "GLOBAL") == 0 || strcmp(insP->op, "GARRAY") == 0 || strcmp(insP->op, "GINIT") == 0 || strcmp(insP->op, "GINITD") == 0 || strcmp(insP->op, "GINITF") == 0 || strcmp(insP->op, "GINITQ") == 0 || strcmp(insP->op, "GINITAT") == 0 || strcmp(insP->op, "GINITADDR") == 0 || strcmp(insP->op, "GINITADDRAT") == 0) {
 			/* Allowed before the first function (true globals), inside an open
 			   function (static locals), and between functions since 2026-08-10.
 			   C permits declarations and functions to be mixed freely; collectGlobals
@@ -1570,14 +1643,21 @@ static void collectFunctions(void) {
 		} else if (strcmp(insP->op, "FUNC") == 0) {
 			/* Third argument is isStatic; fourth is the attribute word. Legacy
 			   textual calling-convention values are still accepted for old IR. */
-			if (open || insP->argc < 2 || insP->argc > 4) { sprintf(msg, "IR line %d: invalid FUNC", insP->line); fatal(msg); }
+			int fargc = insP->argc;
+			if (open || insP->argc < 2 || insP->argc > 5) { sprintf(msg, "IR line %d: invalid FUNC", insP->line); fatal(msg); }
 			memset(&current, 0, sizeof(current));
+			/* the type signature (ILP32 by value) is the last word and always contains ':' */
+			if (fargc >= 3 && strchr(insP->args[fargc - 1], ':')) {
+				if (strlen(insP->args[fargc - 1]) >= MAX_SIG_LEN) { sprintf(msg, "IR line %d: FUNC signature too long", insP->line); fatal(msg); }
+				strcpy(current.sig, insP->args[fargc - 1]);
+				fargc--;
+			}
 			strncpy(current.name, insP->args[0], NAME_LEN - 1);
 			current.nargs = number(insP->args[1], insP->line);
 			current.first = i + 1;
 			current.last = -1;
-			current.isStatic = insP->argc >= 3 && number(insP->args[2], insP->line) != 0;
-			if (insP->argc >= 4) {
+			current.isStatic = fargc >= 3 && number(insP->args[2], insP->line) != 0;
+			if (fargc >= 4) {
 				const char* attr = insP->args[3];
 				int attrs = 0, conv = 0;
 				if (strcmp(attr, "interrupt") == 0) conv = FUNC_ATTR_CONV_INTERRUPT;
@@ -1598,8 +1678,11 @@ static void collectFunctions(void) {
 		} else if (strcmp(insP->op, "ENDFUNC") == 0) {
 			if (!open) { sprintf(msg, "IR line %d: ENDFUNC without FUNC", insP->line); fatal(msg); }
 			current.last = i;
-			if (funcCount >= MAX_FUNCS) fatal("too many functions");
-			funcs[funcCount++] = current;
+			funcs = (Function*)growTable((char*)funcs, &funcCap, funcCount + 1, (int)sizeof(Function), "function");
+			/* memcpy, not a structure assignment: QCC unrolls the copy of a structure byte by
+			   byte, and with the signature fields (about 400 bytes) this function no longer fit
+			   into the reach of a 68k word branch when QCC translates the back end itself */
+			memcpy(&funcs[funcCount++], &current, sizeof(current));
 			open = 0;
 		} else if (!open) {
 			sprintf(msg, "IR line %d: opcode outside a function", insP->line);
@@ -1630,7 +1713,7 @@ static void collectFunctions(void) {
 			if (!funcs[existing].declOnly) continue;
 			fprintf(stderr, "qcc_backend: duplicate function %s\n", insP->args[0]); fatal("duplicate function");
 		}
-		if (funcCount >= MAX_FUNCS) fatal("too many functions");
+		funcs = (Function*)growTable((char*)funcs, &funcCap, funcCount + 1, (int)sizeof(Function), "function");
 		memset(&current, 0, sizeof(current));
 		strncpy(current.name, insP->args[0], NAME_LEN - 1);
 		current.nargs = number(insP->args[1], insP->line);
@@ -1638,7 +1721,7 @@ static void collectFunctions(void) {
 		current.last = -1;
 		current.isStatic = insP->argc == 3 && number(insP->args[2], insP->line) != 0;
 		current.declOnly = 1;
-		funcs[funcCount++] = current;
+		memcpy(&funcs[funcCount++], &current, sizeof(current));
 	}
 
 }
@@ -1701,6 +1784,56 @@ static int arrayOffset(const Function* fn, int wanted, int* elemSize, int line) 
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    sigArgSize
+ * Description: Size of an argument class of a type signature in ILP32: 8 for long long and
+ *              double (a float is a double here), 4 for everything else.
+ * Parameter:   char c                                class letter
+ * Return:      int                                   4 or 8
+ *-------------------------------------------------------------------------------------------------*/
+static int sigArgSize(char c) {
+	return (c == 'd' || c == 'f' || c == 'q') ? 8 : 4;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    layoutWideParams
+ * Description: Place the parameters of a function with a type signature (ILP32 by value) by the
+ *              byte window of the ABI: in call order each argument goes completely into d0:d1 if
+ *              it still fits, otherwise completely onto the stack, and the window stays closed
+ *              from then on (the same rule as CALLEXT). Register parameters and every 8-byte
+ *              parameter get a slot in the frame; the slot of an 8-byte one holds its address.
+ * Parameter:   Function* fn                          function (regAbi, not variadic)
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void layoutWideParams(Function* fn) {
+	const char* cls = strchr(fn->sig, ':');
+	int regBytes = 0, regsOpen = 1, stackOff = 8, slots = 0, ai;
+	char msg[200];
+	if (!cls) return;
+	cls++;
+	if ((int)strlen(cls) != fn->nargs || fn->nargs > 32) {
+		sprintf(msg, "function %s: signature %s does not match %d parameters", fn->name, fn->sig, fn->nargs);
+		fatal(msg);
+	}
+	fn->retWide = sigArgSize(fn->sig[0]) == 8 && fn->sig[0] != ':';
+	for (ai = 0; ai < fn->nargs; ai++) {
+		int size = sigArgSize(cls[ai]);
+		if (regsOpen && regBytes + size <= 8) {
+			fn->paramKind[ai] = (signed char)(size == 8 ? 3 : (regBytes == 0 ? 1 : 2));
+			regBytes += size;
+		} else {
+			regsOpen = 0;
+			fn->paramKind[ai] = 0;
+			fn->paramStack[ai] = stackOff;
+			stackOff += size;
+		}
+		if (fn->paramKind[ai] != 0 || size == 8) fn->paramOff[ai] = -4 * (++slots);
+		else fn->paramOff[ai] = fn->paramStack[ai];
+	}
+	fn->regArgs = slots;
+	fn->wideLayout = 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    paramOffset
  * Description: Return the frame-pointer offset of a parameter slot. Register convention: the
  *              parameters that came in d0/d1 live in frame slots at -4, -8; the stack parameters
@@ -1712,6 +1845,7 @@ static int arrayOffset(const Function* fn, int wanted, int* elemSize, int line) 
  * Return:      int                                   offset relative to the frame pointer
  *-------------------------------------------------------------------------------------------------*/
 static int paramOffset(const Function* fn, int slotN) {
+	if (fn->wideLayout) return fn->paramOff[slotN];
 	if (fn->regAbi && slotN < fn->regArgs) return -4 * (slotN + 1);
 	/* ascending for every function, a variadic one included */
 	if (fn->regAbi) return 8 + 4 * (slotN - fn->regArgs);
@@ -1816,6 +1950,32 @@ static void emitFCompare(FILE* out, const char* branch, int* serial) {
 static void emitFpuArith(FILE* out, const char* insn) {
 	emitFpuLoadTwo(out);
 	fprintf(out, "\t%s.x\tfp1,fp0\n\tfmove.d\tfp0,-(a7)\n", insn);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitD2QSplit
+ * Description: Convert the non-negative double in fp0 into a 64-bit integer, truncated: d1 gets the
+ *              high half, d0 the low half. Every truncation and integer conversion works on a
+ *              piece below 2^16, because fintrz and fmove.l of the emulated FPU (Musashi, also in
+ *              Q9-Flux) saturate at the 32-bit range. Register copies go through the stack for the
+ *              same reason. Clobbers fp1, fp2, fp3 and d2.
+ * Parameter:   FILE* out                             output file
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitD2QSplit(FILE* out) {
+	/* fp2 = 2^16: sign 0, exponent 1039 (0x40F), mantissa 0 */
+	fputs("\tmove.l\t#$00000000,-(a7)\n\tmove.l\t#$40F00000,-(a7)\n\tfmove.d\t(a7)+,fp2\n", out);
+	/* fp1 = v / 2^32 (exact: division by a power of two) */
+	fputs("\tfmove.d\tfp0,-(a7)\n\tfmove.d\t(a7)+,fp1\n\tfdiv.x\tfp2,fp1\n\tfdiv.x\tfp2,fp1\n", out);
+	/* high half: hh = trunc(fp1 / 2^16), hl = trunc(fp1 - hh * 2^16); d1 = hh << 16 | hl */
+	fputs("\tfmove.d\tfp1,-(a7)\n\tfmove.d\t(a7)+,fp3\n\tfdiv.x\tfp2,fp3\n\tfintrz.x\tfp3,fp3\n\tfmove.l\tfp3,d1\n", out);
+	fputs("\tfmul.x\tfp2,fp3\n\tfsub.x\tfp3,fp1\n\tfintrz.x\tfp1,fp1\n\tfmove.l\tfp1,d2\n", out);
+	fputs("\tswap\td1\n\tclr.w\td1\n\tor.l\td2,d1\n", out);
+	/* low part: fp0 -= (hh * 2^16 + hl) * 2^32, then the same split into d0 */
+	fputs("\tfadd.x\tfp1,fp3\n\tfmul.x\tfp2,fp3\n\tfmul.x\tfp2,fp3\n\tfsub.x\tfp3,fp0\n", out);
+	fputs("\tfmove.d\tfp0,-(a7)\n\tfmove.d\t(a7)+,fp3\n\tfdiv.x\tfp2,fp3\n\tfintrz.x\tfp3,fp3\n\tfmove.l\tfp3,d0\n", out);
+	fputs("\tfmul.x\tfp2,fp3\n\tfsub.x\tfp3,fp0\n\tfintrz.x\tfp0,fp0\n\tfmove.l\tfp0,d2\n", out);
+	fputs("\tswap\td0\n\tclr.w\td0\n\tor.l\td2,d0\n", out);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -1984,6 +2144,26 @@ static void emitM68kCore(FILE* out) {
 	fputs("tc_div64_next:\n\tsubq.l\t#1,a0\n\tcmpa.l\t#0,a0\n\tbne.s\ttc_div64_loop\n", out);
 	fputs("\tmove.l\t(a7)+,d0\n\ttst.l\td0\n\tbeq.s\ttc_div64_ret\n\tneg.l\td6\n\tnegx.l\td7\n", out);
 	fputs("tc_div64_ret:\n\tmove.l\td6,d0\n\tmove.l\td7,d1\n\trts\n\n", out);
+
+	fputs("tc_udiv_u64:\n", out);
+	/* unsigned long long (2026-12-07): long division over 64 bits like tc_div_i64, without the
+	   sign handling. A dividend bit shifted out of the remainder R(d5:d4) means R >= 2^64 > B,
+	   so B is subtracted unconditionally then: tc_div_i64 never needs this, because its
+	   magnitudes stay below 2^63. Quotient in d1:d0 (from Q d7:d6), remainder in d5:d4;
+	   division by zero gives 0 and remainder 0, as tc_div_i64. */
+	fputs("\tmove.l\td3,d5\n\tor.l\td2,d5\n\tbne.s\ttc_udiv64_nz\n\tmoveq\t#0,d0\n\tmoveq\t#0,d1\n\tmoveq\t#0,d4\n\trts\n", out);
+	fputs("tc_udiv64_nz:\n\tmoveq\t#0,d4\n\tmoveq\t#0,d5\n\tmoveq\t#0,d6\n\tmoveq\t#0,d7\n\tmovea.l\t#64,a0\n", out);
+	fputs("tc_udiv64_loop:\n\tlsl.l\t#1,d6\n\troxl.l\t#1,d7\n", out);
+	fputs("\tlsl.l\t#1,d0\n\troxl.l\t#1,d1\n\troxl.l\t#1,d4\n\troxl.l\t#1,d5\n\tbcs.s\ttc_udiv64_force\n", out);
+	fputs("\tsub.l\td2,d4\n\tsubx.l\td3,d5\n\tbcs.s\ttc_udiv64_restore\n\taddq.l\t#1,d6\n\tbra.s\ttc_udiv64_next\n", out);
+	fputs("tc_udiv64_force:\n\tsub.l\td2,d4\n\tsubx.l\td3,d5\n\taddq.l\t#1,d6\n\tbra.s\ttc_udiv64_next\n", out);
+	fputs("tc_udiv64_restore:\n\tadd.l\td2,d4\n\taddx.l\td3,d5\n", out);
+	fputs("tc_udiv64_next:\n\tsubq.l\t#1,a0\n\tcmpa.l\t#0,a0\n\tbne.s\ttc_udiv64_loop\n", out);
+	fputs("\tmove.l\td6,d0\n\tmove.l\td7,d1\n\trts\n\n", out);
+
+	fputs("tc_umod_u64:\n", out);
+	/* Remainder of the unsigned division: tc_udiv_u64 leaves it in d5:d4. */
+	fputs("\tbsr\ttc_udiv_u64\n\tmove.l\td4,d0\n\tmove.l\td5,d1\n\trts\n\n", out);
 
 	fputs("tc_mod_i64:\n", out);
 	/* Remainder = A - (A/B)*B, the same derivation as tc_mod_i32 -- A and B
@@ -2433,7 +2613,8 @@ static int functionUsesFpu(const Function* fn) {
 		    strcmp(op, "LOADGD") == 0 || strcmp(op, "STOREGD") == 0 || strcmp(op, "LOADF") == 0 ||
 		    strcmp(op, "STOREF") == 0 || strcmp(op, "LOADGF") == 0 || strcmp(op, "STOREGF") == 0 ||
 		    strcmp(op, "FROUND") == 0 || strcmp(op, "I2D") == 0 || strcmp(op, "I2DUNDER") == 0 ||
-		    strcmp(op, "D2I") == 0 || strcmp(op, "D2Q") == 0 || strcmp(op, "Q2D") == 0) return 1;
+		    strcmp(op, "D2I") == 0 || strcmp(op, "D2Q") == 0 || strcmp(op, "Q2D") == 0 ||
+		    strcmp(op, "D2UQ") == 0 || strcmp(op, "UQ2D") == 0) return 1;
 		for (ai = 0; ai < x->argc && ai < MAX_ARGS; ai++)
 			if (strcmp(x->args[ai], "d") == 0 || strcmp(x->args[ai], "f") == 0) return 1;
 	}
@@ -2452,6 +2633,20 @@ static int functionUsesFpu(const Function* fn) {
 static void emitRegAbiEntry(FILE* out, const Function* fn) {
 	fprintf(out, "\tmovem.l\t%s,-(a7)\n", REGABI_SAVE_REGS);
 	if (fn->usesFpu) fputs("\tfmovem.x\tfp0/fp1,-(a7)\n", out);
+	if (fn->wideLayout) {
+		int pi;
+		for (pi = 0; pi < fn->nargs; pi++) {
+			int off = fn->paramOff[pi];
+			if (fn->paramKind[pi] == 1) fprintf(out, "\tmove.l\td0,%d(%s)\n", off, framePtr());
+			else if (fn->paramKind[pi] == 2) fprintf(out, "\tmove.l\td1,%d(%s)\n", off, framePtr());
+			else if (fn->paramKind[pi] == 3)
+				fprintf(out, "\tmove.l\td0,%d(%s)\n\tmove.l\td1,%d(%s)\n\tlea\t%d(%s),a0\n\tmove.l\ta0,%d(%s)\n",
+					fn->boxOff, framePtr(), fn->boxOff + 4, framePtr(), fn->boxOff, framePtr(), off, framePtr());
+			else if (off != fn->paramStack[pi])
+				fprintf(out, "\tlea\t%d(%s),a0\n\tmove.l\ta0,%d(%s)\n", fn->paramStack[pi], framePtr(), off, framePtr());
+		}
+		return;
+	}
 	if (fn->regArgs >= 1) fprintf(out, "\tmove.l\td0,%d(%s)\n", paramOffset(fn, 0), framePtr());
 	if (fn->regArgs >= 2) fprintf(out, "\tmove.l\td1,%d(%s)\n", paramOffset(fn, 1), framePtr());
 }
@@ -2466,12 +2661,145 @@ static void emitRegAbiEntry(FILE* out, const Function* fn) {
  *-------------------------------------------------------------------------------------------------*/
 static void emitRegAbiReturn(FILE* out, const Function* fn) {
 	int saveBase = fn->frameBytes + REGABI_SAVE_BYTES;
-	fputs("\tmove.l\t(a7)+,d0\n", out);
+	/* an 8-byte result (long long, double) returns in d0 (high) and d1 (low); the IR stack
+	   holds the high long on top */
+	if (fn->retWide) fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n", out);
+	else fputs("\tmove.l\t(a7)+,d0\n", out);
 	/* The own assembler loads fmovem only from (an)+; a0 is restored by the movem below. */
 	if (fn->usesFpu)
 		fprintf(out, "\tlea\t%d(%s),a0\n\tfmovem.x\t(a0)+,fp0/fp1\n", -(saveBase + REGABI_FPSAVE_BYTES), framePtr());
-	fprintf(out, "\tmovem.l\t%d(%s),%s\n", -saveBase, framePtr(), REGABI_SAVE_REGS);
+	/* d1 carries the low half of an 8-byte result and is not restored then (d1 is saved first,
+	   at the lowest address, so the others start 4 bytes higher) */
+	if (fn->retWide) fprintf(out, "\tmovem.l\t%d(%s),d2-d7/a0-a4\n", -saveBase + 4, framePtr());
+	else fprintf(out, "\tmovem.l\t%d(%s),%s\n", -saveBase, framePtr(), REGABI_SAVE_REGS);
 	fprintf(out, "\tunlk\t%s\n\trts\n", framePtr());
+}
+
+/* Placement of the arguments of one call by the byte window of the ABI (docs/ABI_68K.md section
+   3): kind 0 stack (tmpOff in tc_extcall_tmp), 1 d0, 2 d1, 3 d0:d1 (8 bytes). Used by CALLEXT and,
+   since 2026-12-08, by CALL/CALLIND with a type signature (long long/double by value). */
+typedef struct {
+	int nargs;
+	int size[32];
+	int kind[32];
+	int tmpOff[32];
+	int stackBytes;
+} CallWindow;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    planCallWindow
+ * Description: Place the arguments of a call: in call order each named argument goes completely
+ *              into d0:d1 if it still fits, otherwise completely onto the stack; from the first
+ *              one on the stack the window stays closed, and every argument from fixedCount on
+ *              ("..." part) goes onto the stack.
+ * Parameter:   CallWindow* w                         receives the placement
+ *              int nargs                             number of arguments (at most 32)
+ *              int fixedCount                        number of named parameters
+ *              const int* sizes                      size of every argument, 4 or 8
+ *              int line                              IR line for the error message
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void planCallWindow(CallWindow* w, int nargs, int fixedCount, const int* sizes, int line) {
+	int regBytes = 0, regsOpen = 1, ai;
+	char msg[200];
+	w->nargs = nargs;
+	w->stackBytes = 0;
+	for (ai = 0; ai < nargs; ai++) {
+		w->size[ai] = sizes[ai];
+		if (ai >= fixedCount) regsOpen = 0; /* "..." argument: always on the stack */
+		if (regsOpen && regBytes + sizes[ai] <= 8) {
+			w->kind[ai] = (sizes[ai] == 8) ? 3 : (regBytes == 0 ? 1 : 2);
+			regBytes += sizes[ai];
+		} else {
+			regsOpen = 0; /* sticky: from here on EVERYTHING goes onto the stack */
+			w->kind[ai] = 0;
+			w->tmpOff[ai] = w->stackBytes;
+			w->stackBytes += sizes[ai];
+		}
+	}
+	if (w->stackBytes > EXTCALL_TMP_BYTES) { sprintf(msg, "IR line %d: too many stack argument bytes for a call (max %d)", line, EXTCALL_TMP_BYTES); fatal(msg); }
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitCallWindowPop
+ * Description: Take the arguments of a call off the IR stack (the last one is on top): register
+ *              arguments into d0/d1, stack arguments into tc_extcall_tmp (address in a0).
+ * Parameter:   FILE* out                             output file
+ *              const CallWindow* w                   placement
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitCallWindowPop(FILE* out, const CallWindow* w) {
+	int ai;
+	/* Load the address ONCE into a0 (a0 is a free scratch address register
+	   throughout this backend; no IR opcode requires it to remain valid beyond
+	   its own emission). small uses PC-relative "lea" to match the backend's
+	   PIC style; large uses the same a3 indirection mechanism as real globals.
+	   tc_extcall_tmp consequently receives an additional table entry AFTER
+	   all real globals (offset globalCount*4). */
+	if (w->stackBytes > 0) {
+		/* 2026-07-26: the tc_gadata entry is a link-time offset, not an
+		   absolute pointer (see emitLeaGlobal()); adda.l is required as usual. */
+		if (largeDataMode) fprintf(out, "\tmove.l\t%d(a3),a0\n\tadda.l\ta3,a0\n", globalCount * 4);
+		else fputs("\tlea\ttc_extcall_tmp(pc),a0\n", out);
+	}
+	/* On top of the IR operand stack lies the LAST argument (source
+	   order) -- so dismantle backwards. A double on the stack lies as
+	   hi/lo (PUSHD: lo pushed first, hi lies on top) -- the first of the
+	   two move.l therefore fetches hi. */
+	for (ai = w->nargs - 1; ai >= 0; ai--) {
+		if (w->kind[ai] == 0) {
+			if (w->size[ai] == 8) fprintf(out, "\tmove.l\t(a7)+,%d(a0)\n\tmove.l\t(a7)+,%d(a0)\n", w->tmpOff[ai], w->tmpOff[ai] + 4);
+			else fprintf(out, "\tmove.l\t(a7)+,%d(a0)\n", w->tmpOff[ai]);
+		} else if (w->kind[ai] == 3) {
+			fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n", out);
+		} else if (w->kind[ai] == 2) {
+			fputs("\tmove.l\t(a7)+,d1\n", out);
+		} else {
+			fputs("\tmove.l\t(a7)+,d0\n", out);
+		}
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitCallWindowPush
+ * Description: Put the stack arguments back onto the machine stack, right to left, so that the
+ *              first stack argument lands at the lowest address -- the real C convention. A
+ *              double is pushed lo-then-hi (like PUSHD), so that hi lies on top again.
+ * Parameter:   FILE* out                             output file
+ *              const CallWindow* w                   placement
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitCallWindowPush(FILE* out, const CallWindow* w) {
+	int ai;
+	for (ai = w->nargs - 1; ai >= 0; ai--) {
+		if (w->kind[ai] != 0) continue;
+		if (w->size[ai] == 8) fprintf(out, "\tmove.l\t%d(a0),-(a7)\n\tmove.l\t%d(a0),-(a7)\n", w->tmpOff[ai] + 4, w->tmpOff[ai]);
+		else fprintf(out, "\tmove.l\t%d(a0),-(a7)\n", w->tmpOff[ai]);
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    planSigWindow
+ * Description: Placement of a CALL/CALLIND with a type signature (ILP32 by value): the sizes
+ *              come from the argument classes of the signature.
+ * Parameter:   CallWindow* w                         receives the placement
+ *              int nargs                             number of arguments
+ *              const char* sig                       type signature "R:A1A2..."
+ *              int line                              IR line for the error message
+ * Return:      int                                   1 if the result is 8 bytes (d0:d1)
+ *-------------------------------------------------------------------------------------------------*/
+static int planSigWindow(CallWindow* w, int nargs, const char* sig, int line) {
+	int sizes[32];
+	const char* cls = strchr(sig, ':');
+	int ai;
+	char msg[200];
+	if (!cls || (int)strlen(cls + 1) != nargs || nargs > 32) {
+		sprintf(msg, "IR line %d: signature %s does not match %d arguments", line, sig, nargs);
+		fatal(msg);
+	}
+	for (ai = 0; ai < nargs; ai++) sizes[ai] = sigArgSize(cls[1 + ai]);
+	planCallWindow(w, nargs, nargs, sizes, line);
+	return sig[0] != ':' && sigArgSize(sig[0]) == 8;
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -2617,8 +2945,10 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		const char* mnem = strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QOR") == 0 ? "or" : "eor";
 		fprintf(out, "\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n"
 		             "\t%s.l\td2,d0\n\t%s.l\td1,d3\n\tmove.l\td0,-(a7)\n\tmove.l\td3,-(a7)\n", mnem, mnem);
-	} else if (strcmp(op, "QMUL") == 0 || strcmp(op, "QDIV") == 0 || strcmp(op, "QMOD") == 0) {
-		const char* fn2 = strcmp(op, "QMUL") == 0 ? "mul_i64" : strcmp(op, "QDIV") == 0 ? "div_i64" : "mod_i64";
+	} else if (strcmp(op, "QMUL") == 0 || strcmp(op, "QDIV") == 0 || strcmp(op, "QMOD") == 0 ||
+	           strcmp(op, "QUDIV") == 0 || strcmp(op, "QUMOD") == 0) {
+		const char* fn2 = strcmp(op, "QMUL") == 0 ? "mul_i64" : strcmp(op, "QDIV") == 0 ? "div_i64" :
+		                  strcmp(op, "QMOD") == 0 ? "mod_i64" : strcmp(op, "QUDIV") == 0 ? "udiv_u64" : "umod_u64";
 		char helperAsmName[24];
 		sprintf(helperAsmName, "tc_%s", fn2);
 		/* Calling convention of the own 64-bit helpers (see emitM68kCore):
@@ -2640,10 +2970,12 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		fputs("\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
 		fprintf(out, "\tbsr\t%s\n", helperAsmName);
 		fputs("\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
-	} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0) {
+	} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0 || strcmp(op, "QUSHR") == 0) {
 		int id = (*serial)++;
+		/* QUSHR (unsigned long long) shifts zeros into the high half (lsr), QSHR the sign. */
 		const char* body = strcmp(op, "QSHL") == 0
 			? "\tlsl.l\t#1,d0\n\troxl.l\t#1,d1\n"
+			: strcmp(op, "QUSHR") == 0 ? "\tlsr.l\t#1,d1\n\troxr.l\t#1,d0\n"
 			: "\tasr.l\t#1,d1\n\troxr.l\t#1,d0\n";
 		/* Variable shift count: the 68k has no native 64-bit shift, so it is
 		   done bit by bit in a loop -- the same basic idea as the division
@@ -2656,7 +2988,9 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		fprintf(out, "\tsubq.l\t#1,d2\n\tbra.s\ttc_qshift_loop_%d__%s\n", id, psectName);
 		fprintf(out, "tc_qshift_done_%d__%s:\n\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName);
 	} else if (strcmp(op, "QCMPEQ") == 0 || strcmp(op, "QCMPNE") == 0 || strcmp(op, "QCMPLT") == 0 ||
-	           strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0) {
+	           strcmp(op, "QCMPLE") == 0 || strcmp(op, "QCMPGT") == 0 || strcmp(op, "QCMPGE") == 0 ||
+	           strcmp(op, "QCMPULT") == 0 || strcmp(op, "QCMPULE") == 0 || strcmp(op, "QCMPUGT") == 0 ||
+	           strcmp(op, "QCMPUGE") == 0) {
 		/* 64-bit comparison: compare HI first, decide by LO only if equal --
 		   the classic two-word compare (not via a subtraction, which could
 		   itself overflow for extreme values and falsify the sign of the
@@ -2666,8 +3000,13 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		   (the lower 32 bits carry no sign of their own) -- hence blt/bgt
 		   for HI, but bcs/bhi (unsigned) for LO. */
 		int id = (*serial)++;
-		const char* hiLt = "blt"; const char* hiGt = "bgt";
+		/* unsigned long long (QCMPU..): the HI half compares unsigned as well. The U forms
+		   map onto the signed names for the result table below. */
+		int uns = strncmp(op, "QCMPU", 5) == 0;
+		const char* hiLt = uns ? "bcs" : "blt"; const char* hiGt = uns ? "bhi" : "bgt";
 		const char* loLt = "bcs"; const char* loGt = "bhi";
+		if (uns) op = strcmp(op, "QCMPULT") == 0 ? "QCMPLT" : strcmp(op, "QCMPULE") == 0 ? "QCMPLE" :
+		              strcmp(op, "QCMPUGT") == 0 ? "QCMPGT" : "QCMPGE";
 		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n", out);
 		fputs("\tcmp.l\td1,d3\n", out);
 		fprintf(out, "\t%s\ttc_qcmp_lt_%d__%s\n\t%s\ttc_qcmp_gt_%d__%s\n", hiLt, id, psectName, hiGt, id, psectName);
@@ -2707,20 +3046,46 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 			fprintf(out, "\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_i2qu_pos_%d__%s\n\tmoveq\t#-1,d1\n"
 			        "tc_i2qu_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n\tmove.l\td3,-(a7)\n\tmove.l\td2,-(a7)\n", id, psectName, id, psectName);
 		}
+	} else if (strcmp(op, "U2Q") == 0) {
+		/* Zero extension 32->64 of an unsigned int: the high half is 0. */
+		fputs("\tmove.l\t(a7)+,d0\n\tmove.l\td0,-(a7)\n\tclr.l\t-(a7)\n", out);
+	} else if (strcmp(op, "U2QUNDER") == 0) {
+		/* The unsigned int lies below the long long, as for I2QUNDER. */
+		fputs("\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d0\n\tmove.l\td0,-(a7)\n\tclr.l\t-(a7)\n"
+		      "\tmove.l\td3,-(a7)\n\tmove.l\td2,-(a7)\n", out);
+	} else if (strcmp(op, "UQ2D") == 0) {
+		/* unsigned long long -> double: as Q2D, but the HI half is unsigned too (+2^32 when it
+		   reads negative as int32). */
+		int id = (*serial)++;
+		fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
+		fputs("\tmove.l\t#$00000000,-(a7)\n\tmove.l\t#$41F00000,-(a7)\n\tfmove.d\t(a7)+,fp2\n", out);
+		fprintf(out, "\tfmove.l\td1,fp0\n\ttst.l\td1\n\tbpl.s\ttc_uq2d_hipos_%d__%s\n\tfadd.x\tfp2,fp0\n", id, psectName);
+		fprintf(out, "tc_uq2d_hipos_%d__%s:\tfmul.x\tfp2,fp0\n", id, psectName);
+		fprintf(out, "\tfmove.l\td0,fp1\n\ttst.l\td0\n\tbpl.s\ttc_uq2d_lopos_%d__%s\n\tfadd.x\tfp2,fp1\n", id, psectName);
+		fprintf(out, "tc_uq2d_lopos_%d__%s:\tfadd.x\tfp1,fp0\n\tfmove.d\tfp0,-(a7)\n", id, psectName);
+	} else if (strcmp(op, "D2UQ") == 0) {
+		/* double -> unsigned long long over the full range (emitD2QSplit); a negative value
+		   is undefined in C. */
+		fputs("\tfmove.d\t(a7)+,fp0\n", out);
+		emitD2QSplit(out);
+		fputs("\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
 	} else if (strcmp(op, "Q2I") == 0) {
 		/* Lower 32 bits -- like D2I "without rounding", lossless within these
 		   32 bits anyway. No branch, so no label -- not affected by the
 		   serialization gap above. */
 		fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n\tmove.l\td1,-(a7)\n", out);
 	} else if (strcmp(op, "D2Q") == 0) {
-		/* double -> long long: truncate towards zero (fintrz), then extend
-		   the 32-bit result to 64 with the right sign -- fmove.l yields only
-		   32 bits, exactly as with D2I. Serialized label for the same reason
-		   as for I2Q. */
+		/* double -> long long, truncated towards zero, over the full range (2026-12-08; before,
+		   the result was limited to 32 bits): convert the magnitude with emitD2QSplit and
+		   negate the 64-bit result for a negative value. d3 keeps the sign. */
 		{
 			int id = (*serial)++;
-			fprintf(out, "\tfmove.d\t(a7)+,fp0\n\tfintrz.x\tfp0,fp0\n\tfmove.l\tfp0,d0\n\tmoveq\t#0,d1\n\ttst.l\td0\n\tbpl.s\ttc_d2q_pos_%d__%s\n\tmoveq\t#-1,d1\n"
-			        "tc_d2q_pos_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName, id, psectName);
+			fputs("\tfmove.d\t(a7)+,fp0\n\tmoveq\t#0,d3\n\tftst.x\tfp0\n", out);
+			fprintf(out, "\tfbge\ttc_d2q_pos_%d__%s\n\tfneg.x\tfp0,fp0\n\tmoveq\t#1,d3\n", id, psectName);
+			fprintf(out, "tc_d2q_pos_%d__%s:\n", id, psectName);
+			emitD2QSplit(out);
+			fprintf(out, "\ttst.l\td3\n\tbeq.s\ttc_d2q_done_%d__%s\n\tneg.l\td0\n\tnegx.l\td1\n", id, psectName);
+			fprintf(out, "tc_d2q_done_%d__%s:\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", id, psectName);
 		}
 	} else if (strcmp(op, "Q2D") == 0) {
 		/* long long -> double: a 64-bit integer has no direct FPU load
@@ -2751,6 +3116,91 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    emitInitAddrValue
+ * Description: Emit the "dc.l" of an address initializer (GINITADDR, GINITADDRAT): the assembler
+ *              name of the target global or function, plus the byte offset. The loader relocates
+ *              it through the initialized-reference table of the module.
+ * Parameter:   FILE* out                             output file
+ *              int ai                                index into the initAddr tables
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitInitAddrValue(FILE* out, int ai) {
+	/* The IR carries the RAW name of the target ("__str0", "v", "add"); in the assembler it
+	   is called like every global or function, with prefix and possibly module suffix --
+	   otherwise the pointer points to a symbol that does not exist. */
+	char tAsmName[NAME_LEN + 40];
+	int tgt = findGlobal(initAddrSym[ai]);
+	if (tgt >= 0) mangledName(tAsmName, "tc_g_", globals[tgt].name, globals[tgt].isStatic);
+	else {
+		int fi = findFunction(initAddrSym[ai]);
+		if (fi < 0) fatal("GINITADDR refers to an unknown global variable or function");
+		mangledName(tAsmName, FUNC_PREFIX, initAddrSym[ai], funcs[fi].isStatic);
+	}
+	if (initAddrAdd[ai] != 0) fprintf(out, "\tdc.l\t%s+%d\n", tAsmName, initAddrAdd[ai]);
+	else fprintf(out, "\tdc.l\t%s\n", tAsmName);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitSigCall68k
+ * Description: Direct CALL/CALLP with a type signature (ILP32 by value, 2026-12-08, KNOWN_BUGS
+ *              32): long long/double arguments in d0:d1 or on the stack by the byte window, an
+ *              8-byte result in d0:d1 pushed back onto the IR stack. A function of its own so that
+ *              the big emission function stays within the reach of a 68k word branch.
+ * Parameter:   FILE* out                             output file
+ *              const Instr* insP                     CALL <name> <nargs> <signature>
+ *              int* serial                           label counter of the call sites
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitSigCall68k(FILE* out, const Instr* insP, int* serial) {
+	int nargsC = number(insP->args[1], insP->line);
+	int callee = findFunction(insP->args[0]);
+	char asmName[NAME_LEN + 40];
+	char msg[200];
+	CallWindow win;
+	int retWide;
+	if (callee < 0) { sprintf(msg, "IR line %d: unknown function %s", insP->line, insP->args[0]); fatal(msg); }
+	if (!funcs[callee].regAbi || funcs[callee].isVariadic) { sprintf(msg, "IR line %d: signature call of %s needs the register convention", insP->line, insP->args[0]); fatal(msg); }
+	mangledName(asmName, FUNC_PREFIX, insP->args[0], funcs[callee].isStatic);
+	retWide = planSigWindow(&win, nargsC, insP->args[2], insP->line);
+	emitCallWindowPop(out, &win);
+	emitCallWindowPush(out, &win);
+	emitCall(out, asmName, 8 * 4 + externCount * 4 + callee * 4, serial, psectName);
+	if (win.stackBytes) fprintf(out, "\tlea\t%d(a7),a7\n", win.stackBytes);
+	if (retWide) fputs("\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
+	else fputs("\tmove.l\td0,-(a7)\n", out);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitSigCallInd68k
+ * Description: Indirect call with a type signature (ILP32 by value): the arguments come off the
+ *              IR stack first, then the function pointer below them, then the stack arguments go
+ *              back on; an 8-byte result in d0:d1 is pushed back onto the IR stack.
+ * Parameter:   FILE* out                             output file
+ *              const Instr* insP                     CALLIND <nargs> <signature>
+ *              int* serial                           label counter of the call sites
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitSigCallInd68k(FILE* out, const Instr* insP, int* serial) {
+	int nargsI = number(insP->args[0], insP->line);
+	CallWindow win;
+	int retWide = planSigWindow(&win, nargsI, insP->args[1], insP->line);
+	emitCallWindowPop(out, &win);
+	fputs("\tmove.l\t(a7)+,a2\n", out);
+	emitCallWindowPush(out, &win);
+	fputs("\tjsr\t(a2)\n", out);
+	if (largeDataMode) {
+		int id = (*serial)++;
+		char anchor[NAME_LEN + 40];
+		fprintf(out, "tc_callret_%d__%s:\n", id, psectName);
+		sprintf(anchor, "tc_callret_%d__%s", id, psectName);
+		emitTableBases(out, anchor, psectName);
+	}
+	if (win.stackBytes) fprintf(out, "\tlea\t%d(a7),a7\n", win.stackBytes);
+	if (retWide) fputs("\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
+	else fputs("\tmove.l\td0,-(a7)\n", out);
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    emitIR
  * Description: Translate the whole IR into 68k assembly: module header, tables, runtime core,
  *              functions and data sections.
@@ -2761,7 +3211,7 @@ static void emitIR(FILE* out) {
 	int serial = 0;
 	int fi, k;
 	char msg[300];
-	int order[MAX_FUNCS];
+	int* order;
 	int oi;
 	int gi;
 
@@ -3077,7 +3527,7 @@ static void emitIR(FILE* out) {
 	   (functionally equivalent: all backend opcodes read the value only AFTER
 	   a STORE to it). */
 	emitAlign(out);
-	fputs(nativeMode ? "tc_extcall_tmp:\tdc.l\t0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n" : "tc_extcall_tmp:\tds.l\t16\n", out);
+	fputs(nativeMode ? "tc_extcall_tmp:\tdc.l\t0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n" : "tc_extcall_tmp:\tds.l\t32\n", out);
 	/* Scratch field for CALLEXTD (2026-09-24, found live while auditing
 	   qclib vsect bugs): a CALLEXTD call is a CALLEXT/CALLEXTP whose
 	   external function returns "double". The real callee returns the value
@@ -3117,6 +3567,8 @@ static void emitIR(FILE* out) {
 	   indirection table itself stays in registration order (its entries are
 	   absolute addresses resolved by the linker and do not depend on the
 	   emission order). */
+	order = (int*)malloc((funcCount + 1) * (int)sizeof(int));
+	if (!order) fatal("out of memory for the function order");
 	if (nativeMode && largeDataMode) {
 		int mainIdx = findFunction("main");
 		oi = 0;
@@ -3398,6 +3850,8 @@ static void emitIR(FILE* out) {
 				fprintf(out, "\tmove.l\t(a7)+,d0\n\ttst.l\td0\n\tbeq\ttc_%s__%s\n", insP->args[0], psectName);
 			} else if (strcmp(op, "JNZ") == 0 && insP->argc == 1) {
 				fprintf(out, "\tmove.l\t(a7)+,d0\n\ttst.l\td0\n\tbne\ttc_%s__%s\n", insP->args[0], psectName);
+			} else if ((strcmp(op, "CALL") == 0 || strcmp(op, "CALLP") == 0) && insP->argc == 3 && strchr(insP->args[2], ':')) {
+				emitSigCall68k(out, insP, &serial);
 			} else if ((strcmp(op, "CALL") == 0 || strcmp(op, "CALLP") == 0) && insP->argc == 2) {
 				int nargsC = number(insP->args[1], insP->line);
 				int callee = findFunction(insP->args[0]);
@@ -3461,6 +3915,8 @@ static void emitIR(FILE* out) {
 				   $df8) in a0, and a call through the pointer faulted. ql68k resolves
 				   "lea name(pc)" to targets that are too far through its jump table (-a). */
 				fprintf(out, "\tlea\t%s(pc),a0\n\tmove.l\ta0,-(a7)\n", insP->args[0]);
+			} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && insP->argc == 2 && strchr(insP->args[1], ':')) {
+				emitSigCallInd68k(out, insP, &serial);
 			} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && insP->argc == 1) {
 				/* Indirect call through a function pointer. At entry, the stack layout
 				   (from the BOTTOM up) is: first the pointer, above it arg1..argN.
@@ -3519,9 +3975,9 @@ static void emitIR(FILE* out) {
 				int nargsC = number(insP->args[1], insP->line);
 				int fixedCount = number(insP->args[2], insP->line);
 				const char* widths = insP->args[3];
-				/* argKind: 0 = stack, 1 = d0 only, 2 = d1 only, 3 = d0:d1 (double). */
-				int argSize[16], argKind[16], argTmpOff[16];
-				int regBytes = 0, regsOpen = 1, stackBytes = 0, ai;
+				/* placement (kind 0 = stack, 1 = d0 only, 2 = d1 only, 3 = d0:d1), see planCallWindow */
+				CallWindow win;
+				int argSize[16], ai;
 				/* The window covers only the first fixedCount arguments, the named parameters
 				   of the callee; every "..." argument goes on the stack even when d1 is still
 				   free, as in the reference convention (docs/ABI_68K.md section 5 and section
@@ -3531,57 +3987,10 @@ static void emitIR(FILE* out) {
 				if (fixedCount < 0 || fixedCount > nargsC) { sprintf(msg, "IR line %d: CALLEXT fixed argument count %d outside 0..%d", insP->line, fixedCount, nargsC); fatal(msg); }
 				if (nargsC > 16) { sprintf(msg, "IR line %d: too many arguments for an external call (max 16)", insP->line); fatal(msg); }
 				if ((int)strlen(widths) != nargsC) { sprintf(msg, "IR line %d: CALLEXT width list \"%s\" does not match the argument count %d", insP->line, widths, nargsC); fatal(msg); }
-				for (ai = 0; ai < nargsC; ai++) {
-					argSize[ai] = (widths[ai] == '8') ? 8 : 4;
-					if (ai >= fixedCount) regsOpen = 0; /* "..." argument: always on the stack */
-					if (regsOpen && regBytes + argSize[ai] <= 8) {
-						argKind[ai] = (argSize[ai] == 8) ? 3 : (regBytes == 0 ? 1 : 2);
-						regBytes += argSize[ai];
-					} else {
-						regsOpen = 0; /* sticky: from here on EVERYTHING goes onto the stack */
-						argKind[ai] = 0;
-						argTmpOff[ai] = stackBytes;
-						stackBytes += argSize[ai];
-					}
-				}
-				if (stackBytes > EXTCALL_TMP_BYTES) { sprintf(msg, "IR line %d: too many stack argument bytes for an external call (max %d)", insP->line, EXTCALL_TMP_BYTES); fatal(msg); }
-				/* Load the address ONCE into a0 (a0 is a free scratch address register
-				   throughout this backend; no IR opcode requires it to remain valid beyond
-				   its own emission). small uses PC-relative "lea" to match the backend's
-				   PIC style; large uses the same a3 indirection mechanism as real globals.
-				   tc_extcall_tmp consequently receives an additional table entry AFTER
-				   all real globals (offset globalCount*4). */
-				if (stackBytes > 0) {
-					/* 2026-07-26: the tc_gadata entry is a link-time offset, not an
-					   absolute pointer (see emitLeaGlobal()); adda.l is required as usual. */
-					if (largeDataMode) fprintf(out, "\tmove.l\t%d(a3),a0\n\tadda.l\ta3,a0\n", globalCount * 4);
-					else fputs("\tlea\ttc_extcall_tmp(pc),a0\n", out);
-				}
-				/* On top of the IR operand stack lies the LAST argument (source
-				   order) -- so dismantle backwards. A double on the stack lies as
-				   hi/lo (PUSHD: lo pushed first, hi lies on top) -- the first of the
-				   two move.l therefore fetches hi. */
-				for (ai = nargsC - 1; ai >= 0; ai--) {
-					if (argKind[ai] == 0) {
-						if (argSize[ai] == 8) fprintf(out, "\tmove.l\t(a7)+,%d(a0)\n\tmove.l\t(a7)+,%d(a0)\n", argTmpOff[ai], argTmpOff[ai] + 4);
-						else fprintf(out, "\tmove.l\t(a7)+,%d(a0)\n", argTmpOff[ai]);
-					} else if (argKind[ai] == 3) {
-						fputs("\tmove.l\t(a7)+,d0\n\tmove.l\t(a7)+,d1\n", out);
-					} else if (argKind[ai] == 2) {
-						fputs("\tmove.l\t(a7)+,d1\n", out);
-					} else {
-						fputs("\tmove.l\t(a7)+,d0\n", out);
-					}
-				}
-				/* Back onto the machine stack, right to left (source order traversed
-				   backwards), so that the FIRST stack argument lands at the LOWEST
-				   address -- the real C convention. A double is pushed lo-then-hi
-				   (like PUSHD), so that hi lies on top again. */
-				for (ai = nargsC - 1; ai >= 0; ai--) {
-					if (argKind[ai] != 0) continue;
-					if (argSize[ai] == 8) fprintf(out, "\tmove.l\t%d(a0),-(a7)\n\tmove.l\t%d(a0),-(a7)\n", argTmpOff[ai] + 4, argTmpOff[ai]);
-					else fprintf(out, "\tmove.l\t%d(a0),-(a7)\n", argTmpOff[ai]);
-				}
+				for (ai = 0; ai < nargsC; ai++) argSize[ai] = (widths[ai] == '8') ? 8 : 4;
+				planCallWindow(&win, nargsC, fixedCount, argSize, insP->line);
+				emitCallWindowPop(out, &win);
+				emitCallWindowPush(out, &win);
 				/* IMPORTANT (2026-07-24, found live on the real Q9): "jsr <name>" to an
 				   external symbol is resolved PIC-safe (PC-relative) by the
 				   assembler/linker ONLY if it is written as "bsr" -- a raw "jsr"
@@ -3622,7 +4031,7 @@ static void emitIR(FILE* out) {
 				} else {
 					fprintf(out, "\t%s\t%s\n", nativeMode ? "bsr" : "jsr", insP->args[0]);
 				}
-				if (stackBytes) fprintf(out, "\tlea\t%d(a7),a7\n", stackBytes);
+				if (win.stackBytes) fprintf(out, "\tlea\t%d(a7),a7\n", win.stackBytes);
 				if (strcmp(op, "CALLEXTD") == 0) {
 					/* Box d0:d1 (the real return value, per the C library ABI) into
 					   tc_extretd_tmp and push its ADDRESS instead -- matches what a
@@ -3656,7 +4065,7 @@ static void emitIR(FILE* out) {
 			} else if (strcmp(op, "PRINTC") == 0) {
 				fputs("\tmove.l\t(a7)+,d0\n", out);
 				emitCall(out, "tc_putchar", helperTableOffset("tc_putchar"), &serial, psectName);
-			} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 || strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITF") == 0 || strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 || strcmp(op, "GINITADDR") == 0) {
+			} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 || strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITF") == 0 || strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 || strcmp(op, "GINITADDR") == 0 || strcmp(op, "GINITADDRAT") == 0) {
 				/* Static local variable: already processed by collectGlobals() (its address
 				   and initial value are emitted in the DATA/BSS section); this point in the
 				   function body is a pure no-op with no runtime action.
@@ -3786,22 +4195,32 @@ static void emitIR(FILE* out) {
 				emitAlign(out);
 				mangledName(gAsmName2, "tc_g_", g->name, g->isStatic);
 				fprintf(out, "%s:\n", gAsmName2);
+				if (g->isArray && g->elemSize == 1) {
+					/* Byte block of a structure (GINITAT bytes) with pointer fields
+					   (GINITADDRAT): bytes as dc.b, each pointer field as dc.l at its offset.
+					   Pointer fields lie on even offsets, so no alignment is inserted. */
+					int b = 0;
+					while (b < g->length) {
+						int hit = -1;
+						for (ai = 0; ai < initAddrCount; ai++) {
+							if (initAddrGidx[ai] == gi && initAddrAt[ai] && initAddrIdx[ai] == b) { hit = ai; break; }
+						}
+						if (hit >= 0) {
+							emitInitAddrValue(out, hit);
+							b += 4;
+						} else {
+							fprintf(out, "\tdc.b\t%d\n", (g->init && b < g->initLen) ? (g->init[b] & 255) : 0);
+							b++;
+						}
+					}
+					continue;
+				}
 				for (slot = 0; slot < (g->isArray ? g->length : 1); slot++) {
-					const char* sym = 0;
+					int hit = -1;
 					for (ai = 0; ai < initAddrCount; ai++) {
-						if (initAddrGidx[ai] == gi && initAddrIdx[ai] == slot) { sym = initAddrSym[ai]; break; }
+						if (initAddrGidx[ai] == gi && !initAddrAt[ai] && initAddrIdx[ai] == slot) { hit = ai; break; }
 					}
-					if (sym) {
-						/* The IR carries the RAW name of the target ("__str0");
-						   in the assembler it is called like every global, with
-						   prefix and possibly module suffix -- otherwise the
-						   pointer points to a symbol that does not exist. */
-						int tgt = findGlobal(sym);
-						char tAsmName[NAME_LEN + 40];
-						if (tgt < 0) fatal("GINITADDR refers to an unknown global variable");
-						mangledName(tAsmName, "tc_g_", globals[tgt].name, globals[tgt].isStatic);
-						fprintf(out, "\tdc.l\t%s\n", tAsmName);
-					}
+					if (hit >= 0) emitInitAddrValue(out, hit);
 					else if (g->init && slot < g->initLen) fprintf(out, "\tdc.l\t%d\n", g->init[slot]);
 					else fputs("\tdc.l\t0\n", out);
 				}
@@ -3835,6 +4254,7 @@ static void emitIR(FILE* out) {
 		}
 	}
 	if (nativeMode) fputs("\tends\n", out);
+	free((char*)order);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -3909,11 +4329,21 @@ int main(int argc, char* argv[]) {
 		if (funcs[i].convention[0] != '\0' && strcmp(funcs[i].convention, "driver") != 0) continue;
 		funcs[i].regAbi = 1;
 		funcs[i].regArgs = funcs[i].nargs < REGABI_WINDOW_ARGS ? funcs[i].nargs : REGABI_WINDOW_ARGS;
+		if (funcs[i].sig[0] != '\0' && !funcs[i].isVariadic) layoutWideParams(&funcs[i]);
 	}
 	for (i = 0; i < functionOffsetCount; i++) {
 		int highest = functionHighest[i];
 		funcs[i].locals = highest >= funcs[i].nargs ? highest - funcs[i].nargs + 1 : 0;
 		funcs[i].frameBytes = ((funcs[i].regArgs + funcs[i].locals) * 4 + functionArrayBytes[i] + 3) & ~3;
+		/* the 8-byte box for a long long/double parameter that came in d0:d1, at the bottom */
+		if (funcs[i].wideLayout && funcs[i].nargs > 0) {
+			int pk;
+			for (pk = 0; pk < funcs[i].nargs; pk++) if (funcs[i].paramKind[pk] == 3) break;
+			if (pk < funcs[i].nargs) {
+				funcs[i].frameBytes += 8;
+				funcs[i].boxOff = -funcs[i].frameBytes;
+			}
+		}
 	}
 	collectExterns();
 	resetIR();

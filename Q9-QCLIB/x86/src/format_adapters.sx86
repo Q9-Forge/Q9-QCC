@@ -1,56 +1,79 @@
 ;-------------------------------------------------------------------------------------------------
 ; File:        format_adapters.sx86
 ;
-; Description: C-callable adapters for the variadic formatting core in format.c. The public
-;              entry points use the x86 cdecl stack layout; q9_format uses QCC's internal
-;              parameter order (first argument at the highest stack offset).
+; Description: cdecl entry points of the variadic output functions of the x86 C library. QCC
+;              cannot define a variadic function for x86 yet, so each entry hands the address of
+;              its own argument area (the caller's cells, ascending from [ebp + 8]) to the C
+;              core q9_format together with the layout kind (Q9_FMT_* in format.c):
+;                printf   0  format, ...
+;                fprintf  1  stream, format, ...
+;                sprintf  2  buffer, format, ...
+;                snprintf 3  buffer, size, format, ...
 ; Owner:       afoe / cla
 ; Version:     0.10
 ;
 ; This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+;
+; Edition History
+;---------+-----+--------------------------------------------------------------------------+------
+; Date    | Ver.| Description                                                              | By
+;---------+-----+--------------------------------------------------------------------------+------
+; 26-12-07| 0.10| Initial version: printf, fprintf, sprintf, snprintf                      | ada
+;---------+-----+--------------------------------------------------------------------------+------
+
+	nam	format_adapters
+	psect	format_adapters,0x0002,0,1,0,0
+
+	global	printf,fprintf,sprintf,snprintf
+
 ;-------------------------------------------------------------------------------------------------
-
-        psect   qclib_format_adapters,0,0,0,0,0
-
-        global  tc_printf,printf
+; Function:    printf, fprintf, sprintf, snprintf
+; Description: Call q9_format(&first argument, kind) and return its result in eax.
+; Parameter:   the caller's arguments on the stack (cdecl)
+; Return:      eax                                   number of characters, or -1
+;-------------------------------------------------------------------------------------------------
 printf:
-tc_printf:
-        push    ebp
-        mov     ebp,esp
-        lea     eax,[ebp+8]             ; cdecl argument array: format, then variadic words
-        push    eax                     ; q9_format arg 0: argument array
-        push    0                       ; q9_format arg 1: printf
-        call    tc_q9_format
-        add     esp,8
-        mov     esp,ebp
-        pop     ebp
-        ret
+	push	ebp
+	mov	ebp, esp
+	push	dword 0
+	lea	eax, [ebp + 8]
+	push	eax
+	call	q9_format
+	add	esp, 8
+	leave
+	ret
 
-        global  tc_fprintf,fprintf
 fprintf:
-tc_fprintf:
-        push    ebp
-        mov     ebp,esp
-        lea     eax,[ebp+8]             ; stream, format, then variadic words
-        push    eax
-        push    1                       ; q9_format arg 1: fprintf
-        call    tc_q9_format
-        add     esp,8
-        mov     esp,ebp
-        pop     ebp
-        ret
+	push	ebp
+	mov	ebp, esp
+	push	dword 1
+	lea	eax, [ebp + 8]
+	push	eax
+	call	q9_format
+	add	esp, 8
+	leave
+	ret
 
-        global  tc_sprintf,sprintf
 sprintf:
-tc_sprintf:
-        push    ebp
-        mov     ebp,esp
-        lea     eax,[ebp+8]             ; destination, format, then variadic words
-        push    eax
-        push    2                       ; q9_format arg 1: sprintf
-        call    tc_q9_format
-        add     esp,8
-        mov     esp,ebp
-        pop     ebp
-        ret
-        ends
+	push	ebp
+	mov	ebp, esp
+	push	dword 2
+	lea	eax, [ebp + 8]
+	push	eax
+	call	q9_format
+	add	esp, 8
+	leave
+	ret
+
+snprintf:
+	push	ebp
+	mov	ebp, esp
+	push	dword 3
+	lea	eax, [ebp + 8]
+	push	eax
+	call	q9_format
+	add	esp, 8
+	leave
+	ret
+
+	end

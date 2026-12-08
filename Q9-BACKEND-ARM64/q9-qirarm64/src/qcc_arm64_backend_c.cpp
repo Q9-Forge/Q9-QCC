@@ -17,7 +17,7 @@
  *              Written in plain C without STL, exceptions or std::string so that QCC itself can
  *              translate it.
  * Owner:       afoe / cla
- * Version:     0.72
+ * Version:     0.74
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -59,6 +59,8 @@
  *         |     | assignments; global unsigned short no longer rejected                    |
  * 26-12-06| 0.72| Named structure parameters of variadic functions copied into the frame;  | cla
  *         |     | one va_list block per va_list variable                                   |
+ * 26-12-08| 0.73| unsigned long long: QUDIV, QUMOD, QUSHR, QCMPU*, U2Q(UNDER), UQ2D, D2UQ     | ada
+ * 26-12-08| 0.74| GINITADDRAT: pointer fields in the byte block of a global structure      | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -328,6 +330,7 @@ typedef struct {
 #define INIT_QUAD   2 /* GINITD/GINITQ: element index + hi/lo */
 #define INIT_AT     3 /* GINITAT: byte offset + field size + value */
 #define INIT_ADDR   4 /* GINITADDR: element index + target global symbol */
+#define INIT_ADDRAT 5 /* GINITADDRAT: byte offset in a byte block + target symbol */
 
 struct GInitNode {                   /* typedef after the struct (KNOWN_BUGS 9) */
 	struct GInitNode* next;
@@ -795,18 +798,23 @@ static void pass1Collect(const char* path) {
 			node->fsz = fsz;
 			node->val = number(args[3], line);
 			appendGlobalInit(&globals[gi], node);
-		} else if (strcmp(op, "GINITADDR") == 0) {
+		} else if (strcmp(op, "GINITADDR") == 0 || strcmp(op, "GINITADDRAT") == 0) {
+			/* GINITADDRAT (2026-12-08): a pointer field in the byte block of a structure,
+			   idx is its byte offset; the eight bytes become one relocated .quad. */
 			int gi, idx;
+			int at = strcmp(op, "GINITADDRAT") == 0;
 			GInitNode* node;
 			if (argc != 3 && argc != 4) fatal("invalid GINITADDR");
 			gi = findGlobal(args[0]);
 			if (gi < 0) fatal("GINITADDR for unknown global variable");
 			idx = number(args[1], line);
-			if (idx < 0 || (globals[gi].isArray && idx >= globals[gi].length))
+			if (at && (!globals[gi].isChar || idx < 0 || idx + 8 > globals[gi].length))
+				fatal("GINITADDRAT offset outside the object");
+			if (!at && (idx < 0 || (globals[gi].isArray && idx >= globals[gi].length)))
 				fatal("GINITADDR index outside the array");
 			node = (GInitNode*)arenaAlloc(&permArena, sizeof(GInitNode));
 			memset(node, 0, sizeof(GInitNode));
-			node->kind = INIT_ADDR;
+			node->kind = at ? INIT_ADDRAT : INIT_ADDR;
 			node->idx = idx;
 			node->sym = arenaStrdup(&permArena, args[2]);
 			node->val = argc == 4 ? number(args[3], line) : 0; /* byte offset into the target */
@@ -2050,6 +2058,12 @@ static void emitFunction(FILE* o, Function* f) {
 			pop(o, "x1"); pop(o, "x0");
 			fputs("\tsdiv\tx2,x0,x1\n\tmsub\tx0,x2,x1,x0\n", o);
 			push(o, "x0");
+		} else if (strcmp(op, "QUDIV") == 0 || strcmp(op, "QUMOD") == 0) {
+			/* unsigned long long (also unsigned long in LP64) */
+			pop(o, "x1"); pop(o, "x0");
+			if (strcmp(op, "QUDIV") == 0) fputs("\tudiv\tx0,x0,x1\n", o);
+			else fputs("\tudiv\tx2,x0,x1\n\tmsub\tx0,x2,x1,x0\n", o);
+			push(o, "x0");
 		} else if (strcmp(op, "QNEG") == 0) {
 			pop(o, "x0"); fputs("\tneg\tx0,x0\n", o); push(o, "x0");
 		} else if (strcmp(op, "QNOT") == 0) {
@@ -2058,14 +2072,16 @@ static void emitFunction(FILE* o, Function* f) {
 			pop(o, "x0"); fputs("\tmov\tx1,x0\n", o); pop(o, "x0");
 			fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QAND") == 0 ? "and" : strcmp(op, "QXOR") == 0 ? "eor" : "orr");
 			push(o, "x0");
-		} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0) {
+		} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0 || strcmp(op, "QUSHR") == 0) {
 			pop(o, "w1"); pop(o, "x0");
-			fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QSHL") == 0 ? "lslv" : "asrv");
+			fprintf(o, "\t%s\tx0,x0,x1\n", strcmp(op, "QSHL") == 0 ? "lslv" : strcmp(op, "QUSHR") == 0 ? "lsrv" : "asrv");
 			push(o, "x0");
 		} else if (strncmp(op, "QCMP", 4) == 0) {
 			const char* cc = strcmp(op, "QCMPLT") == 0 ? "lt" : strcmp(op, "QCMPGT") == 0 ? "gt" :
 			                 strcmp(op, "QCMPLE") == 0 ? "le" : strcmp(op, "QCMPGE") == 0 ? "ge" :
-			                 strcmp(op, "QCMPEQ") == 0 ? "eq" : strcmp(op, "QCMPNE") == 0 ? "ne" : NULL;
+			                 strcmp(op, "QCMPEQ") == 0 ? "eq" : strcmp(op, "QCMPNE") == 0 ? "ne" :
+			                 strcmp(op, "QCMPULT") == 0 ? "lo" : strcmp(op, "QCMPUGT") == 0 ? "hi" :
+			                 strcmp(op, "QCMPULE") == 0 ? "ls" : strcmp(op, "QCMPUGE") == 0 ? "hs" : NULL;
 			if (!cc) fatal("unknown long long comparison");
 			pop(o, "x1"); pop(o, "x0");
 			fprintf(o, "\tcmp\tx0,x1\n\tcset\tw0,%s\n", cc);
@@ -2076,6 +2092,13 @@ static void emitFunction(FILE* o, Function* f) {
 			push(o, "x0");
 		} else if (strcmp(op, "I2QUNDER") == 0) {
 			fputs("\tldr\tw0,[sp,#16]\n\tsxtw\tx0,w0\n\tstr\tx0,[sp,#16]\n", o);
+		} else if (strcmp(op, "U2Q") == 0) {
+			/* Zero extension of an unsigned int: a write to a W register clears the upper half. */
+			pop(o, "w0");
+			fputs("\tmov\tw0,w0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "U2QUNDER") == 0) {
+			fputs("\tldr\tw0,[sp,#16]\n\tstr\tx0,[sp,#16]\n", o);
 		} else if (strcmp(op, "Q2P") == 0 || strcmp(op, "P2Q") == 0) {
 			/* LP64: long long and pointers are both 64-bit stack slots; nothing to convert. */
 		} else if (strcmp(op, "Q2I") == 0) {
@@ -2088,6 +2111,14 @@ static void emitFunction(FILE* o, Function* f) {
 		} else if (strcmp(op, "Q2D") == 0) {
 			pop(o, "x0");
 			fputs("\tscvtf\td0,x0\n\tfmov\tx0,d0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "D2UQ") == 0) {
+			pop(o, "x0");
+			fputs("\tfmov\td0,x0\n\tfcvtzu\tx0,d0\n", o);
+			push(o, "x0");
+		} else if (strcmp(op, "UQ2D") == 0) {
+			pop(o, "x0");
+			fputs("\tucvtf\td0,x0\n\tfmov\tx0,d0\n", o);
 			push(o, "x0");
 		} else if (strcmp(op, "SWAP") == 0) {
 			fputs("\tldr\tx0,[sp]\n\tldr\tx1,[sp,#16]\n\tstr\tx1,[sp]\n\tstr\tx0,[sp,#16]\n", o);
@@ -2182,7 +2213,7 @@ static void emitFunction(FILE* o, Function* f) {
 		} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 ||
 		           strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITF") == 0 ||
 		           strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 ||
-		           strcmp(op, "GINITADDR") == 0) {
+		           strcmp(op, "GINITADDR") == 0 || strcmp(op, "GINITADDRAT") == 0) {
 			/* Static locals were handled in pass 1. */
 		} else {
 			sprintf(msg, "IR line %d: unknown opcode %s", x->line, op);
@@ -2280,13 +2311,15 @@ static void emitInitializedArray(FILE* o, const Global* g) {
 				for (b = 0; b < nd->fsz && (nd->idx + b) < g->length; b++) {
 					vals[nd->idx + b] = (int)(((unsigned int)nd->val >> (8 * b)) & 0xffu);
 				}
-			} else if (nd->kind == INIT_ADDR && nd->idx >= 0 && nd->idx < g->length) {
+			} else if ((nd->kind == INIT_ADDR || nd->kind == INIT_ADDRAT) && nd->idx >= 0 && nd->idx < g->length) {
 				syms[nd->idx] = nd->sym;
 				vals[nd->idx] = nd->val;
 			}
 		}
 		for (e = 0; e < g->length; e++) {
 			if (syms[e] != NULL) {
+				/* in a byte block (GINITADDRAT) the pointer takes eight of its bytes */
+				int span = g->isChar ? 8 : 1;
 				int tgi = findGlobal(syms[e]);
 				char tsym[128];
 				if (tgi >= 0) formatGlobalSym(tsym, &globals[tgi]);
@@ -2294,6 +2327,7 @@ static void emitInitializedArray(FILE* o, const Global* g) {
 				else sprintf(tsym, "%stc_g_%s", pfx, syms[e]);
 				if (vals[e] != 0) fprintf(o, "\t.quad\t%s+%d\n", tsym, vals[e]);
 				else fprintf(o, "\t.quad\t%s\n", tsym);
+				e += span - 1;
 			} else {
 				fprintf(o, "\t.%s\t%d\n",
 					g->isChar ? "byte" : g->isShort ? "short" : g->isPointer ? "quad" : "long",

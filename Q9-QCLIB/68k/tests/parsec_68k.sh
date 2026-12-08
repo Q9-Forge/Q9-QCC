@@ -21,7 +21,7 @@
 #              Exit code: 0 both halves right, 1 difference or run error, 2 setup error,
 #              77 skipped.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -31,6 +31,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-09-14| 0.10| Initial version                                                          | afoe
 # 26-12-01| 0.20| Configurable through tools/target_env.sh, English                        | cla
+# 26-12-08| 0.21| The generated parser (qcc_p.c, qcc.s68) is compared with the host too     | ada
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -153,6 +154,14 @@ echo "== 5/6 fetch the result =="
 "$Q9_TOOLSHED" copy -r "$WORK/img.hda,/q9parsec/qcc.lextab" "$WORK/target/qcc.lextab" >/dev/null 2>&1 ||
 	die "cannot read the work file back from the image"
 echo "  $(wc -c < "$WORK/target/qcc.lextab" | tr -d ' ') bytes"
+# the generated parser as well, when the code generation ran through
+if [ "$codegenOk" -eq 1 ]; then
+	for f in qcc_p.c qcc.s68; do
+		"$Q9_TOOLSHED" copy -r "$WORK/img.hda,/q9parsec/$f" "$WORK/target/$f" >/dev/null 2>&1 ||
+			die "cannot read $f back from the image"
+	done
+	echo "  qcc_p.c $(wc -c < "$WORK/target/qcc_p.c" | tr -d ' ') bytes, qcc.s68 $(wc -c < "$WORK/target/qcc.s68" | tr -d ' ') bytes"
+fi
 
 echo "== 6/6 check the fixed point =="
 if diff <(norm "$WORK/host/qcc.lextab") <(norm "$WORK/target/qcc.lextab") > "$WORK/diff.txt"; then
@@ -163,16 +172,29 @@ else
 	echo "  work file DIFFERS ($(grep -c '^[<>]' "$WORK/diff.txt") lines):"
 	head -20 "$WORK/diff.txt" | sed 's/^/    /'
 fi
+genOk=0
+if [ "$codegenOk" -eq 1 ]; then
+	genOk=1
+	for f in qcc_p.c qcc.s68; do
+		if diff <(norm "$WORK/host/$f") <(norm "$WORK/target/$f") > "$WORK/diff_$f.txt"; then
+			echo "  $f BYTE-IDENTICAL to the host run"
+		else
+			genOk=0
+			echo "  $f DIFFERS ($(grep -c '^[<>]' "$WORK/diff_$f.txt") lines):"
+			head -10 "$WORK/diff_$f.txt" | sed 's/^/    /'
+		fi
+	done
+fi
 echo
-if [ "$tabOk" -eq 1 ] && [ "$codegenOk" -eq 1 ]; then
+if [ "$tabOk" -eq 1 ] && [ "$genOk" -eq 1 ]; then
 	echo "PARSEC RUNS ON THE 68030: the parser generator translates the real qcc grammar"
-	echo "there to the same work file as on the host, and the code generation runs through."
+	echo "there to the same work file and the same generated parser as on the host."
 	rm -rf "$WORK"
 	exit 0
 fi
 if [ "$tabOk" -eq 1 ]; then
 	echo "HALF: grammar -> work file holds on the 68030 (byte-identical), the code generation"
-	echo "does not (see step 4). (work directory: $WORK)"
+	echo "does not (see steps 4 and 6). (work directory: $WORK)"
 else
 	echo "FAILED: the work file differs already. (work directory: $WORK)"
 fi

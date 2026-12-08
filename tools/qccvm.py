@@ -4,7 +4,7 @@
 #
 # Description: Interpret Q9 stack IR for compiler and optimizer tests.
 # Owner:       Q9-Forge
-# Version:     0.13
+# Version:     0.16
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -19,6 +19,9 @@
 #         |     | (KNOWN_BUGS 15)                                                          |
 # 26-12-05| 0.13| float as a 4-byte type: tag f rounds to single precision, LOADF/STOREF,  | cla
 #         |     | LOADGF/STOREGF, GINITF, FROUND                                           |
+# 26-12-08| 0.14| unsigned long long: QUDIV, QUMOD, QUSHR, QCMPU*, U2Q(UNDER), UQ2D, D2UQ     | ada
+# 26-12-08| 0.15| GINITADDR with a function target and a byte offset; GINITADDRAT          | ada
+# 26-12-08| 0.16| ILP32 long long/double arguments by value (signature): boxed for callee  | ada
 #---------+-----+--------------------------------------------------------------------------+------
 import re
 import struct
@@ -288,6 +291,35 @@ def run(prog):
     func_meta = {}
     label_at = {}
     globals_ = {}
+
+    def init_address(target, addend):
+        # Address constant of an initializer: a global (Pointer keeps byte offsets) or a
+        # function.
+        if target in globals_:
+            return Pointer(globals_[target], addend)
+        return FnRef(target)
+
+    # ILP32 passes long long and double by value since 2026-12-08 (KNOWN_BUGS 32): such a call
+    # carries a type signature "R:A1A2..." in which an 8-byte class (d, f, q) occurs, and the
+    # callee reads the parameter through its slot ("LOADP n; LOADIND q"), so the VM hands it a
+    # one-cell block with the value. LP64 IR carries a signature on every function (main has
+    # "i:"), there the slot holds the value itself.
+    def sig_of(words):
+        for w in words:
+            if ":" in w:
+                return w
+        return None
+    def sig_wide(sig):
+        return any(c in "dfq" for c in sig.replace(":", ""))
+    lp64 = any(sig is not None and not sig_wide(sig)
+               for sig in (sig_of(args) for op, args in prog if op == "FUNC"))
+    def box_wide(callargs, sig):
+        if sig is None or lp64:
+            return callargs
+        classes = sig.split(":", 1)[1]
+        return [Pointer([a]) if k < len(classes) and classes[k] in "dfq" else a
+                for k, a in enumerate(callargs)]
+
     for i, (op, args) in enumerate(prog):
         if op == "GLOBAL":
             globals_[args[0]] = [int(args[1]) if len(args) >= 2 else 0]
@@ -316,8 +348,12 @@ def run(prog):
             qlo = int(args[3]) & 0xffffffff
             globals_[args[0]][int(args[1])] = s64((qhi << 32) | qlo)
         elif op == "GINITADDR":
-            # A global address initializer becomes a pointer to another VM block.
-            globals_[args[0]][int(args[1])] = Pointer(globals_[args[2]])
+            # A global address initializer becomes a pointer to another VM block or a
+            # function; an optional fourth operand is a byte offset into the target.
+            globals_[args[0]][int(args[1])] = init_address(args[2], int(args[3]) if len(args) >= 4 else 0)
+        elif op == "GINITADDRAT":
+            # Pointer field of a global structure at a byte offset (cells as for GINITAT).
+            globals_[args[0]][int(args[1]) // type_size("p")] = init_address(args[2], int(args[3]) if len(args) >= 4 else 0)
         elif op == "FUNC":
             func_start[args[0]] = i + 1
             # Record the named parameter count and variadic flag for calls.
@@ -491,6 +527,30 @@ def run(prog):
         elif op == "QSHR":
             # Python right shifts negative integers arithmetically.
             b = opstack.pop(); a = opstack.pop(); opstack.append(a >> b); ip += 1
+        elif op == "QUSHR":
+            # unsigned long long: shift the 64-bit pattern in zeros.
+            b = opstack.pop(); a = opstack.pop()
+            opstack.append(s64((a & 0xffffffffffffffff) >> b)); ip += 1
+        elif op in ("QUDIV", "QUMOD"):
+            # unsigned long long: divide the 64-bit patterns.
+            b = opstack.pop() & 0xffffffffffffffff; a = opstack.pop() & 0xffffffffffffffff
+            if b == 0:
+                sys.stderr.write("qccvm: Division durch null (long long)\n")
+                return 2
+            opstack.append(s64(a // b if op == "QUDIV" else a % b)); ip += 1
+        elif op in ("QCMPULT", "QCMPULE", "QCMPUGT", "QCMPUGE"):
+            b = opstack.pop() & 0xffffffffffffffff; a = opstack.pop() & 0xffffffffffffffff
+            r = {"QCMPULT": a < b, "QCMPULE": a <= b, "QCMPUGT": a > b, "QCMPUGE": a >= b}[op]
+            opstack.append(1 if r else 0); ip += 1
+        elif op == "U2Q":
+            # Zero extension of an unsigned int.
+            opstack.append(opstack.pop() & 0xffffffff); ip += 1
+        elif op == "U2QUNDER":
+            opstack[-2] = opstack[-2] & 0xffffffff; ip += 1
+        elif op == "UQ2D":
+            opstack.append(float(opstack.pop() & 0xffffffffffffffff)); ip += 1
+        elif op == "D2UQ":
+            opstack.append(s64(int(opstack.pop()))); ip += 1
         elif op in ("QCMPEQ", "QCMPNE", "QCMPLT", "QCMPLE", "QCMPGT", "QCMPGE"):
             b = opstack.pop(); a = opstack.pop()
             r = {"QCMPEQ": a == b, "QCMPNE": a != b, "QCMPLT": a < b,
@@ -678,7 +738,7 @@ def run(prog):
                 if a.block is not b.block: raise RuntimeError("qccvm: comparison of unrelated pointers")
                 result = a.offset < b.offset if op == "PCMPLT" else a.offset <= b.offset if op == "PCMPLE" else a.offset > b.offset if op == "PCMPGT" else a.offset >= b.offset
             opstack.append(1 if result else 0); ip += 1
-        elif op == "GLOBAL" or op == "GARRAY" or op == "GINIT" or op == "GINITD" or op == "GINITF" or op == "GINITQ" or op == "GINITAT" or op == "GINITADDR" or op == "LABEL" or op == "FUNC" or op == "ENDFUNC":
+        elif op == "GLOBAL" or op == "GARRAY" or op == "GINIT" or op == "GINITD" or op == "GINITF" or op == "GINITQ" or op == "GINITAT" or op == "GINITADDR" or op == "GINITADDRAT" or op == "LABEL" or op == "FUNC" or op == "ENDFUNC":
             ip += 1
         elif op == "JMP":
             ip = label_at[args[0]]
@@ -717,7 +777,7 @@ def run(prog):
             ip += 1
         elif op == "CALL" or op == "CALLP":
             name = args[0]; n = int(args[1])
-            callargs = [opstack.pop() for _ in range(n)][::-1]
+            callargs = box_wide([opstack.pop() for _ in range(n)][::-1], sig_of(args[2:]))
             # Named arguments occupy local slots. Store remaining arguments separately
             # to prevent collisions with slots allocated to the function's locals.
             meta = func_meta.get(name)
@@ -736,7 +796,7 @@ def run(prog):
             # The function pointer precedes the arguments on the operand stack. Pop
             # the arguments first, then the pointer.
             n = int(args[0])
-            callargs = [opstack.pop() for _ in range(n)][::-1]
+            callargs = box_wide([opstack.pop() for _ in range(n)][::-1], sig_of(args[1:]))
             fnref = opstack.pop()
             if not isinstance(fnref, FnRef):
                 print("qccvm: CALLIND through a value that is not a function pointer",

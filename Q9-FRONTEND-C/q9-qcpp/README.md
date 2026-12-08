@@ -15,11 +15,12 @@ produces byte-identical output on both.
 
 ## Language scope
 
-ISO C89 (ANSI X3.159-1989) section 3.8 plus C99 variadic macros: `#define`
+ISO C89 (ANSI X3.159-1989) section 3.8 plus the C99 preprocessor additions
+(variadic macros, empty macro arguments, `_Pragma`, `__STDC_VERSION__`): `#define`
 (object-like, function-like and variadic), `#undef`, `#include` (`"…"` and `<…>`), `#if` / `#ifdef` /
 `#ifndef` / `#elif` / `#else` / `#endif`, `#line`, `#error`, `#pragma`, the
 operators `#` and `##`, `defined`, `__FILE__` / `__LINE__` / `__DATE__` /
-`__TIME__` / `__STDC__`.
+`__TIME__` / `__STDC__` / `__STDC_VERSION__`.
 
 In addition:
 
@@ -35,6 +36,12 @@ In addition:
 - **`#pragma once`** is honored and not passed through. The path under which
   the file was loaded identifies it; the same header reached through two
   different paths is not detected.
+- **`_Pragma("…")`** (C99 6.10.9), also as the result of a macro expansion: the
+  string is destringized and emitted as a `#pragma` line of its own;
+  `_Pragma("once")` acts like `#pragma once`.
+- **Empty macro arguments** (C99 6.10.3) such as `F(1, , 3)` or `F()`; an empty
+  operand of `##` is a placemarker, so `CAT(, y)` gives `y` and `CAT(,)` gives
+  nothing.
 - `#warning`, `#ident` / `#sccs` (ignored) and `# <number> "file"` line markers
   of other preprocessors, so that tools can be chained.
 - **All three line-end forms**: LF (host), CR+LF (DOS/Windows) and CR (Q9,
@@ -45,7 +52,8 @@ In addition:
 
 `_Q9` ("compiled with the Q9 tools") and `_Q9OS` ("the target is Q9") are the
 tool chain's own identifiers. `_OSK` and `_UCC` are predefined as compatibility
-macros for existing target sources. `__STDC__` is set only with `-ansi`; system
+macros for existing target sources. `__STDC__` is set only with `-ansi`, `-std=c89`/`-std=c90` or `-std=c99`;
+`-std=c99` also sets `__STDC_VERSION__` to `199901L`. System
 headers switch between K&R and prototype declarations on it, and QCC needs the
 prototype branch. `-nopredef` removes all four target macros.
 
@@ -56,7 +64,8 @@ prototype branch. `-nopredef` removes all four target macros.
 | `-D<name>[=<value>]` | predefine a macro |
 | `-U<name>` | remove a macro |
 | `-I<directory>` | search path for `#include` |
-| `-ansi` | set `__STDC__` to 1 |
+| `-ansi`, `-std=c89`, `-std=c90` | set `__STDC__` to 1 |
+| `-std=c99` | set `__STDC__` to 1 and `__STDC_VERSION__` to `199901L` |
 | `-nopredef` | do not predefine the target macros |
 | `-lines` | emit `#line` markers |
 | `-min` | do not fill skipped lines with line breaks |

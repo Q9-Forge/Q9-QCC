@@ -11,7 +11,7 @@
  *
  *              Usage: qrarm64 <input.s> <output.r> [-mcpu=<cpu>] [--stats]
  * Owner:       afoe / cla
- * Version:     0.15
+ * Version:     0.17
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -29,6 +29,8 @@
  * 26-12-05| 0.14| ldrsb, ldrsh, ldursb, ldursh, sxtb, sxth (signed char and short,         | cla
  *         |     | KNOWN_BUGS 15)                                                           |
  * 26-12-05| 0.15| fcvt between d and s registers; ldr/str/ldur/stur of s registers (float) | cla
+ * 26-12-08| 0.16| ucvtf and fcvtzu (unsigned long long conversions)                        | ada
+ * 26-12-08| 0.17| .quad/.long sym+N: symbolic datum with an addend                         | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -1150,18 +1152,22 @@ static void assembleInsn(int pass, int line, const char* mnem, char* ops[], int 
 		if (sd >= 0 && dn >= 0) { emitInsn32(pass, 0x1E624000u | ((uint32_t)dn << 5) | (uint32_t)sd); return; }
 		fatalLine(line, "invalid fcvt");
 	}
-	if (strcmp(mnem, "scvtf") == 0 && nops == 2) {
+	if ((strcmp(mnem, "scvtf") == 0 || strcmp(mnem, "ucvtf") == 0) && nops == 2) {
+		/* ucvtf (unsigned source) differs from scvtf in opcode bit 16. */
 		int d0 = parseFpReg(ops[0]);
+		uint32_t base = strcmp(mnem, "ucvtf") == 0 ? 0x1E630000u : 0x1E620000u;
 		r1 = parseGpReg(ops[1], &s1, &sp1);
-		if (d0 < 0 || r1 < 0) fatalLine(line, "invalid scvtf");
-		emitInsn32(pass, ((uint32_t)s1 << 31) | 0x1E620000u | ((uint32_t)r1 << 5) | (uint32_t)d0);
+		if (d0 < 0 || r1 < 0) fatalLine(line, "invalid scvtf/ucvtf");
+		emitInsn32(pass, ((uint32_t)s1 << 31) | base | ((uint32_t)r1 << 5) | (uint32_t)d0);
 		return;
 	}
-	if (strcmp(mnem, "fcvtzs") == 0 && nops == 2) {
+	if ((strcmp(mnem, "fcvtzs") == 0 || strcmp(mnem, "fcvtzu") == 0) && nops == 2) {
+		/* fcvtzu (unsigned result) differs from fcvtzs in opcode bit 16. */
 		int d1 = parseFpReg(ops[1]);
+		uint32_t base = strcmp(mnem, "fcvtzu") == 0 ? 0x1E790000u : 0x1E780000u;
 		r0 = parseGpReg(ops[0], &s0, &sp0);
-		if (r0 < 0 || d1 < 0) fatalLine(line, "invalid fcvtzs");
-		emitInsn32(pass, ((uint32_t)s0 << 31) | 0x1E780000u | ((uint32_t)d1 << 5) | (uint32_t)r0);
+		if (r0 < 0 || d1 < 0) fatalLine(line, "invalid fcvtzs/fcvtzu");
+		emitInsn32(pass, ((uint32_t)s0 << 31) | base | ((uint32_t)d1 << 5) | (uint32_t)r0);
 		return;
 	}
 
@@ -1349,12 +1355,29 @@ static void runPass(const char* path, int pass) {
 						else bufPutLE64(dst, v);
 					}
 				} else {
-					/* Symbolic relocation (.quad sym or .long sym) */
-					uint32_t sidx = getOrAddSym(rest);
+					/* Symbolic relocation (.quad sym or .long sym), optionally with an addend
+					   "sym+N" / "sym-N" (address constant "&t[2]" of an initializer). */
+					uint32_t sidx;
+					int64_t addend = 0;
+					char symText[256];
+					int si = 0;
+					while (rest[si] != 0 && si < 255 && (si == 0 || (rest[si] != '+' && rest[si] != '-'))) {
+						symText[si] = rest[si];
+						si++;
+					}
+					symText[si] = 0;
+					while (si > 0 && (symText[si - 1] == ' ' || symText[si - 1] == '\t')) symText[--si] = 0;
+					if (rest[si] == '+' || rest[si] == '-') {
+						const char* at = rest + si;
+						while (*at == '+' || *at == '-') at++;
+						if (!parseImm(at, &addend)) fatalLine(line, "bad addend of a symbolic datum");
+						if (rest[si] == '-') addend = -addend;
+					}
+					sidx = getOrAddSym(symText);
 					if (width != 8 && width != 4) fatalLine(line, "symbolic datum must be .long or .quad");
 					if (pass == 2) {
 						ByteBuf* dst = (curSection == ROF64_SEC_TEXT) ? &textBuf : &dataBuf;
-						addReloc((uint8_t)curSection, width == 8 ? R_Q9A64_ABS64 : R_Q9A64_ABS32, curPos(), sidx, 0);
+						addReloc((uint8_t)curSection, width == 8 ? R_Q9A64_ABS64 : R_Q9A64_ABS32, curPos(), sidx, addend);
 						if (width == 8) bufPutLE64(dst, 0);
 						else bufPutLE32(dst, 0);
 					}

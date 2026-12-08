@@ -5,9 +5,10 @@
 # Description: Build a test program with QCC/QRX86/QLX86, boot it under QEMU in a small multiboot
 #              frame and check the result register. Without option: code generator test, --clib:
 #              C library integration, --syscalls: service wrappers against a mock. Checks
-#              generated code only, not a target system.
+#              generated code only, not a target system. --int64: long long and unsigned long long
+#              (int64.c).
 # Owner:       afoe / cla
-# Version:     0.21
+# Version:     0.23
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -18,6 +19,8 @@
 # 26-11-26| 0.10| Initial version                                                          | afoe
 # 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
 # 26-12-02| 0.21| Library path Q9-QCLIB/x86 (moved from Q9-BACKEND-x86/q9-qclib)           | cla
+# 26-12-07| 0.22| --clib and --syscalls do not assemble external_pair.sx86                 | ada
+# 26-12-08| 0.23| --int64: 64-bit integers (int64.c)                                       | ada
 #---------+-----+--------------------------------------------------------------------------+------
 """Run QIRX86/QRX86/QLX86 output under QEMU (code generation check only)."""
 from pathlib import Path
@@ -31,8 +34,9 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 SYS = "--syscalls" in sys.argv
+INT64 = "--int64" in sys.argv
 CLIB = "--clib" in sys.argv or SYS
-SOURCE = HERE / ("native_blocks.c" if SYS else "clib_integration.c" if CLIB else "backend_semantics.c")
+SOURCE = HERE / ("native_blocks.c" if SYS else "int64.c" if INT64 else "clib_integration.c" if CLIB else "backend_semantics.c")
 
 def run(*args, cwd=None):
     subprocess.run([str(a) for a in args], cwd=cwd, check=True)
@@ -41,7 +45,11 @@ with tempfile.TemporaryDirectory(prefix="q9-x86-semantics-") as directory:
     work = Path(directory)
     run(ROOT / "Q9-QCC/build/qcc", "--target", "Q9-x86", "-S", "--tmpdir", work / "tmp",
         "-o", work / "check.sx86", SOURCE, cwd=ROOT / "Q9-QCC")
-    for name, source in (("check", work / "check.sx86"), ("external", HERE / "external_pair.sx86")):
+    # external_pair.sx86 serves only the code generator test; the library runs do not link it.
+    pairs = [("check", work / "check.sx86")]
+    if not CLIB and not INT64:
+        pairs.append(("external", HERE / "external_pair.sx86"))
+    for name, source in pairs:
         run(ROOT / "Q9-BACKEND-x86/q9-qrx86/build/qrx86", source, work / (name + ".r"))
     obj = (work / "check.r").read_bytes()
     at = obj.index(b"\0", 56) + 1
@@ -60,7 +68,9 @@ with tempfile.TemporaryDirectory(prefix="q9-x86-semantics-") as directory:
     if SYS:
         for name in ("path_native", "syscalls_native", "process_native", "time_native", "fd_native"):
             obj += (ROOT / "Q9-QCLIB/x86/build" / (name + ".r")).read_bytes()
-    (work / "all.r").write_bytes(obj + ((ROOT / "Q9-QCLIB/x86/build/qclib.r").read_bytes() if CLIB else (work / "external.r").read_bytes()))
+    # --int64 links the program alone: it needs neither the library nor external_pair.
+    extra = (ROOT / "Q9-QCLIB/x86/build/qclib.r").read_bytes() if CLIB else b"" if INT64 else (work / "external.r").read_bytes()
+    (work / "all.r").write_bytes(obj + extra)
     run(ROOT / "Q9-BACKEND-x86/q9-qlx86/build/qlx86", "--emit-prototype", work / "all.r",
         "-O=" + str(work / "all.qmod"))
     linked = (work / "all.qmod").read_bytes()
@@ -68,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix="q9-x86-semantics-") as directory:
     # call/pop references stay valid at this load address. The module
     # container and loader relocation are not exercised here.
     bss = struct.unpack_from(">I", linked, 16)[0]
-    if not CLIB:
+    if not CLIB and not INT64:
         assert bss == 0
     (work / "code.bin").write_bytes(linked[56:] + bytes(bss))
     boot = f""".section .multiboot,"a"
@@ -109,4 +119,4 @@ qcc_code:
     # _start follows the 12-byte multiboot header; halt follows CLI (1),
     # MOV ESP (5), CALL (5), MOV EBX,EAX (2). EIP after HLT is +14.
     assert (eax, ebx, esp, eip) == (0, 0, 0x200000, 0x10001a), registers.group(0)
-    print("PASS: " + ("service block builders with mock trap" if SYS else "CLib integration" if CLIB else "backend semantics") + " through QCC/QRX86/QLX86 under QEMU")
+    print("PASS: " + ("service block builders with mock trap" if SYS else "64-bit integers" if INT64 else "CLib integration" if CLIB else "backend semantics") + " through QCC/QRX86/QLX86 under QEMU")

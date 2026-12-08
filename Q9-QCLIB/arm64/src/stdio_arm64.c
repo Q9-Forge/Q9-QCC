@@ -6,7 +6,7 @@
  *              Q9-OS ARM64 I/O system calls (Q9A_I_OPEN, Q9A_I_CREATE, Q9A_I_READ, Q9A_I_WRITE,
  *              Q9A_I_SEEK, Q9A_I_CLOSE).
  * Owner:       afoe / cla
- * Version:     0.16
+ * Version:     0.18
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -22,10 +22,13 @@
  *         |     | va_arg (AAPCS64 va_list), no raw-slot workaround (KNOWN_BUGS 33)         |
  * 26-12-05| 0.15| vfprintf, vprintf, vsprintf                                              | cla
  * 26-12-07| 0.16| Add bounded snprintf and vsnprintf output                         | lucy
+ * 26-12-07| 0.17| q9_va_copy for the C99 va_copy of stdarg.h                               | ada
+ * 26-12-08| 0.18| va_copy blocks are taken from a free list and released by q9_va_end      | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern int q9a_svc2(int code, int a, int b);
@@ -972,4 +975,65 @@ int vsprintf(char *buf, const char *fmt, va_list ap) {
  *-------------------------------------------------------------------------------------------------*/
 int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
 	return q9a_vformat(NULL, buf, size, fmt, ap);
+}
+
+/* Copy blocks of va_copy (stdarg.h). A va_list is the address of an AAPCS64 va_list block
+   (__stack, __gr_top, __vr_top: 8 bytes each; __gr_offs, __vr_offs: 4 bytes each), which
+   va_arg advances in place, so a copy needs a block of its own. A block stays taken until
+   va_end (q9_va_end) releases it, so a live copy is never reused; Q9_VA_COPIES in stdarg.h
+   names how many copies can be live at the same time. */
+#define Q9A_VA_BLOCK_BYTES 32
+#define Q9A_VA_COPIES      16
+static char q9a_va_blocks[512];   /* Q9A_VA_COPIES * Q9A_VA_BLOCK_BYTES */
+static char q9a_va_taken[16];     /* Q9A_VA_COPIES: 1 while the block holds a live copy */
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9_va_copy
+ * Description: Copy a va_list for the C99 va_copy: the AAPCS64 block is copied into the next copy
+ *              block; both lists then advance independently.
+ * Parameter:   va_list src                           list to copy (address of its block)
+ * Return:      va_list                               address of the copy
+ *-------------------------------------------------------------------------------------------------*/
+va_list q9_va_copy(va_list src) {
+	char *from;
+	char *to;
+	va_list dst;
+	int i;
+
+	i = 0;
+	while (i < Q9A_VA_COPIES && q9a_va_taken[i]) i++;
+	if (i >= Q9A_VA_COPIES) {
+		/* More live copies than blocks: reusing one would corrupt a list in use. */
+		fputs("va_copy: more than Q9_VA_COPIES copies without va_end\n", stderr);
+		abort();
+	}
+	q9a_va_taken[i] = 1;
+	memcpy(&from, &src, sizeof(from));
+	to = &q9a_va_blocks[i * Q9A_VA_BLOCK_BYTES];
+	memcpy(to, from, Q9A_VA_BLOCK_BYTES);
+	memcpy(&dst, &to, sizeof(dst));
+	return dst;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9_va_end
+ * Description: The C99 va_end on ARM64 (stdarg.h): release the copy block of a list made by
+ *              va_copy. A list from va_start needs nothing, its block lies in the frame of the
+ *              variadic function.
+ * Parameter:   va_list ap                            list to end
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void q9_va_end(va_list ap) {
+	char *at;
+	char *first;
+	int i;
+
+	memcpy(&at, &ap, sizeof(at));
+	first = &q9a_va_blocks[0];
+	for (i = 0; i < Q9A_VA_COPIES; i++) {
+		if (at == first + i * Q9A_VA_BLOCK_BYTES) {
+			q9a_va_taken[i] = 0;
+			return;
+		}
+	}
 }

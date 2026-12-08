@@ -4,7 +4,7 @@
  * Description: Integration test of the x86 C library under QEMU (run_backend_semantics.py
  *              --clib); the path functions are replaced by stubs.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.22
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -14,6 +14,8 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-11-26| 0.10| Initial version                                                          | afoe
  * 26-11-30| 0.20| Migration: English, neutral wording, headers, named constants            | cla
+ * 26-12-07| 0.21| C99: snprintf, vsnprintf, length modifiers hh, z, t, ll (checks 44-50)  | ada
+ * 26-12-08| 0.22| checks 51-52: long long arguments of sprintf/snprintf (CALLEXT width 8)  | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -76,6 +78,7 @@ int main(void)
 	int n;
 	char *p, *q, *t;
 	int values[5];
+	int cells[4];
 	int key;
 	int *found;
 	struct in_addr address;
@@ -114,6 +117,35 @@ int main(void)
 		return 28;
 	if (sprintf(b, "%d", (int)0x80000000U) != 11 || strcmp(b, "-2147483648"))
 		return 29;
+	/* C99 bounded output and length modifiers */
+	if (snprintf(b, 6, "%d", 1234567890) != 10 || strcmp(b, "12345"))
+		return 44;
+	if (snprintf((char *)0, 0, "%s", "length") != 6)
+		return 45;
+	b[0] = 'x';
+	b[1] = '#';
+	if (snprintf(b, 1, "abc") != 3 || b[0] != 0 || b[1] != '#')
+		return 46;
+	if (snprintf(b, sizeof(b), "%hhd %hhu %zu %td", 255, 257, (size_t)4000000000U, (ptrdiff_t)-5) != 18 ||
+	    strcmp(b, "-1 1 4000000000 -5"))
+		return 47;
+	/* vsnprintf takes the argument cells; a long long takes two, the low word first:
+	   -1234567890123 = 0xFFFFFEE08E04FB35 */
+	cells[0] = (int)0x8E04FB35U;
+	cells[1] = (int)0xFFFFFEE0U;
+	cells[2] = (int)"ok";
+	cells[3] = 42;
+	if (vsnprintf(b, sizeof(b), "%lld|%s=%d", cells) != 20 || strcmp(b, "-1234567890123|ok=42"))
+		return 48;
+	if (vsnprintf(b, 5, "%lld|%s=%d", cells) != 20 || strcmp(b, "-123"))
+		return 49;
+	if (sprintf(b, "%#llx", 0, 1) != 11 || strcmp(b, "0x100000000"))
+		return 50;
+	/* long long arguments passed straight through the variadic adapter (CALLEXT width 8) */
+	if (sprintf(b, "%lld|%d", -5000000000LL, 7) != 13 || strcmp(b, "-5000000000|7"))
+		return 51;
+	if (snprintf(b, sizeof(b), "%llu %s", 18446744073709551615ULL, "x") != 22 || strcmp(b, "18446744073709551615 x"))
+		return 52;
 	p = malloc(100);
 	q = malloc(100);
 	if (!p || !q)

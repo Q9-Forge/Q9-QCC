@@ -2,11 +2,10 @@
  * File:        stdint.h
  *
  * Description: Exact-width integer types for QCC on every CPU. QCC sizes: char 1, short 2,
- *              int and long 4, long long 8 bytes. uint64_t and the pointer-sized types are not
- *              defined yet: QCC has no unsigned long long (KNOWN_BUGS 20), and a pointer is
- *              4 bytes on 68k and x86 but 8 bytes on ARM64.
+ *              int 4, long 4 (68k, x86) or 8 (ARM64), long long 8 bytes. A pointer is 4 bytes
+ *              on 68k and x86 but 8 bytes on ARM64.
  * Owner:       Q9-Forge
- * Version:     0.21
+ * Version:     0.23
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +18,10 @@
  *         |     | uintptr_t, uint64_t, LONG limits                                         |
  * 26-12-06| 0.21| Limits INT*_MAX, UINT*_MAX, INT8_MIN, INT16_MIN and the macros INT*_C,   | cla
  *         |     | UINT*_C for 8, 16 and 32 bits                                            |
+ * 26-12-07| 0.22| C99: intmax_t, uintmax_t, INT64_MAX, INT64_C, INTMAX_C, UINTMAX_C,       | ada
+ *         |     | SIZE_MAX, INTPTR_MAX, UINTPTR_MAX, PTRDIFF_MAX                           |
+ * 26-12-08| 0.23| uint64_t, uintmax_t, UINT64_MAX, UINTMAX_MAX, UINT64_C, UINTMAX_C with   | ada
+ *         |     | unsigned long long on every CPU                                          |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef Q9_STDINT_H
@@ -35,12 +38,17 @@ typedef long long int64_t;
 #ifdef __Q9_ARM64__
 typedef long intptr_t;
 typedef unsigned long uintptr_t;
-/* QCC has no unsigned long long yet (KNOWN_BUGS 20); on ARM64 unsigned long has 64 bits. */
+/* LP64: unsigned long has 64 bits, the same type as unsigned long long for QCC. */
 typedef unsigned long uint64_t;
 #else
 typedef int intptr_t;
 typedef unsigned int uintptr_t;
+typedef unsigned long long uint64_t;
 #endif
+
+/* Greatest-width integer types (C99 7.18.1.5). */
+typedef int64_t intmax_t;
+typedef uint64_t uintmax_t;
 
 /* Limits of the exact-width types. Every value is a single literal: QCC does not accept a
    parenthesized expression in the initializer of a global (KNOWN_BUGS 12/17), so INT32_MIN,
@@ -53,6 +61,24 @@ typedef unsigned int uintptr_t;
 #define UINT16_MAX  65535
 #define INT32_MAX   2147483647
 #define UINT32_MAX  4294967295U
+#define INT64_MAX   9223372036854775807LL
+#define UINT64_MAX  18446744073709551615ULL
+#define INTMAX_MAX  9223372036854775807LL
+#define UINTMAX_MAX 18446744073709551615ULL
+
+/* Limits of the pointer-sized types (C99 7.18.2.4, 7.18.3). The minimum values are left out
+   for the same reason as INT32_MIN. */
+#ifdef __Q9_ARM64__
+#define INTPTR_MAX  9223372036854775807L
+#define UINTPTR_MAX 18446744073709551615UL
+#define PTRDIFF_MAX 9223372036854775807L
+#define SIZE_MAX    18446744073709551615UL
+#else
+#define INTPTR_MAX  2147483647
+#define UINTPTR_MAX 4294967295U
+#define PTRDIFF_MAX 2147483647
+#define SIZE_MAX    4294967295U
+#endif
 
 /* Integer constants of at least the given width. */
 #define INT8_C(value)   value
@@ -61,5 +87,9 @@ typedef unsigned int uintptr_t;
 #define UINT16_C(value) value
 #define INT32_C(value)  value
 #define UINT32_C(value) value ## U
+#define INT64_C(value)  value ## LL
+#define INTMAX_C(value) value ## LL
+#define UINT64_C(value)  value ## ULL
+#define UINTMAX_C(value) value ## ULL
 
 #endif /* Q9_STDINT_H */

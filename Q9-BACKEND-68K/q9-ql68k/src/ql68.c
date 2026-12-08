@@ -5,7 +5,7 @@
  *              a loadable 68k module (or a raw binary image).
  *              Usage: ql68 [options] <input.r> -O=<module>
  * Owner:       afoe / cla
- * Version:     0.22
+ * Version:     0.24
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,9 @@
  * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
  * 26-12-05| 0.21| Allocate ROF input and module output in reusable blocks                   | luc
  * 26-12-05| 0.22| Bound debug-name scans and align block helpers                           | luc
+ * 26-12-08| 0.23| Host QL_SYM 65536, QL_POOL 2 MB: self-compiling qcir needs more symbols  | ada
+ * 26-12-08| 0.24| Dynamic tables: psects, pointer lists, symbols, jump table, library      | ada
+ *         |     | index                                                                    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -27,8 +30,7 @@
  * The README summarizes the format facts.
  *
  * Written in the same subset as qr68 and qcpp so ql68 can later self-host:
- * no unions, no "->", no floating point, literal array sizes, fixed tables
- * instead of malloc, no adjacent string literals and no two-stage indexing
+ * no unions, no "->", no floating point, literal array sizes, no adjacent string literals and no two-stage indexing
  * of pointer arrays (QCC does not support the latter two forms).
  */
 
@@ -41,6 +43,7 @@ extern int fclose(char *fp);
 extern int fread(char *buf, int size, int n, char *fp);
 extern int fwrite(const char *buf, int size, int n, char *fp);
 extern char *malloc(int size);
+extern char *realloc(char *p, int size);
 
 /* ROF offsets use a 32 MiB virtual range backed by lazy 4 KiB blocks. */
 #define QL_BLOCK_SIZE 4096
@@ -55,44 +58,46 @@ static int inLen;
 static int outLen;
 static char inputName[256];
 
-#define QL_IREF   16384               /* Pointers per list. */
 
 
 /* ------------------------------------------------------------------ ROF */
 /* One entry per psect. Exactly one is the root psect; only it has a non-zero
    type/language value and only it supplies the module header. */
-#define QL_ROF    256
+/* Since 2026-12-08 the psect tables, the pointer lists, the symbol table, the jump table and the
+   library index grow on demand (qlGrow*); ROF_MAX, IREF_MAX, SYM_MAX, POOL_MAX, JT_MAX and
+   LIBROF_MAX are their current capacities. */
+static int ROF_MAX;
 
 static int rofN;
 static int rofRoot;          /* Root psect index. */
-static int rTyLan[QL_ROF];
-static int rAttRev[QL_ROF];
-static int rEdition[QL_ROF];
-static int rStat[QL_ROF];    /* Uninitialized data (ds in vsect). */
-static int rIDat[QL_ROF];    /* Initialized data (dc in vsect). */
-static int rRem[QL_ROF];     /* Reserved remote data (ds in vsect remote). */
-static int rCod[QL_ROF];
-static int rStk[QL_ROF];
-static int rEntry[QL_ROF];
-static int rTrap[QL_ROF];
-static int rNameAt[QL_ROF];  /* Offsets IN inBuf */
-static int rCodeAt[QL_ROF];
-static int rIDataAt[QL_ROF];
-static int rGlobAt[QL_ROF];
-static int rGlobN[QL_ROF];
-static int rExtAt[QL_ROF];
-static int rExtN[QL_ROF];
-static int rLocalAt[QL_ROF];
-static int rLocalN[QL_ROF];
-static int rDebugAt[QL_ROF];
-static int rDebugN[QL_ROF];
+static int *rTyLan;
+static int *rAttRev;
+static int *rEdition;
+static int *rStat;    /* Uninitialized data (ds in vsect). */
+static int *rIDat;    /* Initialized data (dc in vsect). */
+static int *rRem;     /* Reserved remote data (ds in vsect remote). */
+static int *rCod;
+static int *rStk;
+static int *rEntry;
+static int *rTrap;
+static int *rNameAt;  /* Offsets IN inBuf */
+static int *rCodeAt;
+static int *rIDataAt;
+static int *rGlobAt;
+static int *rGlobN;
+static int *rExtAt;
+static int *rExtN;
+static int *rLocalAt;
+static int *rLocalN;
+static int *rDebugAt;
+static int *rDebugN;
 
 /* Psect locations after layout in the module and data areas. */
-static int bCode[QL_ROF];    /* Code module offset. */
-static int bUninit[QL_ROF];  /* ds-data offset. */
-static int bInit[QL_ROF];    /* dc-data offset. */
-static int bRemote[QL_ROF];  /* Remote-data offset. */
-static int bIDataMod[QL_ROF];/* dc-data module offset. */
+static int *bCode;    /* Code module offset. */
+static int *bUninit;  /* ds-data offset. */
+static int *bInit;    /* dc-data offset. */
+static int *bRemote;  /* Remote-data offset. */
+static int *bIDataMod;/* dc-data module offset. */
 
 /* Data-pointer bias. In a program (mod_exec), a6 points $8000 beyond the
    data-area start so a 16-bit displacement reaches the full 64 KiB window.
@@ -127,25 +132,15 @@ static int optSticky = 0;
 static int optRevision = -1;
 
 /* Pointer lists for the IRefs section. */
-static int irefCode[QL_IREF];
+static int IREF_MAX;
+static int *irefCode;
 static int irefCodeN;
-static int irefData[QL_IREF];
+static int *irefData;
 static int irefDataN;
 
-/* Symbol table. Capacity is sized from real inputs. Host builds need space
-   for the QCC self-hosting objects; target builds keep limits in mind
-   because every zero-initialized field increases the module data area. */
-#ifdef _Q9OS
-#define QL_SYM    32768             /* 2026-09-27: same as host (qcir: 21399 symbols) */
-#define QL_POOL  1048576
-#else
-#define QL_SYM    32768
-#define QL_POOL  1048576
-#endif
 #define QL_LIB    16
 #define QL_ARGS   1024              /* Arguments after expanding -z=. */
 #define QL_ZBUF    65536            /* Text of -z= files. */
-#define QL_JT     1024              /* Jump-table entries. */
 
 /* --- Jump table for -a -------------------------------------------------
    A `bsr.w target` reaches only +-32 KiB. For a more distant target, the
@@ -163,7 +158,8 @@ static int irefDataN;
 static int optJumpTab;         /* -a. */
 static int optSourceLines;      /* -g: write a .lines sidecar. */
 static int jtPlan;             /* 1 = counting pass. */
-static int jtSym[QL_JT];       /* One entry per symbol, not per call. */
+static int JT_MAX;
+static int *jtSym;             /* One entry per symbol, not per call. */
 static int jtN;
 static int jtBase;             /* Data offset of the table. */
 static int jtAt;               /* File offset of the table. */
@@ -187,16 +183,22 @@ static int jtFind(int si)
 
 /* Symbol table for resolving external references: library globals and
    symbols defined by the linker itself. */
-static char symPool[QL_POOL];
+static int POOL_MAX;
+static char *symPool;
 static int symPoolTop;
-static int symName[QL_SYM];    /* Index in symPool */
-static int symValue[QL_SYM];
-static int symType[QL_SYM];    /* Type word as in the ROF: 6 = equ, 4 = code ... */
+static int SYM_MAX;
+static int *symName;           /* Index in symPool */
+static int *symValue;
+static int *symType;           /* Type word as in the ROF: 6 = equ, 4 = code ... */
 static int symN;
 
-#define QL_LIBROF 2048          /* Modules in all libraries together */
 static const char *libPath[QL_LIB];
 static int libN;
+
+/* Offsets of the ROFs of all libraries in inBuf (see libIndex). */
+static int LIBROF_MAX;
+static int *libRofAt;
+static int libRofN;
 
 /*---------------------------------------------------------------------------------------------------
  * Function:    fatal
@@ -225,6 +227,169 @@ static int strLen(const char *s)
 	while (s[n] != 0)
 		n++;
 	return n;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    qlGrowInts
+ * Description: Grow an int table from oldN to newN elements, the new part cleared.
+ * Parameter:   int* p                                table, 0 at first
+ *              int oldN                              old number of elements
+ *              int newN                              new number of elements
+ * Return:      int*                                  the (possibly moved) table
+ *---------------------------------------------------------------------------------------------------*/
+static int *qlGrowInts(int *p, int oldN, int newN)
+{
+	int *q;
+	int i;
+
+	q = (int *)realloc((char *)p, newN * 4);
+	if (q == 0)
+		fatal("out of memory for a table", "");
+	for (i = oldN; i < newN; i++)
+		q[i] = 0;
+	return q;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    qlNewCap
+ * Description: New capacity for a table that has to hold need elements: doubled, at least first.
+ * Parameter:   int cap                               current capacity
+ *              int need                              number of elements needed
+ *              int first                             capacity of the first allocation
+ * Return:      int                                   new capacity
+ *---------------------------------------------------------------------------------------------------*/
+static int qlNewCap(int cap, int need, int first)
+{
+	int n;
+
+	n = cap > 0 ? cap * 2 : first;
+	while (n < need)
+		n = n * 2;
+	return n;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    qlGrowRof
+ * Description: Make all psect tables hold need psects.
+ * Parameter:   int need                              psects needed
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void qlGrowRof(int need)
+{
+	int n;
+
+	if (need <= ROF_MAX)
+		return;
+	n = qlNewCap(ROF_MAX, need, 256);
+	rTyLan = qlGrowInts(rTyLan, ROF_MAX, n);
+	rAttRev = qlGrowInts(rAttRev, ROF_MAX, n);
+	rEdition = qlGrowInts(rEdition, ROF_MAX, n);
+	rStat = qlGrowInts(rStat, ROF_MAX, n);
+	rIDat = qlGrowInts(rIDat, ROF_MAX, n);
+	rRem = qlGrowInts(rRem, ROF_MAX, n);
+	rCod = qlGrowInts(rCod, ROF_MAX, n);
+	rStk = qlGrowInts(rStk, ROF_MAX, n);
+	rEntry = qlGrowInts(rEntry, ROF_MAX, n);
+	rTrap = qlGrowInts(rTrap, ROF_MAX, n);
+	rNameAt = qlGrowInts(rNameAt, ROF_MAX, n);
+	rCodeAt = qlGrowInts(rCodeAt, ROF_MAX, n);
+	rIDataAt = qlGrowInts(rIDataAt, ROF_MAX, n);
+	rGlobAt = qlGrowInts(rGlobAt, ROF_MAX, n);
+	rGlobN = qlGrowInts(rGlobN, ROF_MAX, n);
+	rExtAt = qlGrowInts(rExtAt, ROF_MAX, n);
+	rExtN = qlGrowInts(rExtN, ROF_MAX, n);
+	rLocalAt = qlGrowInts(rLocalAt, ROF_MAX, n);
+	rLocalN = qlGrowInts(rLocalN, ROF_MAX, n);
+	rDebugAt = qlGrowInts(rDebugAt, ROF_MAX, n);
+	rDebugN = qlGrowInts(rDebugN, ROF_MAX, n);
+	bCode = qlGrowInts(bCode, ROF_MAX, n);
+	bUninit = qlGrowInts(bUninit, ROF_MAX, n);
+	bInit = qlGrowInts(bInit, ROF_MAX, n);
+	bRemote = qlGrowInts(bRemote, ROF_MAX, n);
+	bIDataMod = qlGrowInts(bIDataMod, ROF_MAX, n);
+	ROF_MAX = n;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    qlGrowIref
+ * Description: Make both pointer lists hold need entries.
+ * Parameter:   int need                              entries needed
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void qlGrowIref(int need)
+{
+	int n;
+
+	if (need <= IREF_MAX)
+		return;
+	n = qlNewCap(IREF_MAX, need, 4096);
+	irefCode = qlGrowInts(irefCode, IREF_MAX, n);
+	irefData = qlGrowInts(irefData, IREF_MAX, n);
+	IREF_MAX = n;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    qlGrowSym
+ * Description: Make the symbol table hold need symbols and the name pool needBytes bytes.
+ * Parameter:   int need                              symbols needed
+ *              int needBytes                         name pool bytes needed
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void qlGrowSym(int need, int needBytes)
+{
+	int n;
+	int i;
+
+	if (need > SYM_MAX) {
+		n = qlNewCap(SYM_MAX, need, 4096);
+		symName = qlGrowInts(symName, SYM_MAX, n);
+		symValue = qlGrowInts(symValue, SYM_MAX, n);
+		symType = qlGrowInts(symType, SYM_MAX, n);
+		SYM_MAX = n;
+	}
+	if (needBytes > POOL_MAX) {
+		n = qlNewCap(POOL_MAX, needBytes, 65536);
+		symPool = realloc(symPool, n);
+		if (symPool == 0)
+			fatal("out of memory for a table", "");
+		for (i = POOL_MAX; i < n; i++)
+			symPool[i] = 0;
+		POOL_MAX = n;
+	}
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    qlGrowJt
+ * Description: Make the jump table hold need entries.
+ * Parameter:   int need                              entries needed
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void qlGrowJt(int need)
+{
+	int n;
+
+	if (need <= JT_MAX)
+		return;
+	n = qlNewCap(JT_MAX, need, 256);
+	jtSym = qlGrowInts(jtSym, JT_MAX, n);
+	JT_MAX = n;
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    qlGrowLibRof
+ * Description: Make the library index hold need ROFs.
+ * Parameter:   int need                              ROFs needed
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void qlGrowLibRof(int need)
+{
+	int n;
+
+	if (need <= LIBROF_MAX)
+		return;
+	n = qlNewCap(LIBROF_MAX, need, 1024);
+	libRofAt = qlGrowInts(libRofAt, LIBROF_MAX, n);
+	LIBROF_MAX = n;
 }
 
 /* ---------------------------------------------------------------- Input */
@@ -442,11 +607,8 @@ static void symAdd(const char *name, int value, int type)
 	int n;
 	int i;
 
-	if (symN >= QL_SYM)
-		fatal("too many symbols (QL_SYM)", "");
 	n = strLen(name);
-	if (symPoolTop + n + 1 >= QL_POOL)
-		fatal("symbol names too long (QL_POOL)", "");
+	qlGrowSym(symN + 1, symPoolTop + n + 2);
 	symName[symN] = symPoolTop;
 	for (i = 0; i <= n; i++)
 		symPool[symPoolTop + i] = name[i];
@@ -491,8 +653,7 @@ static int rofParse(int at0)
 	int k;
 	int debugSize;
 
-	if (rofN >= QL_ROF)
-		fatal("too many ROFs (QL_ROF)", "");
+	qlGrowRof(rofN + 1);
 	k = rofN;
 	rofN++;
 
@@ -570,8 +731,6 @@ static int rofParse(int at0)
    of one ROF is 56 + name + globals + code + initialized data + external
    references + local references + four trailing longwords. */
 /* Sizes read while indexing a library. */
-static int libRofAt[QL_LIBROF];   /* Offset of the ROF in inBuf */
-static int libRofN;
 
 /* Skip the ROF at at and return the following offset. */
 /*---------------------------------------------------------------------------------------------------
@@ -721,8 +880,7 @@ static void libScan(const char *path)
 		if ((inputByte(at) & 255) != 0xDE || (inputByte(at + 1) & 255) != 0xAD ||
 		    (inputByte(at + 2) & 255) != 0xFA || (inputByte(at + 3) & 255) != 0xCE)
 			fatal("no ROF sync found in library: ", path);
-		if (libRofN >= QL_LIBROF)
-			fatal("too many modules in the libraries (QL_LIBROF)", "");
+		qlGrowLibRof(libRofN + 1);
 		libRofAt[libRofN] = at;
 		libRofN++;
 
@@ -976,21 +1134,29 @@ static void putIrefList(int *offs, int n)
 /*---------------------------------------------------------------------------------------------------
  * Function:    irefAdd
  * Description: Prepend an entry to a pointer list.
- * Parameter:   int* offs                             list of data offsets
- *              int* n                                number of entries, updated
+ * Parameter:   int data                              0 = code pointer list, 1 = data pointer list
  *              int value                             data offset to add
  * Return:      void
  *---------------------------------------------------------------------------------------------------*/
-static void irefAdd(int *offs, int *n, int value)
+static void irefAdd(int data, int value)
 {
+	int *offs;
+	int n;
 	int i;
 
-	if (*n >= QL_IREF)
-		fatal("too many pointers (QL_IREF)", "");
-	for (i = *n; i > 0; i--)
+	qlGrowIref((data ? irefDataN : irefCodeN) + 1);
+	if (data) {
+		offs = irefData;
+		n = irefDataN;
+		irefDataN = n + 1;
+	} else {
+		offs = irefCode;
+		n = irefCodeN;
+		irefCodeN = n + 1;
+	}
+	for (i = n; i > 0; i--)
 		offs[i] = offs[i - 1];
 	offs[0] = value;
-	*n = *n + 1;
 }
 
 /* Resolve local references of one psect. Add the target-section base to the
@@ -1092,9 +1258,9 @@ static void applyLocalRefs(int k)
 		   A shorter field, such as a 16-bit code displacement, is final here. */
 		if (!inCode && size == 3 && !(type & 0x0040)) {
 			if (toCode)
-				irefAdd(irefCode, &irefCodeN, bInit[k] + offs);
+				irefAdd(0, bInit[k] + offs);
 			else
-				irefAdd(irefData, &irefDataN, bInit[k] + offs);
+				irefAdd(1, bInit[k] + offs);
 		}
 	}
 }
@@ -1133,9 +1299,9 @@ static void putJumpTable(void)
 		/* The target address is in DATA and must be adjusted by the loader as
 		   a code or data pointer, depending on its target type. */
 		if (symType[jtSym[i]] == 4)
-			irefAdd(irefCode, &irefCodeN, jtBase + i * 6 + 2);
+			irefAdd(0, jtBase + i * 6 + 2);
 		else
-			irefAdd(irefData, &irefDataN, jtBase + i * 6 + 2);
+			irefAdd(1, jtBase + i * 6 + 2);
 	}
 }
 
@@ -1164,8 +1330,7 @@ static void farCall(int si, int here, const char *name)
 		      name);
 	e = jtFind(si);
 	if (e < 0) {
-		if (jtN >= QL_JT)
-			fatal("too many jump table entries (QL_JT)", "");
+		qlGrowJt(jtN + 1);
 		e = jtN;
 		jtSym[jtN] = si;
 		jtN++;
@@ -1292,9 +1457,9 @@ static void applyExtRefs(int k)
 				   adjustment; an absolute equ symbol does not. */
 				if (!inCode && symType[si] != 6 && !(type & 0x0040)) {
 					if (symType[si] == 4)
-						irefAdd(irefCode, &irefCodeN, bInit[k] + offs);
+						irefAdd(0, bInit[k] + offs);
 					else
-						irefAdd(irefData, &irefDataN, bInit[k] + offs);
+						irefAdd(1, bInit[k] + offs);
 				}
 			} else {
 				fatal("external reference without a supported size: ", inputString(nameAt));
@@ -2007,6 +2172,9 @@ static void argAdd(char *a)
 	argN++;
 }
 
+/* Input files named on the command line (at most one per argument). */
+static const char *inPath[QL_ARGS];
+
 /*---------------------------------------------------------------------------------------------------
  * Function:    main
  * Description: Parse the options, read the inputs and libraries, link and write the module.
@@ -2016,7 +2184,6 @@ static void argAdd(char *a)
  *---------------------------------------------------------------------------------------------------*/
 int main(int argc, char **argv)
 {
-	const char *inPath[QL_ROF];
 	int inPathN;
 	const char *outPath;
 	char *fp;
@@ -2239,8 +2406,8 @@ int main(int argc, char **argv)
 			printf("ql68: unknown option %s\n", a);
 			usage();
 		}
-		if (inPathN >= QL_ROF)
-			fatal("too many input files (QL_ROF): ", a);
+		if (inPathN >= QL_ARGS)
+			fatal("too many input files (QL_ARGS): ", a);
 		inPath[inPathN] = a;
 		inPathN++;
 	}

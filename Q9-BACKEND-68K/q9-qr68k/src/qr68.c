@@ -5,7 +5,7 @@
  *              native assembler syntax and writes a relocatable object file in the ROF format.
  *              Usage: qr68 [options] <input.a> <output.r>
  * Owner:       afoe / cla
- * Version:     0.31
+ * Version:     0.33
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,6 +17,9 @@
  * 26-09-11| 0.20| English source header format                                             | cla
  * 26-11-30| 0.30| Migration: English, neutral wording, headers                             | cla
  * 26-12-05| 0.31| Stream source files and allocate output blocks on demand                  | luc
+ * 26-12-08| 0.32| Host PENT 65536, SYM 65536 (hashes 8192/16384): self-compiling qcir      | ada
+ *         |     | needs more after the C99 work                                            |
+ * 26-12-08| 0.33| Dynamic tables: name pool and entries, symbols, references, QCC lines    | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -92,6 +95,7 @@ extern char *fopen(const char *path, const char *mode);
 extern int fclose(char *f);
 extern int fseek(char *f, int offset, int origin);
 extern char *malloc(int size);
+extern char *realloc(char *p, int size);
 extern int fread(char *buf, int size, int n, char *f);
 extern int fwrite(const char *buf, int size, int n, char *f);
 extern int printf(const char *fmt, ...);
@@ -105,48 +109,46 @@ extern void exit(int code);
    1,400. */
 #ifdef _Q9OS
 /* Target limits include a virtual address range for reusable expansion blocks. */
-#define QR_POOL   2097152
 #define QR_POOLHASH  8192
-#define QR_PENT     65536
 #define QR_SRC   33554432
-#define QR_SYM      32768
 #define QR_SYMHASH   8192
 #define QR_CODE  16777216
 #define QR_IDATA  8388608
-#define QR_REF      65536
 #define QR_MACTEXT 131072
 #else
-#define QR_POOL   2097152
-#define QR_POOLHASH  4096
-#define QR_PENT     32768
+/* POOLHASH raised to the target value on 2026-12-08: the self-compilation of qcir (qcc_p.c)
+   passed 32768 names after the C99 work. Host only. */
+#define QR_POOLHASH  8192
 /* Increased from 16 to 32 MiB on 2026-09-07: building QCC as a 68k module
    produces a 20.7 MiB assembly source (277,744 lines), the largest source
    currently passed through qr68. Target sizes below remain unchanged. */
 #define QR_SRC   33554432
-/* Raised from 16384 to 32768 on 2026-09-27: the self-compilation of qcir
-   (qcc_p.c) needs 21399 symbols. Host only. */
-#define QR_SYM      32768
-#define QR_SYMHASH   8192
+/* Symbol hash raised to 16384 on 2026-12-08: the self-compilation of qcir (qcc_p.c) passed
+   32768 symbols after the C99 work. Host only. */
+#define QR_SYMHASH  16384
 #define QR_CODE  16777216
 #define QR_IDATA  8388608
-#define QR_REF      65536
 #define QR_MACTEXT 131072
 #endif
 
 /* ------------------------------------------------------------- Limits ---- */
 /* Array sizes are literals because QCC constSize accepts only numbers; the
    mirror values are checked by selfCheck(). */
-static char pool[QR_POOL];
-static int POOL_MAX = QR_POOL;
+/* Since 2026-12-08 the name pool, the name entries, the symbols, the references and the QCC line
+   table grow on demand (qrGrow*); POOL_MAX, PENT_MAX, SYM_MAX, REF_MAX and Q9_LINE_MAX are their
+   current capacities. The hash heads keep their fixed size (the chains take any number of
+   entries). */
+static char *pool;
+static int POOL_MAX;
 static int poolTop;
 
 /* Name hash table: poolHead[] points to the first chain entry, while
    pentOff/pentNext describe the entries. */
 static int POOLHASH_MAX = QR_POOLHASH;
 static int poolHead[QR_POOLHASH];
-static int PENT_MAX = QR_PENT;
-static int pentOff[QR_PENT];
-static int pentNext[QR_PENT];
+static int PENT_MAX;
+static int *pentOff;
+static int *pentNext;
 static int pentN;
 
 /* Expansion addresses use a fixed virtual range backed by reusable blocks. */
@@ -172,26 +174,26 @@ static int flEnd[64];
 static int flN;
 
 /* Symbols */
-static int SYM_MAX = QR_SYM;
+static int SYM_MAX;
 /* 2026-09-27: marker array for the alphabetical output of globals (it was a
-   local array: with QR_SYM=32768 that is a 128 KB stack frame, more than a
+   local array: with 32768 symbols that was a 128 KB stack frame, more than a
    16-bit displacement can address). */
-static int marked[QR_SYM];
-static int symName[QR_SYM];
-static int symValue[QR_SYM];
-static int symSect[QR_SYM];     /* See SECT_* constants. */
-static int symDefined[QR_SYM];
-static int symGlobal[QR_SYM];
-static int symUsed[QR_SYM];
-static int symPass[QR_SYM];     /* Pass of the last definition; see ifdef. */
+static int *marked;
+static int *symName;
+static int *symValue;
+static int *symSect;     /* See SECT_* constants. */
+static int *symDefined;
+static int *symGlobal;
+static int *symUsed;
+static int *symPass;     /* Pass of the last definition; see ifdef. */
 static int SYMHASH_MAX = QR_SYMHASH;
 static int symHead[QR_SYMHASH];
-static int symNext[QR_SYM];
+static int *symNext;
 /* Pool index of the external name bound to this symbol, or -1. "IRQCtrl equ
    u_icr" binds a name to an external symbol; every use of IRQCtrl must then
    create a reference to u_icr. Otherwise the ROF silently lacks references and
    the linker never installs the address. */
-static int symExt[QR_SYM];
+static int *symExt;
 /* "set" symbols: the assembler semantics use exactly ONE sizing pass, and the
    output pass sees the values as they stood at the END of that first pass.
    Example "dc.w A / dc.w B / A set B / B set 5" stores $0000 and $0005: at the
@@ -201,10 +203,10 @@ static int symExt[QR_SYM];
    restored before the output pass. Device descriptor sources depend on exactly
    this: "WrtPrecomp set Cylnders" appears there BEFORE the macro expansion
    that sets Cylnders. */
-static int symIsSet[QR_SYM];
-static int symSnapVal[QR_SYM];
-static int symSnapSect[QR_SYM];
-static int symSnapped[QR_SYM];
+static int *symIsSet;
+static int *symSnapVal;
+static int *symSnapSect;
+static int *symSnapped;
 static int symN;
 
 /* Code output */
@@ -218,12 +220,12 @@ static int IDATA_MAX = QR_IDATA;
 static int idataN;
 
 /* References to external names and local symbols. */
-static int REF_MAX = QR_REF;
-static int refName[QR_REF];     /* Name pool index (external), or -1. */
-static int refType[QR_REF];
-static int refOffs[QR_REF];
-static int refLocal[QR_REF];    /* 1 = local reference (own symbol) */
-static int refDone[QR_REF];     /* Marked while emitting external names. */
+static int REF_MAX;
+static int *refName;     /* Name pool index (external), or -1. */
+static int *refType;
+static int *refOffs;
+static int *refLocal;    /* 1 = local reference (own symbol) */
+static int *refDone;     /* Marked while emitting external names. */
 static int refN;
 
 static char lxTmp[4096];
@@ -309,13 +311,13 @@ static int curFile;
 static int curLine;
 static int curSect;
 static int curPC;              /* Offset within the current section. */
-#define Q9_LINE_MAX 32768
+static int Q9_LINE_MAX;
 static int q9SourceLine;
 static int q9SourceName;
 static int q9LineN;
-static int q9LineOffset[Q9_LINE_MAX];
-static int q9LineNumber[Q9_LINE_MAX];
-static int q9LineSource[Q9_LINE_MAX];
+static int *q9LineOffset;
+static int *q9LineNumber;
+static int *q9LineSource;
 /* Location where the CURRENT statement starts. This is exactly what "*"
    returns for the entire statement: "dc.w *,*,*" at offset 2 produces three
    values of $0002. Using the advancing location would be wrong from the second
@@ -410,6 +412,11 @@ static int strLen(const char *s)
 
 /* ================================================================== Pool == */
 static void fatal(const char *msg, const char *detail);
+static void qrGrowPool(int need);
+static void qrGrowPent(int need);
+static void qrGrowSym(int need);
+static void qrGrowRef(int need);
+static void qrGrowLines(int need);
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    poolAt
@@ -476,10 +483,8 @@ static int internN(const char *s, int n)
 			return idx;
 		e = pentNext[e];
 	}
-	if (poolTop + n + 1 >= POOL_MAX)
-		fatal("name pool full (POOL_MAX)", "");
-	if (pentN >= PENT_MAX)
-		fatal("too many names (PENT_MAX)", "");
+	qrGrowPool(poolTop + n + 2);
+	qrGrowPent(pentN + 1);
 	idx = poolTop;
 	for (j = 0; j < n; j++)
 		pool[idx + j] = s[j];
@@ -550,7 +555,7 @@ static void q9LineAdd(int offset, int line, int source)
 	if (q9LineN > 0 && q9LineOffset[q9LineN - 1] == offset &&
 	    q9LineNumber[q9LineN - 1] == line && q9LineSource[q9LineN - 1] == source)
 		return;
-	if (q9LineN >= Q9_LINE_MAX) fatal("QCC line table full (Q9_LINE_MAX)", "");
+	qrGrowLines(q9LineN + 1);
 	q9LineOffset[q9LineN] = offset;
 	q9LineNumber[q9LineN] = line;
 	q9LineSource[q9LineN] = source;
@@ -689,8 +694,7 @@ static int symIntern(int name)
 	s = symFind(name);
 	if (s >= 0)
 		return s;
-	if (symN >= SYM_MAX)
-		fatal("symbol table full (SYM_MAX)", "");
+	qrGrowSym(symN + 1);
 	s = symN;
 	symNext[s] = symHead[symBucket(name)];
 	symHead[symBucket(name)] = s;
@@ -1580,8 +1584,7 @@ static void addRef(int name, int type, int offs, int local)
 {
 	if (!emitting)
 		return;
-	if (refN >= REF_MAX)
-		fatal("too many references (REF_MAX)", "");
+	qrGrowRef(refN + 1);
 	refName[refN] = name;
 	refType[refN] = type;
 	refOffs[refN] = offs;
@@ -1689,6 +1692,163 @@ static void refTerms(int slot, int size)
 /* Hash tables start empty; empty is represented by -1 because zero is a
    valid entry. */
 /*-------------------------------------------------------------------------------------------------
+ * Function:    qrGrowMem
+ * Description: Grow a table from oldBytes to newBytes, the new part cleared.
+ * Parameter:   char *p                               table, 0 at first
+ *              int oldBytes                          old size in bytes
+ *              int newBytes                          new size in bytes
+ * Return:      char *                                the (possibly moved) table
+ *-------------------------------------------------------------------------------------------------*/
+static char *qrGrowMem(char *p, int oldBytes, int newBytes)
+{
+	char *q;
+	int i;
+
+	q = realloc(p, newBytes);
+	if (q == 0)
+		fatal("out of memory for a table", "");
+	for (i = oldBytes; i < newBytes; i++)
+		q[i] = 0;
+	return q;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    qrGrowInts
+ * Description: Grow an int table from oldN to newN elements, the new part cleared.
+ * Parameter:   int *p                                table, 0 at first
+ *              int oldN                              old number of elements
+ *              int newN                              new number of elements
+ * Return:      int *                                 the (possibly moved) table
+ *-------------------------------------------------------------------------------------------------*/
+static int *qrGrowInts(int *p, int oldN, int newN)
+{
+	return (int *)qrGrowMem((char *)p, oldN * 4, newN * 4);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    qrNewCap
+ * Description: New capacity for a table that has to hold need elements: doubled, at least first.
+ * Parameter:   int cap                               current capacity
+ *              int need                              number of elements needed
+ *              int first                             capacity of the first allocation
+ * Return:      int                                   new capacity
+ *-------------------------------------------------------------------------------------------------*/
+static int qrNewCap(int cap, int need, int first)
+{
+	int n;
+
+	n = cap > 0 ? cap * 2 : first;
+	while (n < need)
+		n = n * 2;
+	return n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    qrGrowPool
+ * Description: Make the name pool hold need bytes.
+ * Parameter:   int need                              bytes needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void qrGrowPool(int need)
+{
+	int n;
+
+	if (need <= POOL_MAX)
+		return;
+	n = qrNewCap(POOL_MAX, need, 65536);
+	pool = qrGrowMem(pool, POOL_MAX, n);
+	POOL_MAX = n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    qrGrowPent
+ * Description: Make the name entry tables hold need entries.
+ * Parameter:   int need                              entries needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void qrGrowPent(int need)
+{
+	int n;
+
+	if (need <= PENT_MAX)
+		return;
+	n = qrNewCap(PENT_MAX, need, 4096);
+	pentOff = qrGrowInts(pentOff, PENT_MAX, n);
+	pentNext = qrGrowInts(pentNext, PENT_MAX, n);
+	PENT_MAX = n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    qrGrowSym
+ * Description: Make all symbol tables hold need symbols.
+ * Parameter:   int need                              symbols needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void qrGrowSym(int need)
+{
+	int n;
+
+	if (need <= SYM_MAX)
+		return;
+	n = qrNewCap(SYM_MAX, need, 4096);
+	marked = qrGrowInts(marked, SYM_MAX, n);
+	symName = qrGrowInts(symName, SYM_MAX, n);
+	symValue = qrGrowInts(symValue, SYM_MAX, n);
+	symSect = qrGrowInts(symSect, SYM_MAX, n);
+	symDefined = qrGrowInts(symDefined, SYM_MAX, n);
+	symGlobal = qrGrowInts(symGlobal, SYM_MAX, n);
+	symUsed = qrGrowInts(symUsed, SYM_MAX, n);
+	symPass = qrGrowInts(symPass, SYM_MAX, n);
+	symNext = qrGrowInts(symNext, SYM_MAX, n);
+	symExt = qrGrowInts(symExt, SYM_MAX, n);
+	symIsSet = qrGrowInts(symIsSet, SYM_MAX, n);
+	symSnapVal = qrGrowInts(symSnapVal, SYM_MAX, n);
+	symSnapSect = qrGrowInts(symSnapSect, SYM_MAX, n);
+	symSnapped = qrGrowInts(symSnapped, SYM_MAX, n);
+	SYM_MAX = n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    qrGrowRef
+ * Description: Make all reference tables hold need references.
+ * Parameter:   int need                              references needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void qrGrowRef(int need)
+{
+	int n;
+
+	if (need <= REF_MAX)
+		return;
+	n = qrNewCap(REF_MAX, need, 4096);
+	refName = qrGrowInts(refName, REF_MAX, n);
+	refType = qrGrowInts(refType, REF_MAX, n);
+	refOffs = qrGrowInts(refOffs, REF_MAX, n);
+	refLocal = qrGrowInts(refLocal, REF_MAX, n);
+	refDone = qrGrowInts(refDone, REF_MAX, n);
+	REF_MAX = n;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    qrGrowLines
+ * Description: Make the QCC line table hold need entries.
+ * Parameter:   int need                              entries needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void qrGrowLines(int need)
+{
+	int n;
+
+	if (need <= Q9_LINE_MAX)
+		return;
+	n = qrNewCap(Q9_LINE_MAX, need, 4096);
+	q9LineOffset = qrGrowInts(q9LineOffset, Q9_LINE_MAX, n);
+	q9LineNumber = qrGrowInts(q9LineNumber, Q9_LINE_MAX, n);
+	q9LineSource = qrGrowInts(q9LineSource, Q9_LINE_MAX, n);
+	Q9_LINE_MAX = n;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    hashInit
  * Description: Mark all hash table heads as empty.
  * Parameter:   none
@@ -1714,13 +1874,8 @@ static void selfCheck(void)
 {
 	int slot;
 
-	slot = (int)sizeof(symName) / SYM_MAX;
-	if ((int)sizeof(pool) != POOL_MAX)
-		fatal("internal error: POOL_MAX does not match pool[]", "");
-	if ((int)sizeof(symName) != SYM_MAX * slot)
-		fatal("internal error: SYM_MAX does not match symName[]", "");
-	if ((int)sizeof(refName) != REF_MAX * slot)
-		fatal("internal error: REF_MAX does not match refName[]", "");
+	/* pool, names, symbols and references grow on demand (qrGrow*) and are not checked here */
+	slot = (int)sizeof(symHead) / SYMHASH_MAX;
 	if ((int)sizeof(lxTmp) != LXTMP_MAX)
 		fatal("internal error: LXTMP_MAX does not match lxTmp[]", "");
 	if ((int)sizeof(flName) != FILE_MAX * slot)
@@ -1729,10 +1884,7 @@ static void selfCheck(void)
 		fatal("internal error: POOLHASH_MAX does not match poolHead[]", "");
 	if ((int)sizeof(symHead) != SYMHASH_MAX * slot)
 		fatal("internal error: SYMHASH_MAX does not match symHead[]", "");
-	if ((int)sizeof(pentOff) != PENT_MAX * slot)
-		fatal("internal error: PENT_MAX does not match pentOff[]", "");
-	if ((int)sizeof(symNext) != SYM_MAX * slot)
-		fatal("internal error: SYM_MAX does not match symNext[]", "");
+
 }
 
 /* ========================================================= Line splitting */

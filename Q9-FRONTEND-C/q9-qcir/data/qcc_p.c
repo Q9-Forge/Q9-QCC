@@ -89,6 +89,12 @@ static int tcLP64 = 0;
 /* Base type of long: 32-bit int in ILP32, 64-bit 'q' in LP64. unsigned long is 'q' as well in
    LP64 until QCC has an unsigned 64-bit type (KNOWN_BUGS 20). */
 #define TC_LONG_BASE (tcLP64 ? 'q' : 'i')
+/* unsigned long: 32-bit unsigned int in ILP32, 64-bit 'Q' (unsigned long long) in LP64. */
+#define TC_ULONG_BASE (tcLP64 ? 'Q' : 'u')
+/* 64-bit integers: 'q' long long and 'Q' unsigned long long (C99). Both have the IR tag 'q'
+   (the same eight bytes); only comparison, division, remainder, right shift and the conversions
+   to and from narrower types and double depend on the sign. */
+#define TC_IS_QUAD(b) ((b) == 'q' || (b) == 'Q')
 /* char and short with and without sign (KNOWN_BUGS 15): 'c' char/unsigned char and 'H' unsigned
    short load zero-extended, 'C' signed char and 'h' short load sign-extended. The same letters
    are the IR tags. */
@@ -132,17 +138,16 @@ typedef struct TCType {
  * EVERY single named field of all three -- no field can be spared here, so
  * the usual "fold unused fields into a reserve block" technique does not
  * apply. 32 covers all three exactly. */
-#define MAX_STRUCTS 48
 #define MAX_STRUCT_FIELDS 32
-static char tcStructNames[MAX_STRUCTS][32];
-static int  tcStructFieldCount[MAX_STRUCTS];
-static char tcStructFieldNames[MAX_STRUCTS][MAX_STRUCT_FIELDS][32];
-static TCType tcStructFieldTypes[MAX_STRUCTS][MAX_STRUCT_FIELDS];
-static int  tcStructFieldOffsetK[MAX_STRUCTS][MAX_STRUCT_FIELDS];
+static char (*tcStructNames)[32];
+static int  *tcStructFieldCount;
+static char (*tcStructFieldNames)[MAX_STRUCT_FIELDS][32];
+static TCType (*tcStructFieldTypes)[MAX_STRUCT_FIELDS];
+static int  (*tcStructFieldOffsetK)[MAX_STRUCT_FIELDS];
 /* Pointer part of the SAME offset: the value is tcStructFieldOffsetK + n*P,
    where P is the pointer size of the target (qir68k 4, qirarm64 8). See
    the layout comment in tcRegisterStruct. */
-static int  tcStructFieldOffsetN[MAX_STRUCTS][MAX_STRUCT_FIELDS];
+static int  (*tcStructFieldOffsetN)[MAX_STRUCT_FIELDS];
 /* UNTIL 2026-09-15 this said TC_PTR_SLOT 8: a pointer in a struct ALWAYS
    took eight bytes, regardless of the target, so that a single offset
    computed by the frontend was valid for 68k AND ARM64. On the 68k half of
@@ -155,11 +160,11 @@ static int  tcStructFieldOffsetN[MAX_STRUCTS][MAX_STRUCT_FIELDS];
 #define TC_PTR_SMALL 4
 #define TC_PTR_LARGE 8
 
-static int  tcStructFieldArrayLen[MAX_STRUCTS][MAX_STRUCT_FIELDS]; /* 0=scalar, positive=fixed array, -1=flexible array */
+static int  (*tcStructFieldArrayLen)[MAX_STRUCT_FIELDS]; /* 0=scalar, positive=fixed array, -1=flexible array */
 /* Non-zero only for two-dimensional fields: the length of ONE row.
    "x.field[i]" then yields base + i*rowlength as a POINTER instead of an
    element value. */
-static int  tcStructFieldRowLen[MAX_STRUCTS][MAX_STRUCT_FIELDS];
+static int  (*tcStructFieldRowLen)[MAX_STRUCT_FIELDS];
 /* Bit field metadata (2026-09-17): BitWidth>0 marks a bit field,
    BitOffset is the bit offset FROM THE MSB of the 4-byte storage unit
    ("unsigned int a:3;" occupies the TOP 3 bits, the next bit field
@@ -167,8 +172,8 @@ static int  tcStructFieldRowLen[MAX_STRUCTS][MAX_STRUCT_FIELDS];
    {offset:width} operand of the 68020 bit field instructions
    BFEXTU/BFEXTS/BFINS expects). Only int/unsigned int is supported as the
    base type, see tc_bitfield. */
-static int  tcStructFieldBitWidth[MAX_STRUCTS][MAX_STRUCT_FIELDS];
-static int  tcStructFieldBitOffset[MAX_STRUCTS][MAX_STRUCT_FIELDS];
+static int  (*tcStructFieldBitWidth)[MAX_STRUCT_FIELDS];
+static int  (*tcStructFieldBitOffset)[MAX_STRUCT_FIELDS];
 
 /* "const" ON THE FIELD TYPE -- parsed and DISCARDED until 2026-09-07.
  *
@@ -184,18 +189,18 @@ static int  tcStructFieldBitOffset[MAX_STRUCTS][MAX_STRUCT_FIELDS];
  * cleared at the end of every structField line. The distinction is the same
  * as for variables (tc_local): for a POINTER the pointee is constant
  * (pointeeConst in the field type), for everything else the FIELD itself. */
-static char tcStructFieldConst[MAX_STRUCTS][MAX_STRUCT_FIELDS];
+static char (*tcStructFieldConst)[MAX_STRUCT_FIELDS];
 static int  tcFieldConst = 0;
 static int  tcPendingBitWidth = 0;  /* set by tc_bitfield, consumed by tc_structfield */
-static int  tcStructByteSizeK[MAX_STRUCTS];
+static int  *tcStructByteSizeK;
 /* Struct alignment of its own (2026-09-17): NEVER above 2, also for
    int/pointers/embedded structs -- the target ABI aligns everything in a
    structure to at most 2 ("struct{char c;int i;}" is 6 bytes, not 8) and
    rounds the total size up to THIS alignment, not rigidly to 4. Embedded
    structs carry their OWN (recursively computed) alignment, not a fixed
    value. */
-static int  tcStructAlign[MAX_STRUCTS];
-static int  tcStructByteSizeN[MAX_STRUCTS];  /* pointer part of the struct size */
+static int  *tcStructAlign;
+static int  *tcStructByteSizeN;  /* pointer part of the struct size */
 static int  tcStructCount = 0;
 static char tcStructBuildName[32];
 static int  tcStructBuildFieldCount = 0;
@@ -248,9 +253,8 @@ static int  tcStructPending = -1;
    "struct S { };" (empty body, invalid in C) -- both would arrive at
    tc_structend with zero fields. */
 static int  tcStructHasBody = 0;
-#define MAX_TYPEDEFS 128
-static char tcTypedefNames[MAX_TYPEDEFS][32];
-static TCType tcTypedefTypes[MAX_TYPEDEFS];
+static char (*tcTypedefNames)[32];
+static TCType *tcTypedefTypes;
 static int  tcTypedefCount = 0;
 static int  tcTypedefJustAdded = 0;  /* 1 = the last typedef target was registered, see tc_typedefarray */
 /* ---- Function pointers -------------------------------------------------
@@ -258,11 +262,10 @@ static int  tcTypedefJustAdded = 0;  /* 1 = the last typedef target was register
    tcIsPointer correctly returns 1 -- important, because backend/IR
    distinguish pointer and number values by it). structId carries the
    1-based signature id, just like the struct index for base='s'. */
-#define MAX_FNSIGS 16
 #define MAX_FNSIG_PARAMS 8
-static TCType tcFnSigRet[MAX_FNSIGS];
-static int    tcFnSigNargs[MAX_FNSIGS];
-static TCType tcFnSigParams[MAX_FNSIGS][MAX_FNSIG_PARAMS];
+static TCType *tcFnSigRet;
+static int    *tcFnSigNargs;
+static TCType (*tcFnSigParams)[MAX_FNSIG_PARAMS];
 static int    tcFnSigCount = 0;
 static TCType tcFnPtrRetPending;     /* return type, remembered at the "(" of the pointer parenthesis */
 /* The first ')' after the declared name closes (*name); the next pair
@@ -342,32 +345,16 @@ static int tcFnSigSame(int sigA, int sigB) {
    storage/the type system an enum value simply stays 'i' (int), no type
    identity/check of its own needed (as in C, where enum is freely
    interchangeable with int). */
-#define MAX_ENUM_CONSTANTS 128
-static char tcEnumConstNames[MAX_ENUM_CONSTANTS][32];
-static int32_t tcEnumConstValues[MAX_ENUM_CONSTANTS];
+static char (*tcEnumConstNames)[32];
+static int32_t *tcEnumConstValues;
 static int  tcEnumConstCount = 0;
-#define MAX_ENUM_TYPES 16
-static char tcEnumTypeNames[MAX_ENUM_TYPES][32];
+static char (*tcEnumTypeNames)[32];
 static int  tcEnumTypeCount = 0;
-/* 2026-07-25: MAX_LOCALS/MAX_GLOBALS/MAX_FUNCTIONS used to be scattered
-   as bare "64" literals -- and tcLocalCount had NO bounds check at all
-   before writing into tcNames[]/tcLocalTypes[]/... (a real buffer overflow
-   with >64 parameters+locals in a single function, not just too small a
-   limit). Found during the scaling test for the -largedata function call
-   switch of the C backend with 150 generated functions, which promptly
-   broke tcFunctionCount>=64. Limits generously raised AND tcLocalCount
-   checked for the first time at all (see tc_param/tc_local), analogous to
-   the pattern already present for MAX_STRUCTS/MAX_TYPEDEFS/
-   MAX_ENUM_CONSTANTS further up. */
-#define MAX_LOCALS 256
-#define MAX_GLOBALS 512
-/* 768 instead of 512 since 2026-09-16: the floating-point converter in
-   tc_floatlit brings fourteen functions of its own, and with them the
-   generated parser exceeded the old limit when TRANSLATING ITSELF -- "too
-   many functions". The price shows in the data area: tcFunctionParamTypes
-   is by far the largest array there (MAX_FUNCTIONS * 64 * sizeof(TCType)). */
-#define MAX_FUNCTIONS 768
-static char tcNames[MAX_LOCALS][32];        /* local variables of the current function */
+/* Locals, globals and functions: fixed limits until 2026-12-08 (bare "64" literals at first,
+   later MAX_LOCALS/MAX_GLOBALS/MAX_FUNCTIONS, raised several times whenever the self-translation
+   of the generated parser stopped with "too many functions"). They grow on demand since then,
+   see DYNAMIC TABLES further down. */
+static char (*tcNames)[32];        /* local variables of the current function */
 static int  tcLocalCount = 0;
 /* Own variadic function definitions (2026-09-23). tcFuncIsVariadic is
    reset per function in tc_defname and set by tc_funcellipsis as soon as
@@ -382,7 +369,7 @@ static int  tcLocalCount = 0;
    expression). */
 static int  tcFuncIsVariadic = 0;
 static int  tcVaApSlot = -1;
-static TCType tcLocalTypes[MAX_LOCALS];
+static TCType *tcLocalTypes;
 /* K&R parameter lists. Two separate buffers, because the order inside the
    parentheses is DECISIVE and that of the declarations is NOT:
    "f(a,b) char *b; int a;" has parameter 0 = a. tc_krend merges both. */
@@ -394,12 +381,12 @@ static const char* tcKrDeclStart[MAX_KR_PARAMS];
 static const char* tcKrDeclEnd[MAX_KR_PARAMS];
 static TCType tcKrDeclType[MAX_KR_PARAMS];
 static int tcKrDeclCount = 0;
-static int  tcLocalArrayLen[MAX_LOCALS];     /* 0 = scalar, otherwise the TOTAL (flat) element count */
+static int  *tcLocalArrayLen;     /* 0 = scalar, otherwise the TOTAL (flat) element count */
 #define TC_MAXDIMS 6                 /* generous upper limit for array dimensions, see tcEmitNDCombine */
 #define TC_OPEN_ARRAY_LEN 0x7FFFFFFF /* "extern T x[];": array of unknown length, see tc_externglobaldecl */
-static int  tcLocalArrayNDims[MAX_LOCALS];   /* 1 = no multi-dim array (scalar/1D also counts as 1) */
-static int  tcLocalArrayDims[MAX_LOCALS][TC_MAXDIMS - 1]; /* [0]=dim2, [1]=dim3, ... -- only the first NDims-1 entries valid */
-static int  tcLocalConst[MAX_LOCALS];        /* 1 = declared with "const" (also parameters) */
+static int  *tcLocalArrayNDims;   /* 1 = no multi-dim array (scalar/1D also counts as 1) */
+static int  (*tcLocalArrayDims)[TC_MAXDIMS - 1]; /* [0]=dim2, [1]=dim3, ... -- only the first NDims-1 entries valid */
+static int  *tcLocalConst;        /* 1 = declared with "const" (also parameters) */
 /* Block scopes (2026-08-20, a real finding in the bootstrap compiler on
    the Q9): tcNames[]/tcLocalTypes[]/... are FLAT per function. A block
    ("{ const char* q = p; ... }") creates a NEW slot for each declaration --
@@ -420,18 +407,18 @@ static int  tcLocalConst[MAX_LOCALS];        /* 1 = declared with "const" (also 
    visible until the end of the function (in real C it ends with the switch
    body). */
 #define MAX_BLOCK_DEPTH 64
-static int  tcLocalDead[MAX_LOCALS];         /* 1 = slot belongs to a block that has been left */
+static int  *tcLocalDead;         /* 1 = slot belongs to a block that has been left */
 static int  tcScopeMark[MAX_BLOCK_DEPTH];    /* tcLocalCount when entering block N */
 static int  tcScopeDepth = 0;
 static int  tcForScopeMark[MAX_BLOCK_DEPTH];
 static int  tcForScopeDepth = 0;
-static char tcGlobalNames[MAX_GLOBALS][32];   /* global variables of the program */
+static char (*tcGlobalNames)[32];   /* global variables of the program */
 static int  tcGlobalCount = 0;
-static TCType tcGlobalTypes[MAX_GLOBALS];
-static int  tcGlobalArrayLen[MAX_GLOBALS];
-static int  tcGlobalArrayNDims[MAX_GLOBALS];  /* see tcLocalArrayNDims */
-static int  tcGlobalArrayDims[MAX_GLOBALS][TC_MAXDIMS - 1]; /* see tcLocalArrayDims */
-static int  tcGlobalConst[MAX_GLOBALS];       /* 1 = declared with "const" */
+static TCType *tcGlobalTypes;
+static int  *tcGlobalArrayLen;
+static int  *tcGlobalArrayNDims;  /* see tcLocalArrayNDims */
+static int  (*tcGlobalArrayDims)[TC_MAXDIMS - 1]; /* see tcLocalArrayDims */
+static int  *tcGlobalConst;       /* 1 = declared with "const" */
 /* Multi-file translation (2026-07-25): tcFunctionIsDeclOnly/
    tcGlobalIsDeclOnly mark a bare prototype or "extern <type> <name>;"
    declaration -- it exists in this file only as a signature/type, WITHOUT
@@ -441,20 +428,21 @@ static int  tcGlobalConst[MAX_GLOBALS];       /* 1 = declared with "const" */
    the CALLEXT ABI of the target C library). tcFunctionIsStatic/
    tcGlobalIsStatic give "static" a real meaning for the first time
    (visibility control for the linker in the backends). */
-static int  tcFunctionIsDeclOnly[MAX_FUNCTIONS];
-static int  tcFunctionIsStatic[MAX_FUNCTIONS];
-static int  tcGlobalIsDeclOnly[MAX_GLOBALS];
-static int  tcGlobalIsStatic[MAX_GLOBALS];
+static int  *tcFunctionIsDeclOnly;
+static int  *tcFunctionIsStatic;
+static int  *tcGlobalIsDeclOnly;
+static int  *tcGlobalIsStatic;
 static int  tcIdxNDScratchDeclared[TC_MAXDIMS + 1]; /* index 2..TC_MAXDIMS: GLOBAL __idxNd_<lvl> declared once */
 static int  tcPtrIdxScratchDeclared[TC_MAXDIMS + 1]; /* ditto for nested pointer indices */
 static int  tcStructCopyScratchDeclared; /* ditto for the source address of a struct copy */
-static int  tcStructRetDeclared[MAX_STRUCTS]; /* one return buffer per struct type, see tc_return */
+static int  *tcStructRetDeclared; /* one return buffer per struct type, see tc_return */
 static int  tcStructArgSeq; /* running number: an argument buffer of its own per CALL SITE, see
    tc_arg */
 /* 1 = the slot holds the ADDRESS of a struct (parameter), 0 = the data
    lie in the slot itself (local variable with LARRAY). tcLocalArrayLen is 0
    for both, hence this marker of its own. */
-static int  tcLocalStructByAddr[MAX_LOCALS];
+static int  *tcLocalStructByAddr;
+static int  tcVarInitSlot = -1;
 /* DOUBLE AS PARAMETER / RETURN VALUE (2026-09-16). A parameter lives in a
    SLOT, and that is fixed at four bytes in the frame (68k:
    8+4*(nargs-1-slot)). A double needs eight. Instead of breaking up the
@@ -465,14 +453,14 @@ static int  tcLocalStructByAddr[MAX_LOCALS];
    A BUFFER OF ITS OWN PER CALL SITE, not per position -- otherwise a nested
    call ("f(1.0, g(2.0))") would overwrite the argument already stored.
    The same reasoning as for __structArg_*, see tc_arg. */
-static int  tcLocalDoubleByAddr[MAX_LOCALS];
+static int  *tcLocalDoubleByAddr;
 static int  tcDoubleArgSeq = 0;
 static int  tcDoubleRetDeclared = 0;
 /* long long (2026-09-23): exactly the same boxing infrastructure as for
    double, variables of their own instead of reuse -- a function can have
    both double and long long parameters, and both must unpack
    independently. */
-static int  tcLocalLongLongByAddr[MAX_LOCALS];
+static int  *tcLocalLongLongByAddr;
 static int  tcLongLongArgSeq = 0;
 static int  tcLongLongRetDeclared = 0;
 /* Forward declaration: the generator emits tc_varinit before
@@ -503,24 +491,24 @@ static int tcFunctionBodyActive = 0;
 static int tcFuncGlobalIndex = -1;
 static int tcEnsureFuncGlobal(void);
 static int tcEmitStringGlobal(const char* start, const char* end);
-static char tcFunctionNames[MAX_FUNCTIONS][32];
+static char (*tcFunctionNames)[32];
 /* QCC's bootstrap grammar intentionally accepts one declarator per
    declaration.  Keep these separate so the generated parser is itself
    valid QCC input. */
-static TCType tcFunctionReturnTypes[MAX_FUNCTIONS];
-static TCType tcFunctionParamTypes[MAX_FUNCTIONS][64];
-static int tcFunctionNargs[MAX_FUNCTIONS];
-static int tcFunctionHasPrototype[MAX_FUNCTIONS];
+static TCType *tcFunctionReturnTypes;
+static TCType (*tcFunctionParamTypes)[64];
+static int *tcFunctionNargs;
+static int *tcFunctionHasPrototype;
 static int tcFunctionCount = 0;
-static int tcFunctionIsExternal[MAX_FUNCTIONS];  /* 1 = extern declaration, no QCC body/FUNC block */
-static int tcFunctionIsVariadic[MAX_FUNCTIONS];  /* 1 = "..." at the end of the parameter list (like printf) */
+static int *tcFunctionIsExternal;  /* 1 = extern declaration, no QCC body/FUNC block */
+static int *tcFunctionIsVariadic;  /* 1 = "..." at the end of the parameter list (like printf) */
 #define TC_FUNC_ATTR_VARIADIC 1
 #define TC_FUNC_ATTR_CONV_INTERRUPT 2
 #define TC_FUNC_ATTR_CONV_TRAP 4
 #define TC_FUNC_ATTR_CONV_NAKED 6
 #define TC_FUNC_ATTR_DRIVER 8 /* modul driver: register ABI entry (a1,a2,d0,d2), carry return */
 static char tcPendingConvention[64] = "";
-static char tcFunctionConvention[MAX_FUNCTIONS][64];
+static char (*tcFunctionConvention)[64];
 /* Collecting state while a single externDecl is parsed (analogous to
    tcStructBuildFieldTypes for struct fields). */
 static char tcExternName[32];
@@ -690,11 +678,236 @@ static int  tcNextLabel = 0;
    number is assigned at the FIRST occurrence, whether that was the jump or
    the label -- the resolution to the real address is done by the assembler
    anyway. */
-#define MAX_GOTO_LABELS 512
-static char tcGotoNames[MAX_GOTO_LABELS][32];
-static int  tcGotoLabel[MAX_GOTO_LABELS];    /* zugeordnete IR-Labelnummer */
-static char tcGotoDefined[MAX_GOTO_LABELS];  /* Marke "name:" gesehen */
-static char tcGotoUsed[MAX_GOTO_LABELS];     /* "goto name;" gesehen */
+static char (*tcGotoNames)[32];
+static int  *tcGotoLabel;    /* zugeordnete IR-Labelnummer */
+static char *tcGotoDefined;  /* Marke "name:" gesehen */
+static char *tcGotoUsed;     /* "goto name;" gesehen */
+static char (*tcPreTdNames)[32];   /* see tc_pretypedef scan */
+
+/* DYNAMIC TABLES (2026-12-08): the tables of structures, typedefs, function pointer signatures,
+   enum constants and types, locals, globals, functions, goto labels and pre-scanned typedef
+   names grow on demand instead of stopping at a fixed MAX_* limit ("too many functions" ended
+   the self-translation more than once). Each table is a pointer to its rows (the form
+   "T (*p)[N]" keeps every access p[i]/p[i][j] unchanged); tcGrow<Group> doubles all tables of
+   a group together, the new part cleared like a static array. Two limits stay: a structure or
+   signature id lives in TCType.structId (one byte), hence TC_STRUCT_LIMIT and TC_FNSIG_LIMIT. */
+#define TC_STRUCT_LIMIT 255
+#define TC_FNSIG_LIMIT 255
+extern void exit(int code);
+static int tcStructCap = 0;
+static int tcTypedefCap = 0;
+static int tcFnSigCap = 0;
+static int tcEnumConstCap = 0;
+static int tcEnumTypeCap = 0;
+static int tcLocalCap = 0;
+static int tcGlobalCap = 0;
+static int tcFunctionCap = 0;
+static int tcGotoCap = 0;
+static int tcPreTdCap = 0;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowTable
+ * Description: Grow a table from oldN to newN rows of elemSize bytes, the new rows cleared.
+ * Parameter:   void* p                               table, 0 at first
+ *              int oldN                              old number of rows
+ *              int newN                              new number of rows
+ *              int elemSize                          bytes per row
+ * Return:      void*                                 the (possibly moved) table
+ *-------------------------------------------------------------------------------------------------*/
+static void* tcGrowTable(void* p, int oldN, int newN, int elemSize) {
+	char* q = realloc((char*)p, newN * elemSize);
+	if (!q) { fprintf(stderr, "qcc: out of memory for a table\n"); exit(1); }
+	memset(q + oldN * elemSize, 0, (newN - oldN) * elemSize);
+	return q;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcNewCap
+ * Description: New capacity for a table that has to hold need rows: doubled, at least first.
+ * Parameter:   int cap                               current capacity
+ *              int need                              number of rows needed
+ *              int first                             capacity of the first allocation
+ * Return:      int                                   new capacity
+ *-------------------------------------------------------------------------------------------------*/
+static int tcNewCap(int cap, int need, int first) {
+	int n = cap > 0 ? cap * 2 : first;
+	while (n < need) n = n * 2;
+	return n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowStructs
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowStructs(int need) {
+	int n;
+	if (need <= tcStructCap) return;
+	n = tcNewCap(tcStructCap, need, 32);
+	tcStructNames = tcGrowTable(tcStructNames, tcStructCap, n, (int)sizeof(char) * (32));
+	tcStructFieldCount = tcGrowTable(tcStructFieldCount, tcStructCap, n, (int)sizeof(int));
+	tcStructFieldNames = tcGrowTable(tcStructFieldNames, tcStructCap, n, (int)sizeof(char) * (MAX_STRUCT_FIELDS) * (32));
+	tcStructFieldTypes = tcGrowTable(tcStructFieldTypes, tcStructCap, n, (int)sizeof(TCType) * (MAX_STRUCT_FIELDS));
+	tcStructFieldOffsetK = tcGrowTable(tcStructFieldOffsetK, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldOffsetN = tcGrowTable(tcStructFieldOffsetN, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldArrayLen = tcGrowTable(tcStructFieldArrayLen, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldRowLen = tcGrowTable(tcStructFieldRowLen, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldBitWidth = tcGrowTable(tcStructFieldBitWidth, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldBitOffset = tcGrowTable(tcStructFieldBitOffset, tcStructCap, n, (int)sizeof(int) * (MAX_STRUCT_FIELDS));
+	tcStructFieldConst = tcGrowTable(tcStructFieldConst, tcStructCap, n, (int)sizeof(char) * (MAX_STRUCT_FIELDS));
+	tcStructByteSizeK = tcGrowTable(tcStructByteSizeK, tcStructCap, n, (int)sizeof(int));
+	tcStructAlign = tcGrowTable(tcStructAlign, tcStructCap, n, (int)sizeof(int));
+	tcStructByteSizeN = tcGrowTable(tcStructByteSizeN, tcStructCap, n, (int)sizeof(int));
+	tcStructRetDeclared = tcGrowTable(tcStructRetDeclared, tcStructCap, n, (int)sizeof(int));
+	tcStructCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowTypedefs
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowTypedefs(int need) {
+	int n;
+	if (need <= tcTypedefCap) return;
+	n = tcNewCap(tcTypedefCap, need, 64);
+	tcTypedefNames = tcGrowTable(tcTypedefNames, tcTypedefCap, n, (int)sizeof(char) * (32));
+	tcTypedefTypes = tcGrowTable(tcTypedefTypes, tcTypedefCap, n, (int)sizeof(TCType));
+	tcTypedefCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowFnSigs
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowFnSigs(int need) {
+	int n;
+	if (need <= tcFnSigCap) return;
+	n = tcNewCap(tcFnSigCap, need, 16);
+	tcFnSigRet = tcGrowTable(tcFnSigRet, tcFnSigCap, n, (int)sizeof(TCType));
+	tcFnSigNargs = tcGrowTable(tcFnSigNargs, tcFnSigCap, n, (int)sizeof(int));
+	tcFnSigParams = tcGrowTable(tcFnSigParams, tcFnSigCap, n, (int)sizeof(TCType) * (MAX_FNSIG_PARAMS));
+	tcFnSigCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowEnumConsts
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowEnumConsts(int need) {
+	int n;
+	if (need <= tcEnumConstCap) return;
+	n = tcNewCap(tcEnumConstCap, need, 64);
+	tcEnumConstNames = tcGrowTable(tcEnumConstNames, tcEnumConstCap, n, (int)sizeof(char) * (32));
+	tcEnumConstValues = tcGrowTable(tcEnumConstValues, tcEnumConstCap, n, (int)sizeof(int32_t));
+	tcEnumConstCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowEnumTypes
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowEnumTypes(int need) {
+	int n;
+	if (need <= tcEnumTypeCap) return;
+	n = tcNewCap(tcEnumTypeCap, need, 16);
+	tcEnumTypeNames = tcGrowTable(tcEnumTypeNames, tcEnumTypeCap, n, (int)sizeof(char) * (32));
+	tcEnumTypeCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowLocals
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowLocals(int need) {
+	int n;
+	if (need <= tcLocalCap) return;
+	n = tcNewCap(tcLocalCap, need, 64);
+	tcNames = tcGrowTable(tcNames, tcLocalCap, n, (int)sizeof(char) * (32));
+	tcLocalTypes = tcGrowTable(tcLocalTypes, tcLocalCap, n, (int)sizeof(TCType));
+	tcLocalArrayLen = tcGrowTable(tcLocalArrayLen, tcLocalCap, n, (int)sizeof(int));
+	tcLocalArrayNDims = tcGrowTable(tcLocalArrayNDims, tcLocalCap, n, (int)sizeof(int));
+	tcLocalArrayDims = tcGrowTable(tcLocalArrayDims, tcLocalCap, n, (int)sizeof(int) * (TC_MAXDIMS - 1));
+	tcLocalConst = tcGrowTable(tcLocalConst, tcLocalCap, n, (int)sizeof(int));
+	tcLocalDead = tcGrowTable(tcLocalDead, tcLocalCap, n, (int)sizeof(int));
+	tcLocalStructByAddr = tcGrowTable(tcLocalStructByAddr, tcLocalCap, n, (int)sizeof(int));
+	tcLocalDoubleByAddr = tcGrowTable(tcLocalDoubleByAddr, tcLocalCap, n, (int)sizeof(int));
+	tcLocalLongLongByAddr = tcGrowTable(tcLocalLongLongByAddr, tcLocalCap, n, (int)sizeof(int));
+	tcLocalCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowGlobals
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowGlobals(int need) {
+	int n;
+	if (need <= tcGlobalCap) return;
+	n = tcNewCap(tcGlobalCap, need, 256);
+	tcGlobalNames = tcGrowTable(tcGlobalNames, tcGlobalCap, n, (int)sizeof(char) * (32));
+	tcGlobalTypes = tcGrowTable(tcGlobalTypes, tcGlobalCap, n, (int)sizeof(TCType));
+	tcGlobalArrayLen = tcGrowTable(tcGlobalArrayLen, tcGlobalCap, n, (int)sizeof(int));
+	tcGlobalArrayNDims = tcGrowTable(tcGlobalArrayNDims, tcGlobalCap, n, (int)sizeof(int));
+	tcGlobalArrayDims = tcGrowTable(tcGlobalArrayDims, tcGlobalCap, n, (int)sizeof(int) * (TC_MAXDIMS - 1));
+	tcGlobalConst = tcGrowTable(tcGlobalConst, tcGlobalCap, n, (int)sizeof(int));
+	tcGlobalIsDeclOnly = tcGrowTable(tcGlobalIsDeclOnly, tcGlobalCap, n, (int)sizeof(int));
+	tcGlobalIsStatic = tcGrowTable(tcGlobalIsStatic, tcGlobalCap, n, (int)sizeof(int));
+	tcGlobalCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowFunctions
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowFunctions(int need) {
+	int n;
+	if (need <= tcFunctionCap) return;
+	n = tcNewCap(tcFunctionCap, need, 256);
+	tcFunctionIsDeclOnly = tcGrowTable(tcFunctionIsDeclOnly, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionIsStatic = tcGrowTable(tcFunctionIsStatic, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionNames = tcGrowTable(tcFunctionNames, tcFunctionCap, n, (int)sizeof(char) * (32));
+	tcFunctionReturnTypes = tcGrowTable(tcFunctionReturnTypes, tcFunctionCap, n, (int)sizeof(TCType));
+	tcFunctionParamTypes = tcGrowTable(tcFunctionParamTypes, tcFunctionCap, n, (int)sizeof(TCType) * (64));
+	tcFunctionNargs = tcGrowTable(tcFunctionNargs, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionHasPrototype = tcGrowTable(tcFunctionHasPrototype, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionIsExternal = tcGrowTable(tcFunctionIsExternal, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionIsVariadic = tcGrowTable(tcFunctionIsVariadic, tcFunctionCap, n, (int)sizeof(int));
+	tcFunctionConvention = tcGrowTable(tcFunctionConvention, tcFunctionCap, n, (int)sizeof(char) * (64));
+	tcFunctionCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowGotos
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowGotos(int need) {
+	int n;
+	if (need <= tcGotoCap) return;
+	n = tcNewCap(tcGotoCap, need, 32);
+	tcGotoNames = tcGrowTable(tcGotoNames, tcGotoCap, n, (int)sizeof(char) * (32));
+	tcGotoLabel = tcGrowTable(tcGotoLabel, tcGotoCap, n, (int)sizeof(int));
+	tcGotoDefined = tcGrowTable(tcGotoDefined, tcGotoCap, n, (int)sizeof(char));
+	tcGotoUsed = tcGrowTable(tcGotoUsed, tcGotoCap, n, (int)sizeof(char));
+	tcGotoCap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowPreTd
+ * Description: Make all tables of the group hold need rows (see DYNAMIC TABLES).
+ * Parameter:   int need                              rows needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcGrowPreTd(int need) {
+	int n;
+	if (need <= tcPreTdCap) return;
+	n = tcNewCap(tcPreTdCap, need, 64);
+	tcPreTdNames = tcGrowTable(tcPreTdNames, tcPreTdCap, n, (int)sizeof(char) * (32));
+	tcPreTdCap = n;
+}
 static int  tcGotoCount = 0;
 /* The nesting depth of the control structures. The number used to stand
    as the literal 64 in SIX places (five arrays and the check) -- an
@@ -982,9 +1195,7 @@ static int tcGotoFind(const char* name) {
 	int i;
 	for (i = 0; i < tcGotoCount; i++)
 		if (tcEq(tcGotoNames[i], name)) return i;
-	if (tcGotoCount >= MAX_GOTO_LABELS) {
-		tcErrAt(parserActionAt); fprintf(stderr, "too many goto labels\n"); actionErrors++; return -1;
-	}
+	tcGrowGotos(tcGotoCount + 1);
 	tcCopy(tcGotoNames[tcGotoCount], name, name + strlen(name));
 	tcGotoLabel[tcGotoCount] = tcNextLabel++;
 	tcGotoDefined[tcGotoCount] = 0;
@@ -1104,7 +1315,8 @@ static int tcLookupStructField(int sid, const char* s, const char* e) {
 static void tcStructPredeclare(const char* nameStart, const char* nameEnd) {
 	tcStructPending = -1;
 	if (tcLookupStruct(nameStart, nameEnd) >= 0) return;
-	if (tcStructCount >= MAX_STRUCTS) return;
+	if (tcStructCount >= TC_STRUCT_LIMIT) return;
+	tcGrowStructs(tcStructCount + 1);
 	tcCopy(tcStructNames[tcStructCount], nameStart, nameEnd);
 	tcStructFieldCount[tcStructCount] = 0;
 	tcStructPending = tcStructCount;
@@ -1150,10 +1362,91 @@ static TCType tcMakeType(char base, int pointers) { TCType t; t.base = base; t.p
 /* 'Z' is the constant 0U: unsigned in arithmetic and comparisons, and like 'z' a null pointer
    constant (C: an integer constant expression with value 0, whatever its suffix). */
 static int tcIsUns(TCType t) { return t.base == 'u' || t.base == 'Z'; }
+/* UNSIGNED INT <-> DOUBLE (2026-12-08). I2D and D2I treat the 32 bits as signed: 4294967295U
+   became -1.0, and 3e9 did not fit an unsigned int. An unsigned int now goes through 64 bits
+   (U2Q/Q2D and D2Q/Q2I); below a double on the stack the double waits in __u2dTmp. */
+static int tcU2DTmpDeclared = 0;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcEmitToDouble
+ * Description: Convert the integer of type got to double: on top of the stack (under 0) or below a
+ *              double (under 1, I2DUNDER).
+ * Parameter:   TCType got                            integer type
+ *              int under                             1 if a double lies above it
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcEmitToDouble(TCType got, int under) {
+	if (!got.pointers && got.base == 'u') {
+		if (!under) { printf("U2Q\nQ2D\n"); return; }
+		if (!tcU2DTmpDeclared) { printf("GARRAY __u2dTmp d 1 1\n"); tcU2DTmpDeclared = 1; }
+		printf("STOREGD __u2dTmp\nU2Q\nQ2D\nLOADGD __u2dTmp\n");
+		return;
+	}
+	printf(under ? "I2DUNDER\n" : "I2D\n");
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcEmitFromDouble
+ * Description: Convert the double on top of the stack to the integer type want.
+ * Parameter:   TCType want                           integer type
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcEmitFromDouble(TCType want) {
+	if (!want.pointers && want.base == 'u') printf("D2Q\nQ2I\n");
+	else printf("D2I\n");
+}
 /* Forward declaration: the definition is at tc_string (ROUTINE C
    tc_string), but it is also needed by tc_globalend (earlier in this file)
    for string literals as array initializers. */
 static int tcDecodeStringLit(const char* start, const char* end, unsigned char* bytes, int cap);
+/* String literals of any length (2026-12-08): the decoded bytes go into growing buffers instead
+   of fixed 256-byte arrays ("string literal too long (max 256 bytes)"). A decoded literal is
+   never longer than its source text. tcStrBuf serves the anonymous __strN, tc_arrayinitstring
+   and sizeof; tcStrInitBuf the string initializer of a global char array, which is kept until
+   the array is emitted. */
+static const char* tcSkipWs(const char* p, const char* e);
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcStringLitEnd
+ * Description: End of a string literal starting at the quotation mark p, including adjacent
+ *              literals ("ab" "cd"), which C concatenates.
+ * Parameter:   const char* p                         opening quotation mark
+ *              const char* end                       end of the text
+ * Return:      const char*                           behind the last closing quotation mark,
+ *                                                    end if one is missing
+ *-------------------------------------------------------------------------------------------------*/
+static const char* tcStringLitEnd(const char* p, const char* end) {
+	const char* q;
+	for (;;) {
+		q = p + 1;
+		while (q < end && *q != '"') { if (*q == '\\' && q + 1 < end) q++; q++; }
+		if (q >= end) return end;
+		q++;
+		p = tcSkipWs(q, end);
+		if (p >= end || *p != '"') return q;
+	}
+}
+static unsigned char* tcStrBufMem = 0;
+static int tcStrBufCap = 0;
+static unsigned char* tcStrInitBufMem = 0;
+static int tcStrInitBufCap = 0;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcGrowBytes
+ * Description: Grow a byte buffer by doubling until it holds need bytes.
+ * Parameter:   unsigned char** mem                   buffer, may be reallocated
+ *              int* cap                              capacity
+ *              int need                              required size
+ * Return:      unsigned char*                        the buffer, 0 when out of memory
+ *-------------------------------------------------------------------------------------------------*/
+static unsigned char* tcGrowBytes(unsigned char** mem, int* cap, int need) {
+	if (need > *cap) {
+		int n = *cap > 0 ? *cap : 256;
+		unsigned char* q;
+		while (n < need) n = n * 2;
+		q = (unsigned char*)realloc((char*)*mem, n);
+		if (!q) { fprintf(stderr, "qcc: out of memory for a string literal\n"); actionErrors++; return 0; }
+		*mem = q;
+		*cap = n;
+	}
+	return *mem;
+}
 static TCType tcBadType(void) { return tcMakeType('?', 0); }
 /* base=='F' (function pointer) carries an id in structId like 's' -- two
    function pointers are the same type only with the SAME signature. */
@@ -1213,7 +1506,7 @@ static int tcLocalIsBlock(int slot, TCType t) {
 	/* 'q' (long long, 2026-09-23) added -- like 'd' it ALWAYS lives as an
 	   8-byte block (LARRAY), never in a 4-byte slot, for the same reason: the
 	   slot address points into nowhere for a block. */
-	return t.base == 's' || t.base == 'd' || t.base == 'f' || t.base == 'q';
+	return t.base == 's' || t.base == 'd' || t.base == 'f' || TC_IS_QUAD(t.base);
 }
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcIsFnPtr
@@ -1263,7 +1556,36 @@ static int tcIsDouble(TCType t) { return !t.pointers && (t.base == 'd' || t.base
  * Parameter:   TCType t                              type
  * Return:      int                                   1 if true, 0 otherwise
  *-------------------------------------------------------------------------------------------------*/
-static int tcIsLongLong(TCType t) { return !t.pointers && t.base == 'q'; }
+static int tcIsLongLong(TCType t) { return !t.pointers && TC_IS_QUAD(t.base); }
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcIsULL
+ * Description: Check whether a type is unsigned long long (C99), also unsigned long in LP64.
+ * Parameter:   TCType t                              type
+ * Return:      int                                   1 if true, 0 otherwise
+ *-------------------------------------------------------------------------------------------------*/
+static int tcIsULL(TCType t) { return !t.pointers && t.base == 'Q'; }
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcQuadResult
+ * Description: Type of a 64-bit arithmetic result (C99 6.3.1.8): unsigned long long if either
+ *              operand is unsigned long long, else long long (it holds every unsigned int).
+ * Parameter:   TCType a                              left operand type
+ *              TCType b                              right operand type
+ * Return:      TCType                                'Q' or 'q'
+ *-------------------------------------------------------------------------------------------------*/
+static TCType tcQuadResult(TCType a, TCType b) { return tcMakeType(tcIsULL(a) || tcIsULL(b) ? 'Q' : 'q', 0); }
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcWidenQ
+ * Description: Opcode that widens a 32-bit value of type t to 64 bits: zero extension (U2Q) for
+ *              unsigned int, sign extension (I2Q) otherwise. under selects the form for the value
+ *              below a 64-bit top of stack (U2QUNDER/I2QUNDER).
+ * Parameter:   TCType t                              type of the narrow value
+ *              int under                             1: the value lies below the top
+ * Return:      const char*                           opcode name
+ *-------------------------------------------------------------------------------------------------*/
+static const char* tcWidenQ(TCType t, int under) {
+	if (tcIsUns(t)) return under ? "U2QUNDER" : "U2Q";
+	return under ? "I2QUNDER" : "I2Q";
+}
 /* ISO C has no truth value type of its own in conditions: "if (x)" is
    defined for EVERY scalar type (integer, character, pointer) and means
    "not equal to 0". So far QCC was stricter than C here and required a
@@ -1318,8 +1640,8 @@ static TCType tcCondValue(TCType t) {
  *-------------------------------------------------------------------------------------------------*/
 static void tcLP64DoubleLong(TCType* left, TCType* right) {
 	if (!tcLP64) return;
-	if (tcIsDouble(*left) && tcIsLongLong(*right)) { printf("Q2D\n"); *right = *left; }
-	else if (tcIsLongLong(*left) && tcIsDouble(*right)) { printf("SWAP\nQ2D\nSWAP\n"); *left = *right; }
+	if (tcIsDouble(*left) && tcIsLongLong(*right)) { printf("%s\n", tcIsULL(*right) ? "UQ2D" : "Q2D"); *right = *left; }
+	else if (tcIsLongLong(*left) && tcIsDouble(*right)) { printf("SWAP\n%s\nSWAP\n", tcIsULL(*left) ? "UQ2D" : "Q2D"); *left = *right; }
 }
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcSigClass
@@ -1348,7 +1670,7 @@ static char tcSigClass(TCType t) {
 	if (tcIsPointer(t) || tcIsFnPtr(t)) return 'p';
 	if (t.base == 'd') return 'd';
 	if (t.base == 'f') return 'f';
-	if (t.base == 'q') return 'q';
+	if (TC_IS_QUAD(t.base)) return 'q';
 	return 'i';
 }
 /*-------------------------------------------------------------------------------------------------
@@ -1366,10 +1688,24 @@ static void tcEmitSigRet(TCType ret) {
 	if (!tcIsPointer(ret) && ret.base == 's' && tcSigClass(ret) == 'p') printf(" M%d:", tcStructByteSizeK[ret.structId - 1]);
 	else printf(" %c:", tcSigClass(ret));
 }
+/* ILP32 BY VALUE (2026-12-08, KNOWN_BUGS 32): long long and double (float is a double here) go
+   by value to a QCC function that is not variadic and to a function pointer -- in d0:d1 or on
+   the stack by the target ABI (docs/ABI_68K.md) -- and come back by value, instead of through
+   the buffers __llArg_N/__dblArg_N/__llRet/__dblRet, which were global (not reentrant) and
+   defined in every object file. Such a call and such a FUNC carry the type signature as in
+   LP64; without an 8-byte value nothing changes. External calls (CALLEXT) and variadic QCC
+   functions keep the former way. */
+static int tcIlpWide(TCType t) { return !tcLP64 && (tcIsDouble(t) || tcIsLongLong(t)); }
+static int tcIlpWideClass(char c) { return c == 'd' || c == 'f' || c == 'q'; }
 static void tcEmitCallSig(int frame, TCType ret, int variadic) {
 	int i;
-	(void)variadic; /* AAPCS64 passes variadic arguments like named ones */
-	if (!tcLP64 || tcCallArgCount[frame] > 32) return;
+	if (tcCallArgCount[frame] > 32) return;
+	if (!tcLP64) {
+		int wide = tcIlpWide(ret);
+		if (variadic) return;
+		for (i = 0; i < tcCallArgCount[frame]; i++) if (tcIlpWideClass(tcCallArgClass[frame][i])) wide = 1;
+		if (!wide) return;
+	}
 	tcEmitSigRet(ret);
 	for (i = 0; i < tcCallArgCount[frame]; i++) putchar(tcCallArgClass[frame][i]);
 }
@@ -1412,7 +1748,7 @@ static void tcNum64(const char* s, const char* e, uint32_t* hi, uint32_t* lo) {
  *-------------------------------------------------------------------------------------------------*/
 static int tcRetWide(TCType t) {
 	if (tcIsPointer(t)) return 1;
-	return tcLP64 && (t.base == 'q' || t.base == 'd' || t.base == 'f' || t.base == 's');
+	return tcLP64 && (TC_IS_QUAD(t.base) || t.base == 'd' || t.base == 'f' || t.base == 's');
 }
 /* Shift from the 53-bit double significand to the float subnormal unit 2^-149 for a float
    exponent of zero: significand * 2^(e_double - 1075) / 2^-149 with e_double = e_float + 896. */
@@ -1480,7 +1816,7 @@ static TCType tcPointee(TCType t) { if (t.pointers) t.pointers--; else actionErr
    needed. From here on qcc_backend_c.cpp must know 'h' everywhere it so far
    only distinguished between "byte-wise" (isByteWord: 'c'/'b') and
    "long-word-wise" (everything else) -- see tagSize() there. */
-static char tcTypeTag(TCType t) { return t.pointers ? 'p' : t.base == 'B' ? 'c' : (TC_IS_CHAR(t.base) || t.base == 'b' || TC_IS_SHORT(t.base) || t.base == 'd' || t.base == 'f' || t.base == 'q') ? t.base : 'i'; }
+static char tcTypeTag(TCType t) { return t.pointers ? 'p' : t.base == 'B' ? 'c' : t.base == 'Q' ? 'q' : (TC_IS_CHAR(t.base) || t.base == 'b' || TC_IS_SHORT(t.base) || t.base == 'd' || t.base == 'f' || t.base == 'q') ? t.base : 'i'; }
 /* Opcode name suffix for LOADL/LOADLH/LOADC-like pairs (2026-09-09, added
    with short): "" for the normal 4-byte case (LOADL, LOADG, ...), "C" for
    char/bool (1 byte), "H" for short (2 bytes) -- needed in THREE places
@@ -1723,6 +2059,57 @@ static void tcStashChainedIndex(void) {
 static void tcUnstashChainedIndex(void) {
 	printf("LOADG __ptrIdx_2\nSWAP\n");
 }
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcPtrArrayIndex2
+ * Description: Read "u[i][j]" of a one-dimensional array of pointers (KNOWN_BUGS 37, 2026-12-08):
+ *              the element u[i] is a pointer, j indexes through it. Stack on call: [i, j].
+ * Parameter:   TCType elem                           element type of the array (a pointer)
+ *              int slot                              local slot, -1 for a global
+ *              const char* gname                     name of the global array
+ * Return:      TCType                                type of the value on the stack
+ *-------------------------------------------------------------------------------------------------*/
+static TCType tcPtrArrayIndex2(TCType elem, int slot, const char* gname) {
+	TCType value = tcPointee(elem);
+	tcStashChainedIndex();
+	if (slot >= 0) printf("LOADIDX L %d p\n", slot);
+	else printf("LOADIDX G %s p\n", gname);
+	tcUnstashChainedIndex();
+	if (!tcIsPointer(value) && value.base == 'v') {
+		tcErrAt(parserActionAt); fprintf(stderr, "cannot dereference void*\n"); actionErrors++;
+		return tcMakeType('i', 0);
+	}
+	if (!tcIsPointer(value) && value.base == 's') { printf("IPADDN "); tcEmitStructSize(value.structId - 1); printf("\n"); }
+	else printf("PTRINDEX %c\nLOADIND %c\n", tcTypeTag(value), tcTypeTag(value));
+	return value;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcPtrArrayTarget2
+ * Description: "u[i][j] = v" for a one-dimensional array of pointers (KNOWN_BUGS 37, target side):
+ *              the element u[i] is loaded and the address of its element j becomes the target of
+ *              an indirect store. Stack on call: [i, j]; afterwards: the address.
+ * Parameter:   TCType elem                           element type of the array (a pointer)
+ *              int slot                              local slot, -1 for a global
+ *              const char* gname                     name of the global array
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcPtrArrayTarget2(TCType elem, int slot, const char* gname) {
+	TCType value = tcPointee(elem);
+	if (elem.pointeeConst && elem.pointers == 1) { tcErrAt(parserActionAt); fprintf(stderr, "cannot assign through pointer to const\n"); actionErrors++; }
+	tcStashChainedIndex();
+	if (slot >= 0) printf("LOADIDX L %d p\n", slot);
+	else printf("LOADIDX G %s p\n", gname);
+	tcUnstashChainedIndex();
+	if (!tcIsPointer(value) && value.base == 'v') {
+		tcErrAt(parserActionAt); fprintf(stderr, "cannot dereference void*\n"); actionErrors++;
+		value = tcMakeType('i', 0);
+	}
+	tcEmitElemIndexStep(value);
+	tcTargetType = value;
+	tcTargetIndirect = 1;
+	tcTargetIsArray = 0;
+	tcTargetIsGlobal = 0;
+	tcTargetSlot = -1;
+}
 /* field[i][j] of a two-dimensional array field (tcStructFieldRowLen>0).
    Stack on call: [firstIndex, fieldAddress] -- the second index was stashed
    before with tcStashChainedIndex(). load=1: read context (appends
@@ -1817,10 +2204,11 @@ static int tcFnSigForFunction(int fnIdx) {
 			if (!tcSameType(tcFnSigParams[i][k], tcFunctionParamTypes[fnIdx][k])) break;
 		if (k == tcFnSigNargs[i]) return i;
 	}
-	if (tcFnSigCount >= MAX_FNSIGS) {
+	if (tcFnSigCount >= TC_FNSIG_LIMIT) {
 		tcErrAt(parserActionAt); fprintf(stderr, "too many function pointer signatures\n");
 		actionErrors++; return -1;
 	}
+	tcGrowFnSigs(tcFnSigCount + 1);
 	tcFnSigRet[tcFnSigCount] = tcFunctionReturnTypes[fnIdx];
 	tcFnSigNargs[tcFnSigCount] = tcFunctionNargs[fnIdx];
 	for (k = 0; k < tcFunctionNargs[fnIdx]; k++)
@@ -1947,6 +2335,8 @@ static int tcCompatible4(const TCType* wanted, const TCType* got) {
 	if (tcIsInteger(*wanted) && !wanted->pointers && !got->pointers && got->base == 'b') return 1;
 	/* float and double (float is a double value stored with 4 bytes). */
 	if (tcIsDouble(*wanted) && tcIsDouble(*got)) return 1;
+	/* long long and unsigned long long: the same eight bytes (C99 6.3.1.3). */
+	if (tcIsLongLong(*wanted) && tcIsLongLong(*got)) return 1;
 	return !wanted->pointers && !got->pointers && tcIsInteger(*wanted) && tcIsInteger(*got);
 }
 #define TC_SET_CURRENT(B, P) do { tcCurrentType.base = (unsigned char)(B); tcCurrentType.pointers = (unsigned char)(P); tcCurrentType.structId = 0; tcCurrentType.pointeeConst = 0; } while (0)
@@ -2040,7 +2430,7 @@ static void tcDerefIncDec(const char* start, const char* end, int isDec, int isP
 	   block changes only the lower half -- silent miscompilation instead of a
 	   diagnostic. Unlike double there is no choreography of its own for this
 	   address form (yet). */
-	if (tcIsPointer(vt) || vt.base == 's' || vt.base == 'b' || vt.base == 'q') {
+	if (tcIsPointer(vt) || vt.base == 's' || vt.base == 'b' || TC_IS_QUAD(vt.base)) {
 		tcErrAt(start); fprintf(stderr, "++/-- through a pointer is only supported for int/unsigned/char/double in this version\n");
 		actionErrors++; tcTypePush(tcBadType()); return;
 	}
@@ -2086,7 +2476,7 @@ static void tcIndexIncDec(const char* start, const char* end, int isDec, int isP
 	/* long long deliberately left out -- see the tcDerefIncDec comment, the
 	   same trap (the catch-all branch computes with 32-bit ADD/SUB on an
 	   8-byte value). */
-	if (tcIsPointer(et) || et.base == 's' || et.base == 'b' || et.base == 'q') {
+	if (tcIsPointer(et) || et.base == 's' || et.base == 'b' || TC_IS_QUAD(et.base)) {
 		tcErrAt(start); fprintf(stderr, "++/-- on an indexed element is only supported for int/unsigned/char/double in this version\n");
 		actionErrors++; tcTypePush(tcBadType()); return;
 	}
@@ -2152,7 +2542,7 @@ static void tcMemberIncDec(const char* start, const char* end, int isDec, int is
 	/* long long deliberately left out -- see the tcDerefIncDec comment, the
 	   same trap (the catch-all branch computes with 32-bit ADD/SUB on an
 	   8-byte value). */
-	if (tcIsPointer(ft) || ft.base == 's' || ft.base == 'b' || (ft.base == 'q' && !tcLP64)) {
+	if (tcIsPointer(ft) || ft.base == 's' || ft.base == 'b' || (TC_IS_QUAD(ft.base) && !tcLP64)) {
 		tcErrAt(start); fprintf(stderr, "++/-- on a struct field is only supported for int/unsigned/char/double in this version\n");
 		actionErrors++; tcTypePush(tcBadType()); return;
 	}
@@ -2189,7 +2579,7 @@ static void tcMemberIncDec(const char* start, const char* end, int isDec, int is
 		else       printf("DUPP\nLOADIND %c\nDSWAP\nDUPP\nLOADIND %c\n%s\n%s\nSTOREIND %c\n", ftg, ftg, TC_DBL_ONE, isDec ? "DSUB" : "DADD", ftg);
 	}
 	/* LP64: long long field, every stack item is a 64-bit slot (SWAP is safe). */
-	else if (ft.base == 'q') {
+	else if (TC_IS_QUAD(ft.base)) {
 		if (isPre) printf("DUPP\nDUPP\nLOADIND q\nPUSH 1\nI2Q\n%s\nSTOREIND q\nLOADIND q\n", isDec ? "QSUB" : "QADD");
 		else       printf("DUPP\nLOADIND q\nSWAP\nDUPP\nLOADIND q\nPUSH 1\nI2Q\n%s\nSTOREIND q\n", isDec ? "QSUB" : "QADD");
 	}
@@ -2343,6 +2733,8 @@ static int tcCompatible(TCType wanted, TCType got) {
 	if (tcIsC99Bool(wanted)) return tcIsInteger(got) || tcIsDouble(got) || tcIsLongLong(got) || tcIsPointer(got) || tcIsFnPtr(got);
 	/* float and double are both floating values (float is stored with 4 bytes). */
 	if (tcIsDouble(wanted) && tcIsDouble(got)) return 1;
+	/* long long and unsigned long long: the same eight bytes (C99 6.3.1.3). */
+	if (tcIsLongLong(wanted) && tcIsLongLong(got)) return 1;
 	/* void*: generic object pointer. ISO C allows the implicit conversion
 	   in BOTH directions, also for multi-level target types: malloc() returns
 	   void* and may therefore initialize e.g. char** or T**. */
@@ -2379,11 +2771,11 @@ static TCType tcCoerceToTarget(TCType wanted, TCType got) {
 		return wanted;
 	}
 	if (tcIsDouble(wanted) && (tcIsInteger(got) || tcIsBool(got))) {
-		printf("I2D\n");
+		tcEmitToDouble(got, 0);
 		return wanted;
 	}
 	if ((tcIsInteger(wanted) || tcIsBool(wanted)) && tcIsDouble(got)) {
-		printf("D2I\n");
+		tcEmitFromDouble(wanted);
 		/* The store itself does not do the narrowing to char/short --
 		   the same rule as for the cast. */
 		if (tcNarrowOp(wanted.base)) printf("%s\n", tcNarrowOp(wanted.base));
@@ -2400,9 +2792,10 @@ static TCType tcCoerceToTarget(TCType wanted, TCType got) {
 	   this and supported separately in tc_cast (D2Q/Q2D). */
 	if (tcIsLongLong(wanted) && (tcIsInteger(got) || tcIsBool(got) ||
 	                             (!tcIsPointer(got) && (got.base == 'z' || got.base == 'Z')))) {
-		printf("I2Q\n");
+		printf("%s\n", tcWidenQ(got, 0));
 		return wanted;
 	}
+	if (tcIsLongLong(wanted) && tcIsLongLong(got)) return wanted;
 	if ((tcIsInteger(wanted) || tcIsBool(wanted)) && tcIsLongLong(got)) {
 		printf("Q2I\n");
 		if (tcNarrowOp(wanted.base)) printf("%s\n", tcNarrowOp(wanted.base));
@@ -2425,7 +2818,7 @@ static void tcPrintType(FILE* out, TCType t) {
 	   and therefore came out as "?" -- precisely in cast and assignment
 	   diagnostics, where the type is the actual message. The struct name is
 	   in tcStructNames, structId is 1-based (0 = unset). */
-	if (t.base == 's' && t.structId > 0 && t.structId <= MAX_STRUCTS) {
+	if (t.base == 's' && t.structId > 0 && t.structId <= tcStructCount) {
 		fputs("struct ", out); fputs(tcStructNames[t.structId - 1], out);
 		for (i = 0; i < t.pointers; i++) fputc('*', out);
 		return;
@@ -2434,7 +2827,7 @@ static void tcPrintType(FILE* out, TCType t) {
 		fputs("function pointer", out);
 		return;
 	}
-	name = t.base == 'u' ? "unsigned int" : t.base == 'c' ? "char" : t.base == 'C' ? "signed char" : t.base == 'h' ? "short" : t.base == 'H' ? "unsigned short" : t.base == 'f' ? "float" : t.base == 'b' ? "bool" : t.base == 'z' ? "null" : t.base == 'Z' ? "unsigned int" : t.base == 'i' ? "int" : t.base == 'v' ? "void" : t.base == 'd' ? "double" : t.base == 'q' ? "long long" : t.base == 's' ? "struct" : "?";
+	name = t.base == 'u' ? "unsigned int" : t.base == 'c' ? "char" : t.base == 'C' ? "signed char" : t.base == 'h' ? "short" : t.base == 'H' ? "unsigned short" : t.base == 'f' ? "float" : t.base == 'b' ? "bool" : t.base == 'z' ? "null" : t.base == 'Z' ? "unsigned int" : t.base == 'i' ? "int" : t.base == 'v' ? "void" : t.base == 'd' ? "double" : t.base == 'q' ? "long long" : t.base == 'Q' ? "unsigned long long" : t.base == 's' ? "struct" : "?";
 	fputs(name, out); for (i = 0; i < t.pointers; i++) fputc('*', out);
 }
 /*-------------------------------------------------------------------------------------------------
@@ -2591,9 +2984,9 @@ static void tcBitEnd(char kind) {
 	if (tcIsLongLong(left) || tcIsLongLong(right)) {
 		if (!tcIsLongLong(left) && !tcIsInteger(left) && !tcIsBool(left)) tcTypeError("bitwise operator", tcMakeType('q', 0), left);
 		if (!tcIsLongLong(right) && !tcIsInteger(right) && !tcIsBool(right)) tcTypeError("bitwise operator", tcMakeType('q', 0), right);
-		if (!tcIsLongLong(left)) printf("I2QUNDER\n");
-		if (!tcIsLongLong(right)) printf("I2Q\n");
-		tcTypePush(tcMakeType('q', 0));
+		if (!tcIsLongLong(left)) printf("%s\n", tcWidenQ(left, 1));
+		if (!tcIsLongLong(right)) printf("%s\n", tcWidenQ(right, 0));
+		tcTypePush(tcQuadResult(left, right));
 		printf("%s\n", kind == '&' ? "QAND" : kind == '^' ? "QXOR" : "QOR");
 		return;
 	}
@@ -2619,7 +3012,7 @@ static void tcShiftEnd(void) {
 	if (tcIsLongLong(left)) {
 		if (!tcIsInteger(right) && !tcIsBool(right)) tcTypeError("shift", tcMakeType('i', 0), right);
 		tcTypePush(left);
-		printf("%s\n", tcPendingShift0 == '<' ? "QSHL" : "QSHR");
+		printf("%s\n", tcPendingShift0 == '<' ? "QSHL" : tcIsULL(left) ? "QUSHR" : "QSHR");
 		tcPendingShift0 = tcPendingShift1 = 0;
 		return;
 	}
@@ -2685,14 +3078,16 @@ static void tcTernaryEnd(void) {
 		               (tcIsInteger(trueType) || tcIsBool(trueType) || trueType.base == 'z' || trueType.base == 'Z');
 		int falseConv = !tcIsPointer(falseType) && !tcIsLongLong(falseType) && tcIsLongLong(trueType) &&
 		                (tcIsInteger(falseType) || tcIsBool(falseType) || falseType.base == 'z' || falseType.base == 'Z');
-		if (falseConv) { printf("I2Q\n"); falseType = trueType; }
+		if (falseConv) { printf("%s\n", tcWidenQ(falseType, 0)); falseType = trueType; }
 		printf("JMP L%d\nLABEL L%d\n", tcTernaryDone[tcTernaryDepth - 1], tcTernaryTrueEnd[tcTernaryDepth - 1]);
-		if (trueConv) { printf("I2Q\n"); trueType = falseType; }
+		if (trueConv) { printf("%s\n", tcWidenQ(trueType, 0)); trueType = falseType; }
 	}
 	if (tcSameType(trueType, falseType)) result = trueType;
 	else if (tcIsPointer(trueType) && (falseType.base == 'z' || falseType.base == 'Z') && !falseType.pointers) result = trueType;
 	else if (tcIsPointer(falseType) && (trueType.base == 'z' || trueType.base == 'Z') && !trueType.pointers) result = falseType;
 	else if (tcIsInteger(trueType) && tcIsInteger(falseType)) result = tcPromoteInteger(trueType, falseType);
+	/* long long and unsigned long long: the same width, unsigned wins (C99 6.3.1.8). */
+	else if (tcIsLongLong(trueType) && tcIsLongLong(falseType)) result = tcQuadResult(trueType, falseType);
 	else { tcTypeError("conditional branches", trueType, falseType); result = trueType; }
 	tcTypePush(result);
 	printf("LABEL L%d\n", tcTernaryDone[tcTernaryDepth - 1]);
@@ -2759,8 +3154,8 @@ static void tcCompoundAssign(void) {
 			fprintf(stderr, "'%s' requires integer operands, got double\n", tcAssignOp);
 			actionErrors++; tcTypePush(tcTargetType); return;
 		}
-		if (!tcIsDouble(left)) printf("I2DUNDER\n");
-		if (!tcIsDouble(right)) printf("I2D\n");
+		if (!tcIsDouble(left)) tcEmitToDouble(left, 1);
+		if (!tcIsDouble(right)) tcEmitToDouble(right, 0);
 		if (op == '+') printf("DADD\n");
 		else if (op == '-') printf("DSUB\n");
 		else if (op == '*') printf("DMUL\n");
@@ -2772,11 +3167,19 @@ static void tcCompoundAssign(void) {
 	   all ten operators apply (C89 3.3.16.2 refers to 3.3.5/3.3.7 ff, which
 	   exclude none of them for long long), not just the four basic arithmetic
 	   operations. Stack position as for double: left lies BELOW right, hence
-	   I2QUNDER left / I2Q right. No UQDIV/UQMOD -- "unsigned long long" does
-	   not exist in the grammar (see qcc.ebnf, longLongType stands alone, not
-	   after "unsigned"). */
+	   I2QUNDER left / I2Q right (U2Q... for unsigned int). With an unsigned
+	   long long operand the operation is unsigned (QUDIV/QUMOD/QUSHR). The
+	   shift count of <<= and >>= stays a plain int, as in tcShiftEnd. */
+	/* A long long shift count of a narrow target: only its low bits matter, the shift itself
+	   stays 32 bits wide. */
+	if ((tcAssignOp[0] == '<' || tcAssignOp[0] == '>') && !tcIsLongLong(left) && tcIsLongLong(right)) {
+		printf("Q2I\n");
+		right = tcMakeType('i', 0);
+	}
 	if (tcIsLongLong(left) || tcIsLongLong(right)) {
 		char op = tcAssignOp[0];
+		TCType qres;
+		int isShift;
 		if (!tcIsLongLong(left) && !tcIsInteger(left) && !tcIsBool(left)) {
 			tcTypeError("compound assignment", tcMakeType('q', 0), left);
 			tcTypePush(tcTargetType); return;
@@ -2785,19 +3188,27 @@ static void tcCompoundAssign(void) {
 			tcTypeError("compound assignment", tcMakeType('q', 0), right);
 			tcTypePush(tcTargetType); return;
 		}
-		if (!tcIsLongLong(left)) printf("I2QUNDER\n");
-		if (!tcIsLongLong(right)) printf("I2Q\n");
+		qres = tcQuadResult(left, right);
+		isShift = op == '<' || op == '>';
+		if (isShift) {
+			/* Here the left operand is long long; it alone gives the result type (C99
+			   6.5.7), and the count is narrowed to int. */
+			qres = left;
+			if (tcIsLongLong(right)) printf("Q2I\n");
+		}
+		if (!tcIsLongLong(left)) printf("%s\n", tcWidenQ(left, 1));
+		if (!isShift && !tcIsLongLong(right)) printf("%s\n", tcWidenQ(right, 0));
 		if (op == '+') printf("QADD\n");
 		else if (op == '-') printf("QSUB\n");
 		else if (op == '*') printf("QMUL\n");
-		else if (op == '/') printf("QDIV\n");
-		else if (op == '%') printf("QMOD\n");
+		else if (op == '/') printf("%s\n", tcIsULL(qres) ? "QUDIV" : "QDIV");
+		else if (op == '%') printf("%s\n", tcIsULL(qres) ? "QUMOD" : "QMOD");
 		else if (op == '&') printf("QAND\n");
 		else if (op == '^') printf("QXOR\n");
 		else if (op == '|') printf("QOR\n");
 		else if (op == '<') printf("QSHL\n");
-		else if (op == '>') printf("QSHR\n");
-		tcTypePush(tcCoerceToTarget(tcTargetType, tcMakeType('q', 0)));
+		else if (op == '>') printf("%s\n", tcIsULL(qres) ? "QUSHR" : "QSHR");
+		tcTypePush(tcCoerceToTarget(tcTargetType, qres));
 		return;
 	}
 	if (!tcIsInteger(left) || !tcIsInteger(right)) tcTypeError("compound assignment", tcMakeType('i', 0), !tcIsInteger(left) ? left : right);
@@ -2909,6 +3320,108 @@ static const char* tcSkipWs(const char* p, const char* e) {
 	while (p < e && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	return p;
 }
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcSkipIntWord
+ * Description: Skip an optional "int" after short, long, long long and their unsigned and signed
+ *              forms ("long int", "unsigned long long int", C89 3.5.2).
+ * Parameter:   const char* p                         position behind the last type word
+ *              const char* e                         end of the text
+ * Return:      const char*                           position behind "int", or p
+ *-------------------------------------------------------------------------------------------------*/
+static int tcInitIsPlainNumber(const char* p, const char* e);
+/* Identifier character (the same set as tcCEIdChar, which is defined further down). */
+static int tcCEIdCharPlain(char c) {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+static const char* tcSkipIntWord(const char* p, const char* e) {
+	const char* q = tcSkipWs(p, e);
+	const char* qe = tcWordEnd(q, e);
+	if (tcEqSpan(q, qe, "int")) return qe;
+	return p;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcCENeeds64
+ * Description: Check whether an integer constant expression needs more than 32 bits, which the
+ *              evaluator (tcConstValue) does not have: a literal beyond 2^31 - 1, a literal with
+ *              the suffix LL, or a shift. Used for a long long initializer, which is then
+ *              reported instead of being stored with a value cut to 32 bits.
+ * Parameter:   const char* p                         start of the expression
+ *              const char* e                         end of the text
+ * Return:      int                                   1 if 64 bits may be needed
+ *-------------------------------------------------------------------------------------------------*/
+static int tcCENeeds64(const char* p, const char* e) {
+	const char* q;
+	uint32_t hi;
+	uint32_t lo;
+	while (p < e && *p != ';' && *p != ',') {
+		if ((*p == '<' || *p == '>') && p + 1 < e && p[1] == *p) return 1;
+		if (*p >= '0' && *p <= '9') {
+			q = p;
+			if (q + 1 < e && *q == '0' && (q[1] == 'x' || q[1] == 'X')) q += 2;
+			while (q < e && tcCEIdCharPlain(*q) && *q != 'u' && *q != 'U' && *q != 'l' && *q != 'L') q++;
+			tcNum64(p, q, &hi, &lo);
+			if (hi != 0u || lo > 0x7FFFFFFFu) return 1;
+			p = q;
+			while (p < e && (*p == 'u' || *p == 'U' || *p == 'l' || *p == 'L')) {
+				if ((*p == 'l' || *p == 'L') && p + 1 < e && (p[1] == 'l' || p[1] == 'L')) return 1;
+				p++;
+			}
+			continue;
+		}
+		if (tcCEIdCharPlain(*p)) {
+			while (p < e && tcCEIdCharPlain(*p)) p++;
+			continue;
+		}
+		p++;
+	}
+	return 0;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcIntToDouble
+ * Description: Convert a 32-bit integer (signed or unsigned) to the two halves of a double, for
+ *              a floating-point global with an integer constant expression ("double a = 1 + 2;").
+ *              Exact: every 32-bit integer is a double.
+ * Parameter:   int32_t v                             value
+ *              int uns                               1 if v is unsigned
+ *              uint32_t* hi                          upper half
+ *              uint32_t* lo                          lower half
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcIntToDouble(int32_t v, int uns, uint32_t* hi, uint32_t* lo) {
+	uint32_t m;
+	uint32_t f;
+	uint32_t sign = 0u;
+	int e = 31;
+	if (!uns && v < 0) { sign = 0x80000000u; m = (uint32_t)0 - (uint32_t)v; }
+	else m = (uint32_t)v;
+	*hi = 0u; *lo = 0u;
+	if (m == 0u) return;
+	while (!(m & 0x80000000u)) { m <<= 1; e--; }
+	/* m = 1.f * 2^31 now; the 31 fraction bits go to the top of the 52-bit field */
+	f = m & 0x7FFFFFFFu;
+	*hi = sign | ((uint32_t)(e + 1023) << 20) | (f >> 11);
+	*lo = f << 21;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcInitIsPlainNumber
+ * Description: Check whether the text of a scalar initializer is a single (possibly negative,
+ *              hexadecimal or floating-point) number with suffixes: then the literal path of
+ *              tcGlobalOne reads it, which keeps all 64 bits; anything else is a constant
+ *              expression.
+ * Parameter:   const char* p                         start of the initializer text
+ *              const char* e                         end of the text
+ * Return:      int                                   1 for a plain number
+ *-------------------------------------------------------------------------------------------------*/
+static int tcInitIsPlainNumber(const char* p, const char* e) {
+	p = tcSkipWs(p, e);
+	if (p < e && *p == '-') p = tcSkipWs(p + 1, e);
+	if (p < e && *p == '.' && p + 1 < e && p[1] >= '0' && p[1] <= '9') p++;
+	if (p >= e || *p < '0' || *p > '9') return 0;
+	while (p < e && (tcCEIdCharPlain(*p) || *p == '.' ||
+	                 ((*p == '+' || *p == '-') && (p[-1] == 'e' || p[-1] == 'E')))) p++;
+	p = tcSkipWs(p, e);
+	return p >= e || *p == ';' || *p == ',';
+}
 /* CONSTANT EXPRESSIONS IN ARRAY SIZES (2026-12-01). The former evaluator
    knew only decimal numbers joined with + - * and computed them from left
    to right WITHOUT precedence: "char a[2 + 3 * 4];" got 20 elements instead
@@ -2934,6 +3447,8 @@ static int tcCEPtrUsed = 0;         /* 1 = a sizeof with a pointer part was eval
 static int tcCEBad = 0;             /* 1 = not an integer constant expression (reported) */
 static int tcCEUns = 0;             /* 1 = the value just returned has an unsigned type */
 static int tcCESkip = 0;            /* > 0 = operand not selected by && || ?: (not evaluated) */
+static int tcCEQuiet = 0;           /* 1 = only test whether the text is a constant (no message) */
+static const char* tcCEWhat = "array size";  /* context named in the messages */
 static int32_t tcCECond(const char** pp, const char* end);
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcCEU32
@@ -2954,9 +3469,9 @@ static uint32_t tcCEU32(int32_t v) {
  * Return:      long                                  always 0
  *-------------------------------------------------------------------------------------------------*/
 static int32_t tcCEFail(const char* what, const char* s, const char* e) {
-	if (!tcCEBad) {
+	if (!tcCEBad && !tcCEQuiet) {
 		tcErrAt(parserActionAt);
-		fprintf(stderr, "array size: %s '%.*s'\n", what, (int)(e - s > 24 ? 24 : e - s), s);
+		fprintf(stderr, "%s: %s '%.*s'\n", tcCEWhat, what, (int)(e - s > 24 ? 24 : e - s), s);
 		actionErrors++;
 	}
 	tcCEBad = 1;
@@ -3030,7 +3545,7 @@ static int32_t tcCESizeofType(const char* s, const char* e) {
 		return tcStructByteSizeK[t.structId - 1] + (int32_t)tcStructByteSizeN[t.structId - 1] * tcCEPtr;
 	}
 	if (t.base == 'v') return tcCEFail("sizeof of", s, e);
-	size = (TC_IS_CHAR(t.base) || t.base == 'b' || t.base == 'B') ? 1 : TC_IS_SHORT(t.base) ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4;
+	size = (TC_IS_CHAR(t.base) || t.base == 'b' || t.base == 'B') ? 1 : TC_IS_SHORT(t.base) ? 2 : (t.base == 'd' || TC_IS_QUAD(t.base)) ? 8 : 4;
 	return size;
 }
 /*-------------------------------------------------------------------------------------------------
@@ -3064,6 +3579,34 @@ static int32_t tcCEPrimary(const char** pp, const char* end) {
 		*pp = p + 1;
 		return v;
 	}
+	if (*p == '\'') {
+		/* character constant (C89 3.1.3.4): 'a', '\n', '\0', '\x41', '\101' */
+		q = p + 1;
+		if (q < end && *q == '\\' && q + 1 < end) {
+			q++;
+			if (*q == 'n') v = 10; else if (*q == 't') v = 9; else if (*q == 'r') v = 13;
+			else if (*q == 'a') v = 7; else if (*q == 'b') v = 8; else if (*q == 'f') v = 12;
+			else if (*q == 'v') v = 11;
+			else if (*q == 'x') {
+				v = 0;
+				while (q + 1 < end && ((q[1] >= '0' && q[1] <= '9') || (q[1] >= 'a' && q[1] <= 'f') || (q[1] >= 'A' && q[1] <= 'F'))) {
+					q++;
+					v = v * 16 + (*q <= '9' ? *q - '0' : (*q | 32) - 'a' + 10);
+				}
+			} else if (*q >= '0' && *q <= '7') {
+				v = *q - '0';
+				while (q + 1 < end && q[1] >= '0' && q[1] <= '7') { q++; v = v * 8 + (*q - '0'); }
+			} else v = (unsigned char)*q;
+			q++;
+		} else if (q < end) {
+			v = (unsigned char)*q;
+			q++;
+		} else return tcCEFail("bad character constant at", p, end);
+		if (q >= end || *q != '\'') return tcCEFail("bad character constant at", p, end);
+		*pp = q + 1;
+		tcCEUns = 0;
+		return v;
+	}
 	if (*p >= '0' && *p <= '9') {
 		q = p;
 		while (q < end && tcCEIdChar(*q)) q++;
@@ -3093,6 +3636,12 @@ static int32_t tcCEPrimary(const char** pp, const char* end) {
 		v = tcCESizeofType(ts, q);
 		tcCEUns = 1;                                   /* sizeof has an unsigned type */
 		return v;
+	}
+	/* true and false (bool) are the constants 1 and 0, as in C99 <stdbool.h>. */
+	if (tcEqSpan(p, q, "true") || tcEqSpan(p, q, "false")) {
+		*pp = q;
+		tcCEUns = 0;
+		return *p == 't';
 	}
 	ec = tcLookupEnumConst(p, q);
 	if (ec < 0) return tcCEFail("not a constant", p, q);
@@ -3272,6 +3821,36 @@ static int tcConstArrayLen(const char** pp, const char* end) {
 	if (tcCEBad) { *pp = start; return -1; }
 	*pp = tcSkipWs(p, end);
 	return (int)v;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcConstValue
+ * Description: Evaluate an integer constant expression (initializer value, enum value) from the
+ *              raw text. sizeof of a pointer uses the pointer size of the data model. In quiet
+ *              mode a text that is no constant expression gives 0 without a message, so that the
+ *              caller can try another reading (an address constant).
+ * Parameter:   const char** pp                       in: start; out: behind the expression
+ *              const char* end                       end of the text
+ *              int32_t* value                        receives the value
+ *              int quiet                             1: no message
+ *              const char* what                      context for a message
+ * Return:      int                                   1 for a constant, 0 otherwise
+ *-------------------------------------------------------------------------------------------------*/
+static int tcConstValue(const char** pp, const char* end, int32_t* value, int quiet, const char* what) {
+	const char* p = tcSkipWs(*pp, end);
+	int32_t v;
+	tcCEBad = 0;
+	tcCESkip = 0;
+	tcCEPtrUsed = 0;
+	tcCEPtr = tcLP64 ? TC_PTR_LARGE : TC_PTR_SMALL;
+	tcCEQuiet = quiet;
+	tcCEWhat = what;
+	v = tcCECond(&p, end);
+	tcCEQuiet = 0;
+	tcCEWhat = "array size";
+	if (tcCEBad) return 0;
+	*value = v;
+	*pp = p;
+	return 1;
 }
 /* CHAINED MEMBER ACCESS (2026-09-16): "p->n->v", "a.n->v".
    Emits the whole chain itself instead of hooking into the branching of
@@ -3611,6 +4190,35 @@ static int tcCheckNDIndex(int ndims, const int* trailingDims, int idxCount) {
 	tcErrAt(parserActionAt); fprintf(stderr, "array has %d dimension(s), but %d index(es) were given\n", ndims, idxCount);
 	actionErrors++; return 0;
 }
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcPtrRowCombine
+ * Description: "p[i][j].field" of a pointer to an array of structures (2026-12-08): combine the
+ *              indexes [i, j] on the stack into one element index, so that the ordinary
+ *              "ptr[i].field" code follows. Nothing to do for a plain pointer.
+ * Parameter:   int slot                              local slot, -1 for a global
+ *              const char* gname                     name of the global (slot -1)
+ *              int idxCount                          number of indexes before the member access
+ * Return:      int                                   1 if the indexes fit, 0 after an error
+ *-------------------------------------------------------------------------------------------------*/
+static int tcPtrRowCombine(int slot, const char* gname, int idxCount) {
+	int nd = 1;
+	const int* dims = 0;
+	if (slot >= 0 && tcLocalArrayLen[slot] == 0) { nd = tcLocalArrayNDims[slot]; dims = tcLocalArrayDims[slot]; }
+	else if (slot < 0) {
+		int g = tcLookupGlobal(gname, gname + strlen(gname));
+		if (g >= 0 && tcGlobalArrayLen[g] == 0) { nd = tcGlobalArrayNDims[g]; dims = tcGlobalArrayDims[g]; }
+	}
+	if (nd <= 1) {
+		if (idxCount == 1) return 1;
+		tcErrAt(parserActionAt); fprintf(stderr, "member access requires a complete struct-array index\n"); actionErrors++;
+		return 0;
+	}
+	if (idxCount != nd) {
+		tcErrAt(parserActionAt); fprintf(stderr, "member access requires a complete struct-array index\n"); actionErrors++;
+		return 0;
+	}
+	return tcCheckNDIndex(nd, dims, idxCount) == 1;
+}
 /* p[i][j] for a pointer p: the index actions have already put the values
    on the stack as [i,j]. For every further index the topmost value is
    saved briefly, so that p+i can be loaded first and then (p[i])+j
@@ -3627,6 +4235,7 @@ static int tcCheckNDIndex(int ndims, const int* trailingDims, int idxCount) {
  *              int idxCount                          idxCount
  * Return:      TCType                                resulting type
  *-------------------------------------------------------------------------------------------------*/
+static int tcPtrChainRowLen = 1;   /* row length of a partly indexed pointer to array */
 static TCType tcEmitPointerIndexChain(int slot, const char* globalName, char base, int pointers, int structId, int pointeeConst, int idxCount) {
 	char name[24]; int level; TCType pointer = tcMakeType(base, pointers);
 	pointer.structId = (unsigned char)structId;
@@ -3642,10 +4251,38 @@ static TCType tcEmitPointerIndexChain(int slot, const char* globalName, char bas
 	   Combined with tcCheckNDIndex -- the same function the real array
 	   uses. After that exactly ONE index is on the stack and the usual
 	   pointer path below applies unchanged. */
-	if (slot >= 0 && idxCount > 1 && tcLocalArrayLen[slot] == 0 &&
-	    tcLocalArrayNDims[slot] > 1 && idxCount == tcLocalArrayNDims[slot]) {
-		if (!tcCheckNDIndex(tcLocalArrayNDims[slot], tcLocalArrayDims[slot], idxCount)) return tcBadType();
-		idxCount = 1;
+	/* Pointer to array (2026-12-08): the same for a global, and FEWER indexes than dimensions
+	   ("p[i]" of "char (*p)[32]") give the ADDRESS of the row, not a load: the indexes present
+	   are combined into one element offset (tcCheckNDIndex returns 2) and only added. The row
+	   length of what is left goes with the value (tcPtrChainRowLen, for "p[i] + 1"). */
+	tcPtrChainRowLen = 1;
+	{
+		int nd = 1;
+		const int* dims = 0;
+		int r;
+		if (slot >= 0 && tcLocalArrayLen[slot] == 0) { nd = tcLocalArrayNDims[slot]; dims = tcLocalArrayDims[slot]; }
+		else if (slot < 0 && globalName) {
+			int g = tcLookupGlobal(globalName, globalName + strlen(globalName));
+			if (g >= 0 && tcGlobalArrayLen[g] == 0) { nd = tcGlobalArrayNDims[g]; dims = tcGlobalArrayDims[g]; }
+		}
+		if (nd > 1 && idxCount > nd) {
+			tcErrAt(parserActionAt); fprintf(stderr, "array has %d dimension(s), but %d index(es) were given\n", nd, idxCount);
+			actionErrors++; return tcBadType();
+		}
+		if (nd > 1) {
+			r = tcCheckNDIndex(nd, dims, idxCount);
+			if (!r) return tcBadType();
+			if (r == 2) {
+				TCType value = tcPointee(pointer);
+				int k;
+				if (slot >= 0) printf("LOADP %d\n", slot); else printf("LOADGP %s\n", globalName);
+				if (value.base == 's' && !value.pointers) { printf("IPADDN "); tcEmitStructSize(value.structId - 1); printf("\n"); }
+				else printf("PTRINDEX %c\n", tcTypeTag(value));
+				for (k = idxCount; k < nd - 1; k++) tcPtrChainRowLen *= dims[k];
+				return pointer;
+			}
+			idxCount = 1;
+		}
 	}
 	for (level = idxCount; level >= 2; level--) {
 		sprintf(name, "__ptrIdx_%d", level);
@@ -3687,7 +4324,104 @@ static TCType tcEmitPointerIndexChain(int slot, const char* globalName, char bas
 static int tcEmitStringGlobal(const char* start, const char* end);
 /* syms[i] is -1 for a number value and otherwise the number of the
    anonymous __strN whose ADDRESS is to stand at this position
-   (2026-09-15). */
+   (2026-09-15). Since 2026-12-08 a value <= TC_INIT_ADDR0 marks an address constant ("&v",
+   "&t[2]", an array or a function name): entry TC_INIT_ADDR0 - syms[i] of tcInitAddrName and
+   tcInitAddrOff holds the target and its byte offset. The table is filled anew per list. */
+#define TC_INIT_ADDR0 -2
+#define TC_INIT_ADDR_MAX 256
+static char tcInitAddrName[256][32];
+static int tcInitAddrOff[256];
+static int tcInitAddrOffN[256];  /* pointer sizes in the offset (k+nP, tcEmitNum) */
+static int tcInitAddrCount = 0;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcInitAddr
+ * Description: Read an address constant of an initializer list: "&name", "&name[index]", or the
+ *              name of an array or a function, and record it in tcInitAddrName/tcInitAddrOff.
+ * Parameter:   const char** pp                       in: start; out: behind the constant
+ *              const char* end                       end of the text
+ * Return:      int                                   syms value (<= TC_INIT_ADDR0), 0 if the
+ *                                                    text is no address constant
+ *-------------------------------------------------------------------------------------------------*/
+static int tcInitAddr(const char** pp, const char* end) {
+	const char* p = tcSkipWs(*pp, end);
+	const char* ns;
+	const char* ne;
+	int amp = 0;
+	int g;
+	int off = 0;
+	int offN = 0;
+	if (p < end && *p == '&') { amp = 1; p = tcSkipWs(p + 1, end); }
+	ns = p;
+	ne = tcWordEnd(p, end);
+	if (ne == ns || (*ns >= '0' && *ns <= '9')) return 0;
+	g = tcLookupGlobal(ns, ne);
+	if (g < 0 && tcLookupFunction2(ns, ne) < 0) return 0;
+	/* without "&" only an array or a function stands for its address */
+	if (!amp && g >= 0 && tcGlobalArrayLen[g] == 0) return 0;
+	p = tcSkipWs(ne, end);
+	if (amp && g >= 0 && p < end && *p == '[') {
+		TCType et = tcGlobalTypes[g];
+		int32_t idx;
+		p++;
+		if (!tcConstValue(&p, end, &idx, 0, "address initializer")) return 0;
+		p = tcSkipWs(p, end);
+		if (p >= end || *p != ']') return 0;
+		p++;
+		/* the element size of a structure with pointers has a pointer part (k+nP) */
+		if (!tcIsPointer(et) && et.base == 's') {
+			off = (int)idx * tcStructByteSizeK[et.structId - 1];
+			offN = (int)idx * tcStructByteSizeN[et.structId - 1];
+		} else {
+			off = (int)idx * tcElemByteSize(et);
+		}
+	}
+	if (tcInitAddrCount >= TC_INIT_ADDR_MAX) return 0;
+	tcCopy(tcInitAddrName[tcInitAddrCount], ns, ne);
+	tcInitAddrOff[tcInitAddrCount] = off;
+	tcInitAddrOffN[tcInitAddrCount] = offN;
+	*pp = p;
+	return TC_INIT_ADDR0 - tcInitAddrCount++;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcPrintInitAddr
+ * Description: Print the target operands "<name> [<offset>]" of an address constant recorded by
+ *              tcInitAddr (or the __strN of a string literal) for GINITADDR/GINITADDRAT.
+ * Parameter:   int sym                               syms value (>= 0 string, <= TC_INIT_ADDR0)
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcPrintInitAddr(int sym) {
+	int k;
+	if (sym >= 0) { printf("__str%d", sym); return; }
+	k = TC_INIT_ADDR0 - sym;
+	printf("%s", tcInitAddrName[k]);
+	if (tcInitAddrOff[k] != 0 || tcInitAddrOffN[k] != 0) {
+		printf(" ");
+		tcEmitNum(tcInitAddrOff[k], tcInitAddrOffN[k]);
+	}
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcPushInitAddr
+ * Description: Push the value of an address constant recorded by tcInitAddr at run time (local
+ *              initializers and compound literals): ADDRG for a scalar global, PUSHADDR G for an
+ *              array, PUSHFN for a function, plus the byte offset of an element.
+ * Parameter:   int sym                               syms value (<= TC_INIT_ADDR0)
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcPushInitAddr(int sym) {
+	int k = TC_INIT_ADDR0 - sym;
+	const char* nm = tcInitAddrName[k];
+	int g = tcLookupGlobal(nm, nm + strlen(nm));
+	int hasOff = tcInitAddrOff[k] != 0 || tcInitAddrOffN[k] != 0;
+	if (hasOff) {
+		printf("PUSH ");
+		tcEmitNum(tcInitAddrOff[k], tcInitAddrOffN[k]);
+		printf("\n");
+	}
+	if (g >= 0 && tcGlobalArrayLen[g] > 0) printf("PUSHADDR G %s\n", nm);
+	else if (g >= 0) printf("ADDRG %s\n", nm);
+	else printf("PUSHFN %s\n", nm);
+	if (hasOff) printf("IPADD c\n");
+}
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcInitList
  * Description: Parse a braced initializer list from the raw text into values and string symbol
@@ -3713,6 +4447,7 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 		values[i] = 0;
 		if (syms) syms[i] = -1;
 	}
+	tcInitAddrCount = 0;
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	if (p == end || *p != '{') return -1;
 	p++;
@@ -3840,28 +4575,29 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 			sawComma = 0;
 			continue;
 		}
-		if (*p == '-') { neg = 1; p++; }
-		/* Hex number as in an expression: "0x7FF00000UL". Without this branch
-		   digits stayed zero and the whole list failed silently. */
-		if (p + 1 < end && *p == '0' && (p[1] == 'x' || p[1] == 'X')) {
-			p += 2;
-			while (p < end) {
-				if (*p >= '0' && *p <= '9') hd = *p - '0';
-				else if (*p >= 'a' && *p <= 'f') hd = *p - 'a' + 10;
-				else if (*p >= 'A' && *p <= 'F') hd = *p - 'A' + 10;
-				else break;
-				value = value * 16 + hd;
-				digits = 1;
-				p++;
+		/* An integer constant expression (2026-12-08, KNOWN_BUGS 17): "1 | 2", "A + 1",
+		   'x', sizeof(...), hexadecimal and negative numbers. Otherwise an address
+		   constant ("&v", "&t[2]", an array or a function name). */
+		{
+			const char* q = p;
+			int32_t cv;
+			int asym;
+			(void)neg; (void)value; (void)digits; (void)hd;
+			if (pos >= cap) return -2;
+			if (tcConstValue(&q, end, &cv, 1, "initializer")) {
+				if (syms) syms[pos] = -1;
+				values[pos++] = cv;
+			} else {
+				q = p;
+				asym = tcInitAddr(&q, end);
+				if (asym == 0) return -2;
+				if (syms == 0) return -3;
+				syms[pos] = asym;
+				values[pos++] = 0;
 			}
-		} else {
-			while (p < end && *p >= '0' && *p <= '9') { value = value * 10 + (*p++ - '0'); digits = 1; }
+			p = tcSkipWs(q, end);
+			if (p < end && *p != ',' && *p != '}') return -2;
 		}
-		/* Integer suffixes belong to the token, not to the next value. */
-		while (p < end && (*p == 'u' || *p == 'U' || *p == 'l' || *p == 'L')) p++;
-		if (!digits || pos >= cap) return -2;
-		if (syms) syms[pos] = -1;
-		values[pos++] = neg ? -value : value;
 		if (pos > maxCount) maxCount = pos;
 		hadItem = 1;
 		sawComma = 0;
@@ -3877,10 +4613,11 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 void tc_defname(const char* start, const char* end) {
 	int i;
 	tcLocalCount = 0;
+	tcVarInitSlot = -1;
 	tcFuncIsVariadic = 0;
 	/* Slots are counted anew from 0 per function -- the dead markers of the
 	   PREVIOUS function must therefore go here (see tcScopeMark). */
-	for (i = 0; i < MAX_LOCALS; i++) tcLocalDead[i] = 0;
+	for (i = 0; i < tcLocalCap; i++) tcLocalDead[i] = 0;
 	tcScopeDepth = 0;
 	tcGotoCount = 0;          /* labels are function-local (as in real C) */
 	tcFuncType.base = tcCurrentType.base;
@@ -4348,7 +5085,7 @@ void tc_externdeclend(const char* start, const char* end) {
         }
         return;
     }
-	if (tcFunctionCount >= MAX_FUNCTIONS) { tcErrAt(start); fprintf(stderr, "too many functions\n"); actionErrors++; return; }
+	tcGrowFunctions(tcFunctionCount + 1);
 	i = tcFunctionCount++;
 	tcCopy(tcFunctionNames[i], tcExternName, tcExternName + strlen(tcExternName));
 	tcFunctionReturnTypes[i] = tcExternReturnType;
@@ -4400,7 +5137,12 @@ void tc_type(const char* start, const char* end) {
 		qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) TC_SET_CURRENT('c', 0);
 		else if (tcEqSpan(q, qe, "short")) TC_SET_CURRENT('H', 0);
-		else if (tcLP64 && tcEqSpan(q, qe, "long")) TC_SET_CURRENT('q', 0);
+		else if (tcEqSpan(q, qe, "long")) {
+			/* "unsigned long long" (C99) is 'Q' on every CPU, "unsigned long" in LP64 too. */
+			const char* q3 = tcSkipWs(qe, end);
+			if (tcEqSpan(q3, tcWordEnd(q3, end), "long")) TC_SET_CURRENT('Q', 0);
+			else TC_SET_CURRENT(TC_ULONG_BASE, 0);
+		}
 		else TC_SET_CURRENT('u', 0);
 	}
 	else if (tcEqSpan(start, we, "signed")) {
@@ -4412,7 +5154,11 @@ void tc_type(const char* start, const char* end) {
 		qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) TC_SET_CURRENT('C', 0);
 		else if (tcEqSpan(q, qe, "short")) TC_SET_CURRENT('h', 0);
-		else if (tcEqSpan(q, qe, "long")) TC_SET_CURRENT(TC_LONG_BASE, 0);
+		else if (tcEqSpan(q, qe, "long")) {
+			const char* q3 = tcSkipWs(qe, end);
+			if (tcEqSpan(q3, tcWordEnd(q3, end), "long")) TC_SET_CURRENT('q', 0);
+			else TC_SET_CURRENT(TC_LONG_BASE, 0);
+		}
 		else TC_SET_CURRENT('i', 0);
 	}
 	else if (tcEqSpan(start, we, "int")) TC_SET_CURRENT('i', 0);
@@ -4552,7 +5298,7 @@ void tc_pointerdecl(const char* start, const char* end) {
  *-------------------------------------------------------------------------------------------------*/
 void tc_param(const char* start, const char* end) {
 	const char* nameEnd = tcNameEnd(start, end);
-	if (tcLocalCount >= MAX_LOCALS) { tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++; return; }
+	tcGrowLocals(tcLocalCount + 1);
 	tcCopy(tcNames[tcLocalCount], start, nameEnd);
 	/* Transport TCType neither as a return value nor by struct
 	   assignment. */
@@ -4582,7 +5328,7 @@ void tc_param(const char* start, const char* end) {
 	/* long long as a parameter (2026-09-23): the same address boxing
 	   solution as for double -- the slot initially takes the ADDRESS,
 	   tc_funcbodybegin unpacks it into a real local block. */
-	if (!tcLocalTypes[tcLocalCount].pointers && tcLocalTypes[tcLocalCount].base == 'q') {
+	if (!tcLocalTypes[tcLocalCount].pointers && TC_IS_QUAD(tcLocalTypes[tcLocalCount].base)) {
 		tcLocalLongLongByAddr[tcLocalCount] = 1;
 	} else {
 		tcLocalLongLongByAddr[tcLocalCount] = 0;
@@ -4682,7 +5428,7 @@ void tc_funcbegin(const char* start, const char* end) {
 		tcCurrentFuncIndex = f;
 		return;
 	}
-	if (tcFunctionCount >= MAX_FUNCTIONS) { tcErrAt(start); fprintf(stderr, "too many functions\n"); actionErrors++; return; }
+	tcGrowFunctions(tcFunctionCount + 1);
 	f = tcFunctionCount++;
 	tcCopy(tcFunctionNames[f], tcFuncName, tcFuncName + strlen(tcFuncName));
 	tcFunctionReturnTypes[f] = tcFuncType;
@@ -4868,7 +5614,7 @@ void tc_ptrarrayparam(const char* start, const char* end) {
 	const char* nameStart; const char* nameEnd;
 	int slot = tcLocalCount;
 	int nd = 1;
-	if (tcLocalCount >= MAX_LOCALS) { tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++; return; }
+	tcGrowLocals(tcLocalCount + 1);
 	while (p < end && *p != '*') p++;
 	if (p < end) p++;
 	nameStart = p;
@@ -5086,6 +5832,15 @@ void tc_funcbodybegin(const char* start, const char* end) {
 			int pi;
 			tcEmitSigRet(tcFuncType);
 			for (pi = 0; pi < tcLocalCount; pi++) putchar(tcSigClass(tcLocalTypes[pi]));
+		} else if (!tcFuncIsVariadic && (attrs & ~TC_FUNC_ATTR_DRIVER) == 0) {
+			/* ILP32 by value (see tcIlpWide): the signature only when an 8-byte value is involved */
+			int pi;
+			int wide = tcIlpWide(tcFuncType);
+			for (pi = 0; pi < tcLocalCount; pi++) if (tcIlpWide(tcLocalTypes[pi])) wide = 1;
+			if (wide) {
+				tcEmitSigRet(tcFuncType);
+				for (pi = 0; pi < tcLocalCount; pi++) putchar(tcSigClass(tcLocalTypes[pi]));
+			}
 		}
 		printf("\n");
 	}
@@ -5106,10 +5861,7 @@ void tc_funcbodybegin(const char* start, const char* end) {
 		for (pi = 0; pi < pn; pi++) {
 			if (tcLocalDoubleByAddr[pi]) {
 				int nslot;
-				if (tcLocalCount >= MAX_LOCALS) {
-					tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++;
-					return;
-				}
+				tcGrowLocals(tcLocalCount + 1);
 				nslot = tcLocalCount++;
 				tcCopy(tcNames[nslot], tcNames[pi], tcNames[pi] + strlen(tcNames[pi]));
 				tcLocalTypes[nslot].base = 'd';
@@ -5134,13 +5886,10 @@ void tc_funcbodybegin(const char* start, const char* end) {
 				   as in the double branch directly above, only 'q'/STOREQ instead
 				   of 'd'/STORED. */
 				int nslot;
-				if (tcLocalCount >= MAX_LOCALS) {
-					tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++;
-					return;
-				}
+				tcGrowLocals(tcLocalCount + 1);
 				nslot = tcLocalCount++;
 				tcCopy(tcNames[nslot], tcNames[pi], tcNames[pi] + strlen(tcNames[pi]));
-				tcLocalTypes[nslot].base = 'q';
+				tcLocalTypes[nslot].base = tcLocalTypes[pi].base;   /* 'q' or 'Q' */
 				tcLocalTypes[nslot].pointers = 0;
 				tcLocalTypes[nslot].structId = 0;
 				tcLocalTypes[nslot].pointeeConst = 0;
@@ -5222,7 +5971,8 @@ void tc_funcend(const char* start, const char* end) {
 		return;
 	}
 	/* secure a fallthrough return of 0; an explicit return before it is harmless */
-	printf("PUSH 0\n%s\nENDFUNC\n", tcIsPointer(tcFuncType) ? "RETP" : "RET");
+	if (tcIlpWide(tcFuncType) && !tcFuncIsVariadic) printf("%s\nRET\nENDFUNC\n", tcIsDouble(tcFuncType) ? "PUSHD 0 0" : "PUSHQ 0 0");
+	else printf("PUSH 0\n%s\nENDFUNC\n", tcIsPointer(tcFuncType) ? "RETP" : "RET");
 	tcFunctionBodyActive = 0;
 	tcFuncGlobalIndex = -1;
 }
@@ -5235,7 +5985,7 @@ void tc_funcend(const char* start, const char* end) {
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 void tc_local(const char* start, const char* end) {
-	if (tcLocalCount >= MAX_LOCALS) { tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++; return; }
+	tcGrowLocals(tcLocalCount + 1);
 	tcCopy(tcNames[tcLocalCount], start, end);
 	tcLocalTypes[tcLocalCount] = tcCurrentType;
 	if (!tcIsPointer(tcLocalTypes[tcLocalCount]) && tcLocalTypes[tcLocalCount].base == 'v') {
@@ -5258,6 +6008,7 @@ void tc_local(const char* start, const char* end) {
 	   slot. */
 	tcLocalStructByAddr[tcLocalCount] = 0;
 	tcPendingConst = 0;
+	tcVarInitSlot = tcLocalCount;
 	tcLocalCount++;
 }
 
@@ -5291,7 +6042,7 @@ void tc_localdecl(const char* start, const char* end) {
 	   an LARRAY line, while LOADQ/STOREQ/DDUP elsewhere assume a real 8-byte
 	   block at this slot -- access to unallocated memory without any
 	   diagnostic. */
-	int isLongLong = tcLocalTypes[slot].base == 'q' && !tcLocalTypes[slot].pointers;
+	int isLongLong = TC_IS_QUAD(tcLocalTypes[slot].base) && !tcLocalTypes[slot].pointers;
 	int structSizeK = isStruct ? tcStructByteSizeK[tcLocalTypes[slot].structId - 1] : 0;
 	int structSizeN = isStruct ? tcStructByteSizeN[tcLocalTypes[slot].structId - 1] : 0;
 	while (p < end && *p != '[') p++;
@@ -5343,7 +6094,7 @@ void tc_ptrarraydecl(const char* start, const char* end) {
 	const char* nameStart; const char* nameEnd;
 	int slot = tcLocalCount;
 	int nd = 1;
-	if (tcLocalCount >= MAX_LOCALS) { tcErrAt(start); fprintf(stderr, "too many locals\n"); actionErrors++; return; }
+	tcGrowLocals(tcLocalCount + 1);
 	while (p < end && *p != '*') p++;
 	if (p < end) p++;
 	nameStart = p;
@@ -5446,6 +6197,203 @@ void tc_staticruntimeinit(const char* start, const char* end) {
    the list, nested lists for rows). The hidden global thus gets its values
    as initialized DATA -- correct before the first call, no run-once guard.
    Name space as for every static local: the plain name. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcEmitStructInit
+ * Description: Emit the initial values of one structure element of a global: GINITAT for scalar
+ *              fields, GINITADDRAT for pointer fields that hold a string literal or an address
+ *              constant (2026-12-08). Fields with the value 0 are left out, the block starts
+ *              zeroed. The byte offset is element index * structure size + field offset, with
+ *              its pointer part (tcEmitNum).
+ * Parameter:   const char* name                      name of the global
+ *              int ssid                              structure index
+ *              int e                                 element index (0 for a single structure)
+ *              int count                             number of values read by tcInitList
+ *              int32_t* vals                         values
+ *              int* syms                             string or address markers (tcInitList)
+ *              const char* start                     position for messages
+ * Return:      int                                   1 on success, 0 after a message
+ *-------------------------------------------------------------------------------------------------*/
+static int tcEmitStructInit(const char* name, int ssid, int e, int count, int32_t* vals, int* syms, const char* start) {
+	int fi;
+	int baseK = e * tcStructByteSizeK[ssid];
+	int baseN = e * tcStructByteSizeN[ssid];
+	if (count > tcStructFieldCount[ssid]) {
+		tcErrAt(start);
+		fprintf(stderr, "too many values in struct initializer (struct has %d fields)\n", tcStructFieldCount[ssid]);
+		actionErrors++; return 0;
+	}
+	for (fi = 0; fi < count; fi++) {
+		TCType gft = tcStructFieldTypes[ssid][fi];
+		if (syms[fi] == -1 && vals[fi] == 0) continue;
+		if (gft.base == 's' && !gft.pointers) {
+			tcErrAt(start);
+			fprintf(stderr, "struct field in an initializer list is not supported in this version\n");
+			actionErrors++; return 0;
+		}
+		if (tcStructFieldArrayLen[ssid][fi] > 0) {
+			tcErrAt(start);
+			fprintf(stderr, "array field in an initializer list is not supported in this version\n");
+			actionErrors++; return 0;
+		}
+		if (syms[fi] != -1) {
+			if (!tcIsPointer(gft) && !tcIsFnPtr(gft)) {
+				tcErrAt(start);
+				fprintf(stderr, "string literal or address in struct initializer requires a pointer field\n");
+				actionErrors++; return 0;
+			}
+			printf("GINITADDRAT %s ", name);
+			tcEmitNum(baseK + tcStructFieldOffsetK[ssid][fi], baseN + tcStructFieldOffsetN[ssid][fi]);
+			printf(" ");
+			tcPrintInitAddr(syms[fi]);
+			printf("\n");
+		} else {
+			printf("GINITAT %s ", name);
+			tcEmitNum(baseK + tcStructFieldOffsetK[ssid][fi], baseN + tcStructFieldOffsetN[ssid][fi]);
+			printf(" %c %d\n", tcTypeTag(gft), (int)tcTruncInit(gft, vals[fi]));
+		}
+	}
+	return 1;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcMatchBrace
+ * Description: Find the "}" that closes the "{" at p; string and character literals are skipped.
+ * Parameter:   const char* p                         position of the "{"
+ *              const char* end                       end of the text
+ * Return:      const char*                           position of the matching "}", or 0
+ *-------------------------------------------------------------------------------------------------*/
+static const char* tcMatchBrace(const char* p, const char* end) {
+	int depth = 0;
+	while (p < end) {
+		if (*p == '"' || *p == '\'') {
+			char qc = *p;
+			p++;
+			while (p < end && *p != qc) { if (*p == '\\' && p + 1 < end) p++; p++; }
+		} else if (*p == '{') depth++;
+		else if (*p == '}') { depth--; if (depth == 0) return p; }
+		p++;
+	}
+	return 0;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcStructArrayLater
+ * Description: Check whether a later element of a braced struct array list initializes element
+ *              target again ("[0] = {1}, [0] = {0}"): the last initializer wins (C99 6.7.8), so
+ *              an earlier one must not be emitted -- GINITAT data cannot be taken back.
+ * Parameter:   const char* p                         behind the "}" of the current element
+ *              const char* end                       end of the text
+ *              int pos                               position of the next element without designator
+ *              int target                            element to look for
+ * Return:      int                                   1 if a later element initializes target
+ *-------------------------------------------------------------------------------------------------*/
+static int tcStructArrayLater(const char* p, const char* end, int pos, int target) {
+	const char* r;
+	for (;;) {
+		p = tcSkipWs(p, end);
+		if (p >= end || *p != ',') return 0;
+		p = tcSkipWs(p + 1, end);
+		if (p >= end || *p == '}') return 0;
+		if (*p == '[') {
+			int32_t di;
+			p++;
+			if (!tcConstValue(&p, end, &di, 1, "array designator")) return 0;
+			p = tcSkipWs(p, end);
+			if (p >= end || *p != ']') return 0;
+			p = tcSkipWs(p + 1, end);
+			if (p >= end || *p != '=') return 0;
+			p = tcSkipWs(p + 1, end);
+			pos = (int)di;
+		}
+		if (p >= end || *p != '{') return 0;
+		r = tcMatchBrace(p, end);
+		if (r == 0) return 0;
+		if (pos == target) return 1;
+		pos++;
+		p = r + 1;
+	}
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcStructArrayInit
+ * Description: Initializer list of a global array of structures (2026-12-08, KNOWN_BUGS 16):
+ *              "{ {..}, [3] = {..}, .. }" with one braced list per element (field designators
+ *              inside), or a flat list "{ a, b, c, d }" that fills the scalar fields of the
+ *              elements in order. With emit 0 it only counts the elements (for "t[]"); with
+ *              emit 1 it emits GINITAT/GINITADDRAT for each element.
+ * Parameter:   const char* p                         position of the outer "{"
+ *              const char* end                       end of the text
+ *              int ssid                              structure index
+ *              const char* name                      name of the global
+ *              int cap                               number of elements (emit 1)
+ *              int emit                              0: count, 1: emit
+ *              const char* start                     position for messages
+ * Return:      int                                   number of elements, -1 after a message
+ *-------------------------------------------------------------------------------------------------*/
+static int tcStructArrayInit(const char* p, const char* end, int ssid, const char* name, int cap, int emit, const char* start) {
+	int32_t vals[256];
+	int syms[256];
+	int pos = 0;
+	int maxCount = 0;
+	int n;
+	int k;
+	int nf = tcStructFieldCount[ssid];
+	const char* q;
+	const char* r;
+	p = tcSkipWs(p, end);
+	if (p >= end || *p != '{') return -1;
+	q = tcSkipWs(p + 1, end);
+	/* flat list without inner braces: element k / nf, field k % nf */
+	if (q < end && *q != '{' && *q != '[' && *q != '}') {
+		n = tcInitList(p, end, vals, syms, 256, 0, -1);
+		if (n < 0 || nf <= 0) { tcErrAt(start); fprintf(stderr, "bad initializer for an array of structs\n"); actionErrors++; return -1; }
+		if (!emit) return (n + nf - 1) / nf;
+		for (k = 0; k < n; k += nf) {
+			if (k / nf >= cap) { tcErrAt(start); fprintf(stderr, "too many initializers for an array of structs\n"); actionErrors++; return -1; }
+			if (!tcEmitStructInit(name, ssid, k / nf, n - k < nf ? n - k : nf, vals + k, syms + k, start)) return -1;
+		}
+		return (n + nf - 1) / nf;
+	}
+	p = q;
+	for (;;) {
+		p = tcSkipWs(p, end);
+		if (p >= end) break;
+		if (*p == '}') return maxCount;
+		if (*p == '[') {
+			int32_t di;
+			p++;
+			if (!tcConstValue(&p, end, &di, 0, "array designator")) return -1;
+			p = tcSkipWs(p, end);
+			if (p >= end || *p != ']') break;
+			p = tcSkipWs(p + 1, end);
+			if (p >= end || *p != '=') break;
+			p = tcSkipWs(p + 1, end);
+			if (di < 0) break;
+			pos = (int)di;
+		}
+		if (p >= end || *p != '{') {
+			tcErrAt(start); fprintf(stderr, "each element of an array of structs needs its own braces when designators are used\n");
+			actionErrors++; return -1;
+		}
+		r = tcMatchBrace(p, end);
+		if (r == 0) break;
+		if (emit) {
+			if (pos >= cap) { tcErrAt(start); fprintf(stderr, "too many initializers for an array of structs\n"); actionErrors++; return -1; }
+			n = tcInitList(p, r + 1, vals, syms, 256, 0, ssid);
+			if (n == -6) { tcErrAt(start); fprintf(stderr, "unknown field in struct initializer\n"); actionErrors++; return -1; }
+			if (n == -5) { tcErrAt(start); fprintf(stderr, "array designator in struct initializer\n"); actionErrors++; return -1; }
+			if (n == -4) { tcErrAt(start); fprintf(stderr, "nested initializer list is not supported for a struct in this version\n"); actionErrors++; return -1; }
+			if (n < 0) { tcErrAt(start); fprintf(stderr, "bad struct initializer\n"); actionErrors++; return -1; }
+			if (!tcStructArrayLater(r + 1, end, pos + 1, pos) &&
+			    !tcEmitStructInit(name, ssid, pos, n, vals, syms, start)) return -1;
+		}
+		pos++;
+		if (pos > maxCount) maxCount = pos;
+		p = tcSkipWs(r + 1, end);
+		if (p < end && *p == ',') { p++; continue; }
+		if (p < end && *p == '}') return maxCount;
+		break;
+	}
+	tcErrAt(start); fprintf(stderr, "bad initializer for an array of structs\n"); actionErrors++;
+	return -1;
+}
 static void tcGlobalOne(const char* start, const char* end);
 /*-------------------------------------------------------------------------------------------------
  * Function:    tc_staticlocal
@@ -5554,7 +6502,7 @@ void tc_staticlocal(const char* start, const char* end) {
 			if (!tcCurrentType.pointers && (tcCurrentType.base == 'b' || tcCurrentType.base == 'B')) value = value ? 1 : 0;
 		}
 	}
-	if (tcGlobalCount >= MAX_GLOBALS) { tcErrAt(start); fprintf(stderr, "too many globals\n"); actionErrors++; return; }
+	tcGrowGlobals(tcGlobalCount + 1);
 	for (i = 0; i < tcGlobalCount; i++) {
 		if (tcEq(tcGlobalNames[i], tcStaticLocalName)) { actionErrors++; tcErrAt(start); fprintf(stderr, "duplicate global '%s'\n", tcStaticLocalName); return; }
 	}
@@ -5722,10 +6670,13 @@ void tc_globalend(const char* start, const char* end) {
  *-------------------------------------------------------------------------------------------------*/
 static void tcGlobalOne(const char* start, const char* end) {
 const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 0, neg = 0, arrayLen = 0, arrayNDims = 1, initCount = -1; int hadBrackets = 0; int32_t value = 0, initValues[256]; int i; int arrayDims[TC_MAXDIMS - 1]; int initSyms[256];
+	const unsigned char* strInit = 0;   /* string initializer of a char array (tcStrInitBuf) */
+	int strInitLen = 0;
 	int ptrStrSym = -1;   /* __strN of a scalar pointer initializer */
 	char ptrAddrSym[32];  /* target of an address-constant initializer (&v, &t[i], t, f) */
 	int ptrAddrSet = 0;
 	int ptrAddrOff = 0;   /* byte offset into the target (&t[i]) */
+	int ptrAddrOffN = 0;  /* pointer sizes in that offset (element with pointers, k+nP) */
 	int rowLen = 1;
 	int dimI;
 	/* Initializer on a global double: the value goes into the data as a BIT
@@ -5736,6 +6687,9 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   target (long long, LP64 long) reads both halves from them via tcNum64. */
 	const char* numStart = 0;
 	const char* numEnd = 0;
+	int exprInit = 0;     /* the scalar initializer was a constant expression */
+	const char* structArrText = 0;   /* initializer list of an array of structures */
+	int exprUns = 0;      /* ... of unsigned type */
 	int isConst = tcPendingConst; int isStatic = 0; tcPendingConst = 0;
 	tcPendingStatic = 0;
 	/* -1 means "ordinary number value". MUST be set BEFORE any initializer
@@ -5795,8 +6749,13 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		q = p; qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) { type.base = 'c'; p = qe; }
-		else if (tcEqSpan(q, qe, "short")) { type.base = 'H'; p = qe; }
-		else if (tcEqSpan(q, qe, "long")) { type.base = tcLP64 ? 'q' : 'u'; p = qe; }
+		else if (tcEqSpan(q, qe, "short")) { type.base = 'H'; p = tcSkipIntWord(qe, end); }
+		else if (tcEqSpan(q, qe, "long")) {
+			const char* q3 = tcSkipWs(qe, end);
+			const char* q3e = tcWordEnd(q3, end);
+			if (tcEqSpan(q3, q3e, "long")) { type.base = 'Q'; p = tcSkipIntWord(q3e, end); }
+			else { type.base = TC_ULONG_BASE; p = tcSkipIntWord(qe, end); }
+		}
 		else if (tcEqSpan(q, qe, "int")) { type.base = 'u'; p = qe; }
 		else type.base = 'u';                 /* bare "unsigned" */
 	}
@@ -5808,8 +6767,13 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		p += 6;
 		sq = tcSkipWs(p, end); sqe = tcWordEnd(sq, end);
 		if (tcEqSpan(sq, sqe, "char")) { type.base = 'C'; p = sqe; }
-		else if (tcEqSpan(sq, sqe, "short")) { type.base = 'h'; p = sqe; }
-		else if (tcEqSpan(sq, sqe, "long")) { type.base = TC_LONG_BASE; p = sqe; }
+		else if (tcEqSpan(sq, sqe, "short")) { type.base = 'h'; p = tcSkipIntWord(sqe, end); }
+		else if (tcEqSpan(sq, sqe, "long")) {
+			const char* s3 = tcSkipWs(sqe, end);
+			const char* s3e = tcWordEnd(s3, end);
+			if (tcEqSpan(s3, s3e, "long")) { type.base = 'q'; p = tcSkipIntWord(s3e, end); }
+			else { type.base = TC_LONG_BASE; p = tcSkipIntWord(sqe, end); }
+		}
 		else if (tcEqSpan(sq, sqe, "int")) { type.base = 'i'; p = sqe; }
 		else type.base = 'i';
 	}
@@ -5831,11 +6795,11 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   instead of a real long long variable). */
 	else if (end - p >= 9 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g' &&
 	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
-		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'q';
+		p = tcSkipIntWord(tcWordEnd(tcSkipWs(p + 4, end), end), end); type.base = 'q';
 	}
-	else if (tcKwAt(p, end, "long")) { p += 4; type.base = TC_LONG_BASE; }
+	else if (tcKwAt(p, end, "long")) { p = tcSkipIntWord(p + 4, end); type.base = TC_LONG_BASE; }
 	/* short (2026-09-09): a REAL 16-bit type, see tc_type/tcTypeTag. */
-	else if (tcKwAt(p, end, "short")) { p += 5; type.base = 'h'; }
+	else if (tcKwAt(p, end, "short")) { p = tcSkipIntWord(p + 5, end); type.base = 'h'; }
 	else if (tcKwAt(p, end, "char")) { p += 4; type.base = 'c'; }
 	else if (tcKwAt(p, end, "_Bool")) { p += 5; type.base = 'B'; }
 	else if (tcKwAt(p, end, "bool")) { p += 4; type.base = 'b'; }
@@ -5867,8 +6831,38 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	if (!tcIsPointer(type) && type.base == 'v') {
 		tcErrAt(start); fprintf(stderr, "void is not a valid variable type\n"); actionErrors++; return;
 	}
+	/* Pointer to array (2026-12-08): "T (*name)[N]...". The variable is ONE pointer to the
+	   element type; the row lengths go into tcGlobalArrayDims as for the local form
+	   (tc_ptrarraydecl), arrayLen stays 0. */
+	if (p < end && *p == '(') {
+		p = tcSkipWs(p + 1, end);
+		if (p >= end || *p != '*') { actionErrors++; tcErrAt(start); fprintf(stderr, "bad global declaration\n"); return; }
+		p = tcSkipWs(p + 1, end);
+		while (p < end && *p != ' ' && *p != '\t' && *p != ')' && n < 31) name[n++] = *p++;
+		name[n] = 0;
+		p = tcSkipWs(p, end);
+		if (p >= end || *p != ')') { actionErrors++; tcErrAt(start); fprintf(stderr, "bad global declaration\n"); return; }
+		p = tcSkipWs(p + 1, end);
+		type = tcPointerTo(type);
+		if (type.base == 'v' && type.pointers == 1) {
+			tcErrAt(start); fprintf(stderr, "pointer to array of void is not valid\n"); actionErrors++; return;
+		}
+		while (p < end && *p == '[') {
+			int len;
+			p++;
+			len = tcConstArrayLen(&p, end);
+			if (len <= 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "array size must be positive\n"); return; }
+			if (p >= end || *p != ']') { actionErrors++; tcErrAt(start); fprintf(stderr, "bad array declaration\n"); return; }
+			p++;
+			if (arrayNDims - 1 >= TC_MAXDIMS - 1) { actionErrors++; tcErrAt(start); fprintf(stderr, "too many array dimensions (max %d)\n", TC_MAXDIMS); return; }
+			arrayDims[arrayNDims - 1] = len;
+			arrayNDims++;
+			p = tcSkipWs(p, end);
+		}
+	} else {
 	while (p < end && *p != ' ' && *p != '\t' && *p != '=' && *p != ';' && *p != '[' && n < 31) name[n++] = *p++;
 	name[n] = 0;
+	}
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	if (p < end && *p == '[') {
 		int dims[TC_MAXDIMS]; int ndims = 0; int k;
@@ -5905,18 +6899,19 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 			   initValues/initCount path as a numeric initList. */
 			const char* q = p; while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
 			if (q < end && *q == '"') {
-				const char* strEnd = q + 1; unsigned char strBytes[256]; int strLen;
-				while (strEnd < end && *strEnd != '"') { if (*strEnd == '\\' && strEnd + 1 < end) strEnd++; strEnd++; }
-				if (strEnd < end) strEnd++;
+				const char* strEnd = tcStringLitEnd(q, end); unsigned char* strBytes; int strLen;
 				if (!type.pointers && TC_IS_CHAR(type.base)) {
-					strLen = tcDecodeStringLit(q, strEnd, strBytes, 256);
+					strBytes = tcGrowBytes(&tcStrInitBufMem, &tcStrInitBufCap, (int)(strEnd - q) + 1);
+					if (!strBytes) return;
+					strLen = tcDecodeStringLit(q, strEnd, strBytes, (int)(strEnd - q) + 1);
 					/* "char x[] = \"abc\";" -- size left open, so derive it from the
 					   literal (characters + terminating null byte). */
 					if (arrayLen == 0) arrayLen = strLen + 1;
 					if (strLen > arrayLen) { tcErrAt(start); fprintf(stderr, "string literal too long for array\n"); actionErrors++; return; }
 					initCount = strLen < arrayLen ? strLen + 1 : strLen;
-					for (i = 0; i < strLen; i++) initValues[i] = strBytes[i];
-					if (strLen < arrayLen) initValues[strLen] = 0;
+					/* the bytes stay in tcStrInitBuf (initValues holds 256 values) */
+					strInit = strBytes;
+					strInitLen = strLen;
 				} else {
 					tcErrAt(start); fprintf(stderr, "string literal initializer requires a char array\n"); actionErrors++; return;
 				}
@@ -5926,6 +6921,17 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 				   1D array it stays 1, and then no nesting is allowed. */
 				rowLen = 1;
 				for (dimI = 0; dimI < arrayNDims - 1; dimI++) rowLen *= arrayDims[dimI];
+				/* array of structures (KNOWN_BUGS 16): the elements are read at emission,
+				   here only counted for "t[]" */
+				if (!type.pointers && type.base == 's' && arrayNDims == 1) {
+					int cnt = tcStructArrayInit(p, end, type.structId - 1, name, 0, 0, start);
+					if (cnt < 0) return;
+					if (arrayLen == 0) arrayLen = cnt;
+					if (cnt > arrayLen) { actionErrors++; tcErrAt(start); fprintf(stderr, "too many initializers for an array of structs\n"); return; }
+					structArrText = p;
+					initCount = 0;
+				}
+				else
 				/* A double array with a list does not work yet: tcInitList reads
 				   integers and fails at "1.0" with -1 -- that would give
 				   "bad or oversized array initializer", a misleading message.
@@ -6024,21 +7030,18 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 			   data as GINITADDR. Locally it had long worked, because a runtime
 			   store is generated there. */
 			if (type.pointers && p < end && *p == '"') {
-				const char* sq = p + 1;
-				while (sq < end && *sq != '"') { if (*sq == '\\' && sq + 1 < end) sq++; sq++; }
-				if (sq >= end) { tcErrAt(start); fprintf(stderr, "unterminated string initializer\n"); actionErrors++; return; }
-				ptrStrSym = tcEmitStringGlobal(p, sq + 1);
+				const char* sq = tcStringLitEnd(p, end);
+				if (sq >= end || sq[-1] != '"') { tcErrAt(start); fprintf(stderr, "unterminated string initializer\n"); actionErrors++; return; }
+				ptrStrSym = tcEmitStringGlobal(p, sq);
 			}
 			/* Address constant (2026-12-05): "&v", "&t[i]", an array or a function name as
 			   the initializer of a pointer. The address goes into the data as GINITADDR, with
-			   a byte offset for an element. LP64 only for now: the 68k and x86 backends do
-			   not read the offset and function targets yet. */
+			   a byte offset for an element. Since 2026-12-08 on 68k as well. */
 			if ((type.pointers || tcIsFnPtr(type)) && p < end && (*p == '&' || *p == '_' ||
 			    (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z'))) {
 				const char* ns = *p == '&' ? tcSkipWs(p + 1, end) : p;
 				const char* ne = tcWordEnd(ns, end);
 				int g = tcLookupGlobal(ns, ne);
-				if (!tcLP64) { actionErrors++; tcErrAt(start); fprintf(stderr, "address constant in an initializer is only supported on Q9-ARM64 in this version\n"); return; }
 				if (g < 0 && tcLookupFunction2(ns, ne) < 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "unknown name '%.*s' in an address initializer\n", (int)(ne - ns), ns); return; }
 				tcCopy(ptrAddrSym, ns, ne);
 				ptrAddrSet = 1;
@@ -6052,10 +7055,33 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 					p++;
 					esize = (!tcIsPointer(et) && et.base == 's') ? tcStructByteSizeK[et.structId - 1] : tcElemByteSize(et);
 					ptrAddrOff = idx * esize;
+					if (!tcIsPointer(et) && et.base == 's') ptrAddrOffN = idx * tcStructByteSizeN[et.structId - 1];
 				}
 			}
 			if (ptrAddrSet) value = 0;
 			else if (!type.pointers && (type.base == 'b' || type.base == 'B') && p + 4 <= end && p[0] == 't') value = 1;
+			else if (ptrStrSym < 0 && p < end && *p != '{' && !tcInitIsPlainNumber(p, end)) {
+				/* An integer constant expression ("1 << 4", "A + 1", 'x', sizeof(int),
+				   2026-12-08); 32 bits wide, a 64-bit target gets it widened. The evaluator
+				   has no 64 bits: a long long expression that may need them is reported
+				   instead of being cut. A double or float gets the converted value. */
+				int32_t cv;
+				if (!type.pointers && TC_IS_QUAD(type.base) && tcCENeeds64(p, end)) {
+					tcErrAt(start);
+					fprintf(stderr, "constant expression with more than 32 bits as a long long initializer is not supported in this version\n");
+					actionErrors++;
+					return;
+				}
+				if (!tcConstValue(&p, end, &cv, 0, "initializer")) return;
+				if (tcIsDouble(type)) {
+					tcIntToDouble(cv, tcCEUns, &dblHi, &dblLo);
+					hasDbl = 1;
+				} else {
+					value = cv;
+					exprInit = 1;
+					exprUns = tcCEUns;
+				}
+			}
 			else {
 				const char* dot;
 				int isHexLit;
@@ -6072,7 +7098,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 				   exponent: "1e2" has no dot. If the target is a double, EVERY
 				   number takes this path -- also "double g = 5;", because it too
 				   must go into the data as a bit pattern. */
-				if (tcIsDouble(type) && !isHexLit && dot > p) {
+				if (tcIsDouble(type) && !isHexLit && (dot > p || (p < end && *p == '.'))) {
 					/* FLOATING-POINT INITIALIZER (implemented 2026-09-16).
 					   Converted with the same converter as for the literal in an
 					   expression (tc_floatlit), so that "double g = 0.1;" and
@@ -6090,8 +7116,8 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 					p = fe;
 					while (p < end && (*p == 'f' || *p == 'F' || *p == 'u' || *p == 'U' || *p == 'l' || *p == 'L')) p++;
 				}
-				else if (!isHexLit && dot > p && dot < end &&
-				         (*dot == '.' || *dot == 'e' || *dot == 'E')) {
+				else if (!isHexLit && ((dot > p && dot < end &&
+				         (*dot == '.' || *dot == 'e' || *dot == 'E')) || (p < end && *p == '.'))) {
 					/* floating point on a non-double target */
 					tcErrAt(start);
 					fprintf(stderr, "floating point initializer requires a double\n");
@@ -6120,7 +7146,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 			if (type.pointers && value != 0) { tcErrAt(start); fprintf(stderr, "global pointer initializer must be 0\n"); actionErrors++; return; }
 		}
 	}
-	if (tcGlobalCount >= MAX_GLOBALS) { tcErrAt(start); fprintf(stderr, "too many globals\n"); actionErrors++; return; }
+	tcGrowGlobals(tcGlobalCount + 1);
 	for (i = 0; i < tcGlobalCount; i++) if (tcEq(tcGlobalNames[i], name)) { actionErrors++; tcErrAt(start); fprintf(stderr, "duplicate global '%s'\n", name); return; }
 	tcCopy(tcGlobalNames[tcGlobalCount], name, name + n);
 	/* see tc_param: "const" on a pointer type is pointee constness (pointeeConst bit),
@@ -6183,7 +7209,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   this file, see "array field in an initializer list is not supported")
 	   -- a clean diagnostic instead of an untested path without a real
 	   caller. */
-	if (!type.pointers && type.base == 'q') {
+	if (!type.pointers && TC_IS_QUAD(type.base)) {
 		int qcount = arrayLen > 0 ? arrayLen : 1;
 		printf("GARRAY %s q %d %d\n", name, qcount, isStatic);
 		if (arrayLen > 0 && initCount > 0) {
@@ -6204,6 +7230,11 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 			}
 			if (qhi != 0u || qlo != 0u) printf("GINITQ %s 0 %u %u\n", name, (unsigned)qhi, (unsigned)qlo);
 		}
+		else if (exprInit && value != 0) {
+			/* a 32-bit constant expression, widened to 64 bits by its type */
+			uint32_t ehi = (value < 0 && !exprUns) ? 0xFFFFFFFFu : 0u;
+			printf("GINITQ %s 0 %u %u\n", name, (unsigned)ehi, (unsigned)(uint32_t)value);
+		}
 		return;
 	}
 	if (!type.pointers && type.base == 's') {
@@ -6218,54 +7249,36 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 		   lie in memory only the BACKEND knows (68k big-endian, ARM64
 		   little-endian). The field offset goes through symbolically
 		   (tcEmitNum), so that the pointer part is preserved. */
-		if (initCount > 0) {
-			int fi2;
-			if (arrayLen > 0) {
-				tcErrAt(start);
-				fprintf(stderr, "initializer for an array of structs is not supported in this version\n");
-				actionErrors++; return;
-			}
-			if (initCount > tcStructFieldCount[ssid]) {
-				tcErrAt(start);
-				fprintf(stderr, "too many values in struct initializer (struct has %d fields)\n", tcStructFieldCount[ssid]);
-				actionErrors++; return;
-			}
-			for (fi2 = 0; fi2 < initCount; fi2++) {
-				TCType gft = tcStructFieldTypes[ssid][fi2];
-				if (gft.base == 's' && !gft.pointers) {
-					tcErrAt(start);
-					fprintf(stderr, "struct field in an initializer list is not supported in this version\n");
-					actionErrors++; return;
-				}
-				if (tcStructFieldArrayLen[ssid][fi2] > 0) {
-					tcErrAt(start);
-					fprintf(stderr, "array field in an initializer list is not supported in this version\n");
-					actionErrors++; return;
-				}
-				if (initSyms[fi2] >= 0) {
-					tcErrAt(start);
-					if (!tcIsPointer(gft))
-						fprintf(stderr, "string literal in struct initializer requires a pointer field\n");
-					else
-						fprintf(stderr, "string literal in global struct initializer is not supported in this version\n");
-					actionErrors++; return;
-				} else {
-					printf("GINITAT %s ", name);
-					tcEmitFieldOffset(ssid, fi2);
-					printf(" %c %d\n", tcTypeTag(gft), (int)tcTruncInit(gft, initValues[fi2]));
-				}
-			}
+		if (structArrText != 0) {
+			if (tcStructArrayInit(structArrText, end, ssid, name, count, 1, start) < 0) return;
 		}
+		else if (initCount > 0 && !tcEmitStructInit(name, ssid, 0, initCount, initValues, initSyms, start)) return;
 		return;
 	}
 	if (arrayLen) {
 		printf("GARRAY %s %c %d %d\n", name, tcTypeTag(type), arrayLen, isStatic);
+		if (strInit) {
+			/* string initializer of a char array: its bytes and the terminating null byte */
+			for (i = 0; i < initCount; i++) {
+				int sv = i < strInitLen ? strInit[i] : 0;
+				printf("GINIT %s %d %d\n", name, i, sv);
+			}
+			return;
+		}
 		for (i = 0; i < initCount; i++) {
 			/* GINITADDR instead of GINIT where a string literal stood: the value
 			   is then the ADDRESS of the anonymous __strN and is fixed only at
 			   load time (the loader relocates it via the module's
 			   initialized-reference table). */
-			if (initSyms[i] >= 0) printf("GINITADDR %s %d __str%d\n", name, i, initSyms[i]);
+			if (initSyms[i] != -1) {
+				if (initSyms[i] <= TC_INIT_ADDR0 && !type.pointers && !tcIsFnPtr(type)) {
+					tcErrAt(start); fprintf(stderr, "address constant in an initializer requires a pointer\n");
+					actionErrors++; return;
+				}
+				printf("GINITADDR %s %d ", name, i);
+				tcPrintInitAddr(initSyms[i]);
+				printf("\n");
+			}
 			else printf("GINIT %s %d %d\n", name, i, (int)tcTruncInit(type, initValues[i]));
 		}
 		return;
@@ -6276,7 +7289,11 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	printf("GLOBAL %s %d %c %d\n", name, (int)value, tcTypeTag(type), isStatic);
 	if (ptrStrSym >= 0) printf("GINITADDR %s 0 __str%d\n", name, ptrStrSym);
 	if (ptrAddrSet) {
-		if (ptrAddrOff != 0) printf("GINITADDR %s 0 %s %d\n", name, ptrAddrSym, ptrAddrOff);
+		if (ptrAddrOff != 0 || ptrAddrOffN != 0) {
+			printf("GINITADDR %s 0 %s ", name, ptrAddrSym);
+			tcEmitNum(ptrAddrOff, ptrAddrOffN);
+			printf("\n");
+		}
 		else printf("GINITADDR %s 0 %s\n", name, ptrAddrSym);
 	}
 }
@@ -6321,8 +7338,13 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		p += 8; while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		q = p; qe = tcWordEnd(q, end);
 		if (tcEqSpan(q, qe, "char")) { type.base = 'c'; p = qe; }
-		else if (tcEqSpan(q, qe, "short")) { type.base = 'H'; p = qe; }
-		else if (tcEqSpan(q, qe, "long")) { type.base = tcLP64 ? 'q' : 'u'; p = qe; }
+		else if (tcEqSpan(q, qe, "short")) { type.base = 'H'; p = tcSkipIntWord(qe, end); }
+		else if (tcEqSpan(q, qe, "long")) {
+			const char* q3 = tcSkipWs(qe, end);
+			const char* q3e = tcWordEnd(q3, end);
+			if (tcEqSpan(q3, q3e, "long")) { type.base = 'Q'; p = tcSkipIntWord(q3e, end); }
+			else { type.base = TC_ULONG_BASE; p = tcSkipIntWord(qe, end); }
+		}
 		else if (tcEqSpan(q, qe, "int")) { type.base = 'u'; p = qe; }
 		else type.base = 'u';
 	}
@@ -6334,8 +7356,13 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		p += 6;
 		sq = tcSkipWs(p, end); sqe = tcWordEnd(sq, end);
 		if (tcEqSpan(sq, sqe, "char")) { type.base = 'C'; p = sqe; }
-		else if (tcEqSpan(sq, sqe, "short")) { type.base = 'h'; p = sqe; }
-		else if (tcEqSpan(sq, sqe, "long")) { type.base = TC_LONG_BASE; p = sqe; }
+		else if (tcEqSpan(sq, sqe, "short")) { type.base = 'h'; p = tcSkipIntWord(sqe, end); }
+		else if (tcEqSpan(sq, sqe, "long")) {
+			const char* s3 = tcSkipWs(sqe, end);
+			const char* s3e = tcWordEnd(s3, end);
+			if (tcEqSpan(s3, s3e, "long")) { type.base = 'q'; p = tcSkipIntWord(s3e, end); }
+			else { type.base = TC_LONG_BASE; p = tcSkipIntWord(sqe, end); }
+		}
 		else if (tcEqSpan(sq, sqe, "int")) { type.base = 'i'; p = sqe; }
 		else type.base = 'i';
 	}
@@ -6356,10 +7383,10 @@ void tc_externglobaldecl(const char* start, const char* end) {
 	   instead of a real long long variable). */
 	else if (end - p >= 9 && p[0] == 'l' && p[1] == 'o' && p[2] == 'n' && p[3] == 'g' &&
 	         (p[4] == ' ' || p[4] == '\t' || p[4] == '\n' || p[4] == '\r') && tcEqSpan(tcSkipWs(p + 4, end), tcWordEnd(tcSkipWs(p + 4, end), end), "long")) {
-		p = tcWordEnd(tcSkipWs(p + 4, end), end); type.base = 'q';
+		p = tcSkipIntWord(tcWordEnd(tcSkipWs(p + 4, end), end), end); type.base = 'q';
 	}
-	else if (tcKwAt(p, end, "long")) { p += 4; type.base = TC_LONG_BASE; }
-	else if (tcKwAt(p, end, "short")) { p += 5; type.base = 'h'; }
+	else if (tcKwAt(p, end, "long")) { p = tcSkipIntWord(p + 4, end); type.base = TC_LONG_BASE; }
+	else if (tcKwAt(p, end, "short")) { p = tcSkipIntWord(p + 5, end); type.base = 'h'; }
 	else if (tcKwAt(p, end, "char")) { p += 4; type.base = 'c'; }
 	else if (tcKwAt(p, end, "bool")) { p += 4; type.base = 'b'; }
 	else if (tcKwAt(p, end, "void")) { p += 4; type.base = 'v'; }
@@ -6410,7 +7437,7 @@ void tc_externglobaldecl(const char* start, const char* end) {
 		arrayNDims = ndims;
 	}
 	if (tcLookupGlobal(name, name + n) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate global '%s'\n", name); actionErrors++; return; }
-	if (tcGlobalCount >= MAX_GLOBALS) { tcErrAt(start); fprintf(stderr, "too many globals\n"); actionErrors++; return; }
+	tcGrowGlobals(tcGlobalCount + 1);
 	tcCopy(tcGlobalNames[tcGlobalCount], name, name + n);
 	if (isConst && type.pointers) type.pointeeConst = 1;
 	tcGlobalTypes[tcGlobalCount] = type;
@@ -6431,7 +7458,9 @@ void tc_externglobaldecl(const char* start, const char* end) {
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 void tc_varinit(const char* start, const char* end) {
-	int slot = tcLocalCount - 1, count, i; int32_t values[256];
+	int slot = (tcVarInitSlot >= 0) ? tcVarInitSlot : (tcLocalCount - 1), count, i; int32_t values[256];
+	int asyms[256];
+	tcVarInitSlot = -1;
 	if (slot >= 0 && tcLocalArrayLen[slot]) {
 		/* String literal as an array initializer (char msg[6] = "hello";):
 		   already handled completely by tc_arrayinitstring (arrayStringInit is
@@ -6439,7 +7468,8 @@ void tc_varinit(const char* start, const char* end) {
 		   NOT passed through tcInitList again (which wrongly reported "no
 		   '{'"). */
 		{ const char* q = start; while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++; if (q < end && *q == '"') return; }
-		count = tcInitList(start, end, values, 0, 256, 0, -1);
+		/* A pointer array may hold address constants (2026-12-08): "int *t[2] = { &a, &b };". */
+		count = tcInitList(start, end, values, tcIsPointer(tcLocalTypes[slot]) ? asyms : 0, 256, 0, -1);
 		/* Tell the return values apart instead of reporting everything as "bad
 		   or oversized": -3 means a string literal in the list, -4 a nesting,
 		   and "too many values" is something else again. Until 2026-09-15 all
@@ -6449,8 +7479,19 @@ void tc_varinit(const char* start, const char* end) {
 		if (count == -4) { actionErrors++; tcErrAt(start); fprintf(stderr, "nested initializer list is only supported for a global in this version\n"); return; }
 		if (count < 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "malformed array initializer\n"); return; }
 		if (count > tcLocalArrayLen[slot]) { actionErrors++; tcErrAt(start); fprintf(stderr, "too many values in array initializer (array holds %d)\n", tcLocalArrayLen[slot]); return; }
+		if (tcIsPointer(tcLocalTypes[slot])) {
+			for (i = 0; i < count; i++) {
+				if (asyms[i] >= 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "string literal in an initializer list is only supported for a global in this version\n"); return; }
+			}
+		}
 		for (i = 0; i < tcLocalArrayLen[slot]; i++) {
 			int32_t v = (i < count) ? values[i] : 0;
+			if (tcIsPointer(tcLocalTypes[slot]) && i < count && asyms[i] <= TC_INIT_ADDR0) {
+				printf("PUSH %d\n", i);
+				tcPushInitAddr(asyms[i]);
+				printf("STOREIDX L %d %c\n", slot, tcTypeTag(tcLocalTypes[slot]));
+				continue;
+			}
 			printf("PUSH %d\nPUSH %d\nSTOREIDX L %d %c\n", i, (int)tcTruncInit(tcLocalTypes[slot], v), slot, tcTypeTag(tcLocalTypes[slot]));
 		}
 		return;
@@ -6513,13 +7554,15 @@ void tc_varinit(const char* start, const char* end) {
 					}
 					{ printf("PUSH "); tcEmitFieldOffset(lsid, li); printf("\n"); }
 					printf("PUSHADDR L %d\nIPADD c\n", slot);
-					if (li < lcount && lsyms[li] >= 0) {
-						if (!tcIsPointer(lft)) {
+					if (li < lcount && lsyms[li] != -1) {
+						if (!tcIsPointer(lft) && !tcIsFnPtr(lft)) {
 							actionErrors++; tcErrAt(start);
-							fprintf(stderr, "string literal in struct initializer requires a pointer field\n");
+							fprintf(stderr, "%s in struct initializer requires a pointer field\n",
+							        lsyms[li] >= 0 ? "string literal" : "address constant");
 							return;
 						}
-						printf("PUSHADDR G __str%d\n", lsyms[li]);
+						if (lsyms[li] >= 0) printf("PUSHADDR G __str%d\n", lsyms[li]);
+						else tcPushInitAddr(lsyms[li]);
 					} else {
 						int32_t lv = (li < lcount) ? values[li] : 0;
 						printf("PUSH %d\n", (int)tcTruncInit(lft, lv));
@@ -6585,12 +7628,13 @@ void tc_number(const char* start, const char* end) {
 	else {
 		/* 64-bit constant (2026-12-05): a value that does not fit into 32 bits (it used to be
 		   cut silently), an "LL" suffix, or in LP64 an "L" suffix -> PUSHQ hi lo, type long long.
-		   unsigned 64-bit values are long long too until QCC has an unsigned 64-bit type. */
+		   It is unsigned long long with a "U" suffix or when the value does not fit into long
+		   long (C99 6.4.4.1). */
 		uint32_t hi, lo;
 		tcNum64(start, p, &hi, &lo);
 		if (hi != 0 || nL >= 2 || (tcLP64 && nL == 1)) {
 			printf("PUSHQ %u %u\n", (unsigned)hi, (unsigned)lo);
-			tcTypePush4('q', 0, 0, 0);
+			tcTypePush4(hasU || (hi & 0x80000000u) != 0 ? 'Q' : 'q', 0, 0, 0);
 		} else {
 			int32_t value = tcNum(start, end);
 			if (hasU || value < 0) base = 'u';
@@ -6686,8 +7730,10 @@ static int tcDecodeStringLit(const char* start, const char* end, unsigned char* 
  * Return:      int                                   result
  *-------------------------------------------------------------------------------------------------*/
 static int tcEmitStringGlobal(const char* start, const char* end) {
-	unsigned char bytes[256]; int len; int i; int id;
-	len = tcDecodeStringLit(start, end, bytes, 256);
+	unsigned char* bytes; int len; int i; int id;
+	int cap = (int)(end - start) + 1;
+	bytes = tcGrowBytes(&tcStrBufMem, &tcStrBufCap, cap);
+	len = bytes ? tcDecodeStringLit(start, end, bytes, cap) : 0;
 	id = tcStringCounter++;
 	printf("GARRAY __str%d c %d 1\n", id, len + 1);
 	for (i = 0; i < len; i++) printf("GINIT __str%d %d %d\n", id, i, bytes[i]);
@@ -6709,11 +7755,7 @@ static int tcEnsureFuncGlobal(void) {
 	if (tcFuncGlobalIndex >= 0) return tcFuncGlobalIndex;
 	if (!tcFunctionBodyActive || tcCurrentFuncIndex < 0) return -1;
 	length = strlen(tcFuncName);
-	if (tcGlobalCount >= MAX_GLOBALS) {
-		fprintf(stderr, "cannot create __func__ array\n");
-		actionErrors++;
-		return -1;
-	}
+	tcGrowGlobals(tcGlobalCount + 1);
 	literal[0] = '"';
 	memcpy(literal + 1, tcFuncName, length);
 	literal[length + 1] = '"';
@@ -6770,12 +7812,15 @@ void tc_string(const char* start, const char* end) {
  *-------------------------------------------------------------------------------------------------*/
 void tc_arrayinitstring(const char* start, const char* end) {
 	int slot = tcLocalCount - 1;
-	unsigned char bytes[256]; int len, i;
+	unsigned char* bytes; int len, i;
+	int cap = (int)(end - start) + 1;
 	if (slot < 0 || !tcLocalArrayLen[slot]) return;
 	if (tcIsPointer(tcLocalTypes[slot]) || !TC_IS_CHAR(tcLocalTypes[slot].base)) {
 		tcErrAt(start); fprintf(stderr, "string literal initializer requires a char array\n"); actionErrors++; return;
 	}
-	len = tcDecodeStringLit(start, end, bytes, 256);
+	bytes = tcGrowBytes(&tcStrBufMem, &tcStrBufCap, cap);
+	if (!bytes) return;
+	len = tcDecodeStringLit(start, end, bytes, cap);
 	if (len > tcLocalArrayLen[slot]) { tcErrAt(start); fprintf(stderr, "string literal too long for array\n"); actionErrors++; return; }
 	(void)tcTypePop();
 	printf("DROP\n");
@@ -6932,6 +7977,7 @@ void tc_varref(const char* start, const char* end) {
 				actionErrors++; tcTypePush(tcBadType()); return;
 			}
 			if (chain) tcStashChainedIndex();
+			if (!tcPtrRowCombine(slot, 0, tcCountTopIndexes(nameEnd, afterIdx))) { tcTypePush(tcBadType()); return; }
 			{ printf("LOADP %d\nIPADDN ", slot); tcEmitStructSize(sid); printf("\nPUSH "); tcEmitFieldOffset(sid, fi); printf("\nPADD c\n"); }
 			if (chain) {
 				if (tcIsPointer(tcStructFieldTypes[sid][fi])) { tcUnstashChainedIndex(); tcTypePush(tcEmitPtrFieldIndex(sid, fi, 1)); }
@@ -7146,6 +8192,7 @@ void tc_varref(const char* start, const char* end) {
 				actionErrors++; tcTypePush(tcBadType()); return;
 			}
 			if (chain) tcStashChainedIndex();
+			if (!tcPtrRowCombine(-1, gname, tcCountTopIndexes(nameEnd, afterIdx))) { tcTypePush(tcBadType()); return; }
 			{ printf("LOADGP %s\nIPADDN ", gname); tcEmitStructSize(sid); printf("\nPUSH "); tcEmitFieldOffset(sid, fi); printf("\nPADD c\n"); }
 			if (chain) { tcTypePush(tcEmitStashedFieldIndex(sid, fi, 1)); return; }
 			if (tcStructFieldArrayLen[sid][fi] != 0) { tcTypePush(tcPointerTo(tcStructFieldTypes[sid][fi])); return; }
@@ -7237,6 +8284,9 @@ void tc_varref(const char* start, const char* end) {
 			if (!indexed) {
 				localValueType.pointers++; printf("PUSHADDR L %d\n", slot); tcTypePush(localValueType); tcSetTopRowLen(tcLocalRowLenElems(slot)); return;
 			}
+			if (tcLocalArrayNDims[slot] == 1 && tcIsPointer(localValueType) && tcCountTopIndexes(nameEnd, end) == 2) {
+				tcTypePush(tcPtrArrayIndex2(localValueType, slot, 0)); return;
+			}
 			if (tcCheckNDIndex(tcLocalArrayNDims[slot], tcLocalArrayDims[slot], tcCountTopIndexes(nameEnd, end)) == 2) {
 				printf("PUSHADDR L %d\nIPADD %c\n", slot, tcTypeTag(localValueType));
 				localValueType.pointers++; tcTypePush(localValueType); return;
@@ -7256,6 +8306,7 @@ void tc_varref(const char* start, const char* end) {
 		} else if (indexed && tcIsPointer(localValueType)) {
 			TCType valueType = tcEmitPointerIndexChain(slot, 0, localValueType.base, localValueType.pointers, localValueType.structId, localValueType.pointeeConst, tcCountTopIndexes(nameEnd, end));
 			tcTypePush(valueType);
+			if (tcPtrChainRowLen > 1) tcSetTopRowLen(tcPtrChainRowLen);
 		} else if (indexed) { tcErrAt(start); fprintf(stderr, "scalar variable cannot be indexed\n"); actionErrors++; }
 		else if (tcLocalTypes[slot].base == 's' && !tcLocalTypes[slot].pointers) {
 			/* A struct as a whole fits into no register. As with a field/array
@@ -7289,6 +8340,9 @@ void tc_varref(const char* start, const char* end) {
 			if (!indexed) {
 				globalValueType.pointers++; printf("PUSHADDR G %s\n", name); tcTypePush(globalValueType); return;
 			}
+			if (tcGlobalArrayNDims[global] == 1 && tcIsPointer(globalValueType) && tcCountTopIndexes(nameEnd, end) == 2) {
+				tcTypePush(tcPtrArrayIndex2(globalValueType, -1, name)); return;
+			}
 			if (tcCheckNDIndex(tcGlobalArrayNDims[global], tcGlobalArrayDims[global], tcCountTopIndexes(nameEnd, end)) == 2) {
 				printf("PUSHADDR G %s\nIPADD %c\n", name, tcTypeTag(globalValueType));
 				globalValueType.pointers++; tcTypePush(globalValueType); return;
@@ -7303,6 +8357,11 @@ void tc_varref(const char* start, const char* end) {
 			} else {
 			printf("LOADIDX G %s %c\n", name, tcTypeTag(globalValueType)); tcTypePush(globalValueType);
 			}
+		} else if (indexed && tcIsPointer(globalValueType) && tcGlobalArrayNDims[global] > 1) {
+			/* pointer to array (2026-12-08): row arithmetic as for the local form */
+			TCType valueType = tcEmitPointerIndexChain(-1, name, globalValueType.base, globalValueType.pointers, globalValueType.structId, globalValueType.pointeeConst, tcCountTopIndexes(nameEnd, end));
+			tcTypePush(valueType);
+			if (tcPtrChainRowLen > 1) tcSetTopRowLen(tcPtrChainRowLen);
 		} else if (indexed && tcIsPointer(globalValueType)) {
 			/* A simple pointer index is the main bootstrap path. Emit it directly
 			   instead of passing TCType through another function boundary. */
@@ -7327,7 +8386,15 @@ void tc_varref(const char* start, const char* end) {
 			TC_TYPE_PUSH(globalValueType.base, globalValueType.pointers,
 			             globalValueType.structId, globalValueType.pointeeConst);
 		}
-		else { printf("LOADG%s %s\n", tcIsPointer(globalValueType) ? "P" : tcWordSuffix(tcTypeTag(globalValueType)), name); tcTypePush(globalValueType); }
+		else {
+			printf("LOADG%s %s\n", tcIsPointer(globalValueType) ? "P" : tcWordSuffix(tcTypeTag(globalValueType)), name); tcTypePush(globalValueType);
+			/* the row length of a pointer to array goes with the value, as in the local branch */
+			if (tcIsPointer(globalValueType) && tcGlobalArrayNDims[global] > 1) {
+				int k; int r = 1;
+				for (k = 0; k < tcGlobalArrayNDims[global] - 1; k++) r *= tcGlobalArrayDims[global][k];
+				tcSetTopRowLen(r);
+			}
+		}
 	}
 	else {
 		int ec = tcLookupEnumConst(start, identEnd);
@@ -7517,13 +8584,13 @@ void tc_callmember(const char* start, const char* end) {
 	bt = tcTypePop();
 	if (viaPtr) {
 		if (!tcIsPointer(bt) || tcPointee(bt).base != 's') {
-			tcErrAt(start); fprintf(stderr, "'->' requires a function returning pointer to struct\n");
+			tcErrAt(start); fprintf(stderr, "'->' requires a pointer to struct\n");
 			actionErrors++; tcTypePush(tcBadType()); return;
 		}
 		sid = tcPointee(bt).structId - 1;
 	} else {
 		if (tcIsPointer(bt) || bt.base != 's') {
-			tcErrAt(start); fprintf(stderr, "'.' requires a function returning struct\n");
+			tcErrAt(start); fprintf(stderr, "'.' requires a struct\n");
 			actionErrors++; tcTypePush(tcBadType()); return;
 		}
 		sid = bt.structId - 1;
@@ -7551,8 +8618,9 @@ void tc_callmember(const char* start, const char* end) {
 	}
 	{ printf("PUSH "); tcEmitFieldOffset(sid, fi); printf("\nPADD c\n"); }
 	if (tcStructFieldArrayLen[sid][fi] != 0) { tcTypePush(tcPointerTo(ft)); return; }
-	printf("LOADIND %c\n", tcTypeTag(ft));
-	tcTypePush(ft);
+	/* a structure field stays an address; a bit field is read with BFLOAD */
+	if (!tcIsPointer(ft) && ft.base == 's') { tcTypePush(ft); return; }
+	tcEmitFieldRead(sid, fi);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -7664,10 +8732,12 @@ void tc_term(const char* start, const char* end) {
 			   the stack position -- when emitting, the LEFT operand already lies
 			   BELOW the right one, which is why there is I2DUNDER besides I2D. */
 		} else if (tcIsDouble(left) && (tcIsInteger(right) || tcIsBool(right))) {
-			printf("I2D\n%s", tcPendingAdd == '+' ? "DADD\n" : "DSUB\n");
+			tcEmitToDouble(right, 0);
+			printf("%s", tcPendingAdd == '+' ? "DADD\n" : "DSUB\n");
 			tcTypePush(left);
 		} else if ((tcIsInteger(left) || tcIsBool(left)) && tcIsDouble(right)) {
-			printf("I2DUNDER\n%s", tcPendingAdd == '+' ? "DADD\n" : "DSUB\n");
+			tcEmitToDouble(left, 1);
+			printf("%s", tcPendingAdd == '+' ? "DADD\n" : "DSUB\n");
 			tcTypePush(right);
 		} else if (tcIsDouble(left) || tcIsDouble(right)) {
 			tcErrAt(start);
@@ -7684,12 +8754,12 @@ void tc_term(const char* start, const char* end) {
 			   cleanly rejected there -- no check of its own needed. */
 		} else if (tcIsLongLong(left) && tcIsLongLong(right)) {
 			printf("%s", tcPendingAdd == '+' ? "QADD\n" : "QSUB\n");
-			tcTypePush(left);
+			tcTypePush(tcQuadResult(left, right));
 		} else if (tcIsLongLong(left) && (tcIsInteger(right) || tcIsBool(right))) {
-			printf("I2Q\n%s", tcPendingAdd == '+' ? "QADD\n" : "QSUB\n");
+			printf("%s\n%s", tcWidenQ(right, 0), tcPendingAdd == '+' ? "QADD\n" : "QSUB\n");
 			tcTypePush(left);
 		} else if ((tcIsInteger(left) || tcIsBool(left)) && tcIsLongLong(right)) {
-			printf("I2QUNDER\n%s", tcPendingAdd == '+' ? "QADD\n" : "QSUB\n");
+			printf("%s\n%s", tcWidenQ(left, 1), tcPendingAdd == '+' ? "QADD\n" : "QSUB\n");
 			tcTypePush(right);
 		} else if (tcIsLongLong(left) || tcIsLongLong(right)) {
 			tcErrAt(start);
@@ -7904,9 +8974,11 @@ void tc_factor(const char* start, const char* end) {
 				fprintf(stderr, "the remainder operator requires integer operands\n");
 				actionErrors++;
 			} else if (tcIsDouble(left) && rightIsInt) {
-				printf("I2D\n%s", tcPendingMul == '*' ? "DMUL\n" : "DDIV\n");
+				tcEmitToDouble(right, 0);
+				printf("%s", tcPendingMul == '*' ? "DMUL\n" : "DDIV\n");
 			} else if (leftIsInt && tcIsDouble(right)) {
-				printf("I2DUNDER\n%s", tcPendingMul == '*' ? "DMUL\n" : "DDIV\n");
+				tcEmitToDouble(left, 1);
+				printf("%s", tcPendingMul == '*' ? "DMUL\n" : "DDIV\n");
 			} else {
 				tcErrAt(start);
 				fprintf(stderr, "arithmetic between double and ");
@@ -7923,21 +8995,24 @@ void tc_factor(const char* start, const char* end) {
 		   no error branch of its own for the remainder operator as for double.
 		   long long mixed with double already falls into the double branch
 		   above (rightIsInt/leftIsInt are both false for 'q') and is cleanly
-		   rejected there. No UQDIV/UQMOD -- "unsigned long long" does not exist
-		   in the grammar. */
+		   rejected there. With an unsigned long long operand the division and
+		   the remainder are unsigned (QUDIV/QUMOD). */
 		if (tcIsLongLong(left) && tcIsLongLong(right)) {
-			printf("%s", tcPendingMul == '*' ? "QMUL\n" : tcPendingMul == '%' ? "QMOD\n" : "QDIV\n");
-			tcTypePush(left);
+			int uq = tcIsULL(left) || tcIsULL(right);
+			printf("%s", tcPendingMul == '*' ? "QMUL\n" : tcPendingMul == '%' ? (uq ? "QUMOD\n" : "QMOD\n") : (uq ? "QUDIV\n" : "QDIV\n"));
+			tcTypePush(tcQuadResult(left, right));
 			tcPendingMul = 0;
 			return;
 		}
 		if (tcIsLongLong(left) || tcIsLongLong(right)) {
 			int rightIsInt = tcIsInteger(right) || tcIsBool(right);
 			int leftIsInt = tcIsInteger(left) || tcIsBool(left);
+			int uq = tcIsULL(left) || tcIsULL(right);
+			const char* qop = tcPendingMul == '*' ? "QMUL\n" : tcPendingMul == '%' ? (uq ? "QUMOD\n" : "QMOD\n") : (uq ? "QUDIV\n" : "QDIV\n");
 			if (tcIsLongLong(left) && rightIsInt) {
-				printf("I2Q\n%s", tcPendingMul == '*' ? "QMUL\n" : tcPendingMul == '%' ? "QMOD\n" : "QDIV\n");
+				printf("%s\n%s", tcWidenQ(right, 0), qop);
 			} else if (leftIsInt && tcIsLongLong(right)) {
-				printf("I2QUNDER\n%s", tcPendingMul == '*' ? "QMUL\n" : tcPendingMul == '%' ? "QMOD\n" : "QDIV\n");
+				printf("%s\n%s", tcWidenQ(left, 1), qop);
 			} else {
 				tcErrAt(start);
 				fprintf(stderr, "arithmetic between long long and ");
@@ -7986,8 +9061,8 @@ void tc_expr(const char* start, const char* end) {
 		   with integers the same applies as for arithmetic: reported instead of
 		   guessed. */
 		if (!pointerCompare && (tcIsDouble(left) || tcIsDouble(right))) {
-			if (tcIsDouble(left) && (tcIsInteger(right) || tcIsBool(right))) printf("I2D\n");
-			else if ((tcIsInteger(left) || tcIsBool(left)) && tcIsDouble(right)) printf("I2DUNDER\n");
+			if (tcIsDouble(left) && (tcIsInteger(right) || tcIsBool(right))) tcEmitToDouble(right, 0);
+			else if ((tcIsInteger(left) || tcIsBool(left)) && tcIsDouble(right)) tcEmitToDouble(left, 1);
 			if (!tcIsDouble(left) && !(tcIsInteger(left) || tcIsBool(left))) {
 				tcTypeError("comparison", left, right);
 			} else if (!tcIsDouble(right) && !(tcIsInteger(right) || tcIsBool(right))) {
@@ -8006,24 +9081,25 @@ void tc_expr(const char* start, const char* end) {
 			return;
 		}
 		/* long long (2026-09-23): the same structure as for double above --
-		   QCMPxx instead of DCMPxx, I2Q/I2QUNDER instead of I2D/I2DUNDER. No
-		   QCMPULT/QCMPUGT & co. of its own -- "unsigned long long" does not
-		   exist. */
+		   QCMPxx instead of DCMPxx, I2Q/I2QUNDER instead of I2D/I2DUNDER. With an
+		   unsigned long long operand the order comparisons are unsigned
+		   (QCMPULT & co., C99 6.3.1.8). */
 		if (!pointerCompare && (tcIsLongLong(left) || tcIsLongLong(right))) {
-			if (tcIsLongLong(left) && (tcIsInteger(right) || tcIsBool(right))) printf("I2Q\n");
-			else if ((tcIsInteger(left) || tcIsBool(left)) && tcIsLongLong(right)) printf("I2QUNDER\n");
+			int uq = tcIsULL(left) || tcIsULL(right);
+			if (tcIsLongLong(left) && (tcIsInteger(right) || tcIsBool(right))) printf("%s\n", tcWidenQ(right, 0));
+			else if ((tcIsInteger(left) || tcIsBool(left)) && tcIsLongLong(right)) printf("%s\n", tcWidenQ(left, 1));
 			if (!tcIsLongLong(left) && !(tcIsInteger(left) || tcIsBool(left))) {
 				tcTypeError("comparison", left, right);
 			} else if (!tcIsLongLong(right) && !(tcIsInteger(right) || tcIsBool(right))) {
 				tcTypeError("comparison", left, right);
 			} else if (tcRel1 == '=') {
-				if (tcRel0 == '<') printf("QCMPLE\n");
-				else if (tcRel0 == '>') printf("QCMPGE\n");
+				if (tcRel0 == '<') printf("%s\n", uq ? "QCMPULE" : "QCMPLE");
+				else if (tcRel0 == '>') printf("%s\n", uq ? "QCMPUGE" : "QCMPGE");
 				else if (tcRel0 == '=') printf("QCMPEQ\n");
 				else if (tcRel0 == '!') printf("QCMPNE\n");
 			} else {
-				if (tcRel0 == '<') printf("QCMPLT\n");
-				else if (tcRel0 == '>') printf("QCMPGT\n");
+				if (tcRel0 == '<') printf("%s\n", uq ? "QCMPULT" : "QCMPLT");
+				else if (tcRel0 == '>') printf("%s\n", uq ? "QCMPUGT" : "QCMPGT");
 			}
 			TC_TYPE_PUSH('b', 0, 0, 0);
 			tcRel0 = 0; tcRel1 = 0;
@@ -8249,6 +9325,7 @@ void tc_target(const char* start, const char* end) {
 				tcErrAt(start); fprintf(stderr, "ptr[i].field[j] not supported in this version\n"); actionErrors++; return;
 			}
 			if (chain) tcStashChainedIndex();
+			if (!tcPtrRowCombine(tcTargetSlot, 0, tcCountTopIndexes(nameEnd, afterIdx))) return;
 			{ printf("LOADP %d\nIPADDN ", tcTargetSlot); tcEmitStructSize(sid); printf("\nPUSH "); tcEmitFieldOffset(sid, fi); printf("\nPADD c\n"); }
 			if (chain) {
 				if (tcIsPointer(tcStructFieldTypes[sid][fi])) { tcUnstashChainedIndex(); tcTargetType = tcEmitPtrFieldIndex(sid, fi, 0); }
@@ -8420,6 +9497,7 @@ void tc_target(const char* start, const char* end) {
 				tcErrAt(start); fprintf(stderr, "ptr[i].field[j] not supported in this version\n"); actionErrors++; return;
 			}
 			if (chain) tcStashChainedIndex();
+			if (!tcPtrRowCombine(-1, gname, tcCountTopIndexes(nameEnd, afterIdx))) return;
 			{ printf("LOADGP %s\nIPADDN ", gname); tcEmitStructSize(sid); printf("\nPUSH "); tcEmitFieldOffset(sid, fi); printf("\nPADD c\n"); }
 			if (chain) {
 				if (tcIsPointer(tcStructFieldTypes[sid][fi])) tcTargetType = tcEmitPtrFieldIndex(sid, fi, 0);
@@ -8555,7 +9633,11 @@ void tc_target(const char* start, const char* end) {
 		tcTargetIsGlobal = 1;
 		tcTargetType = tcGlobalTypes[global];
 		if (tcGlobalConst[global]) { tcErrAt(start); fprintf(stderr, "cannot assign to const variable\n"); actionErrors++; }
-		if (tcTargetIsArray && tcGlobalArrayLen[global]) {
+		if (tcTargetIsArray && tcGlobalArrayLen[global] && tcGlobalArrayNDims[global] == 1 &&
+		    tcIsPointer(tcTargetType) && tcCountTopIndexes(nameEnd, end) == 2) {
+			tcPtrArrayTarget2(tcGlobalTypes[global], -1, tcTargetGlobal);
+		}
+		else if (tcTargetIsArray && tcGlobalArrayLen[global]) {
 			tcCheckNDIndex(tcGlobalArrayNDims[global], tcGlobalArrayDims[global], tcCountTopIndexes(nameEnd, end));
 			tcCheckConstIndex(start, end, tcGlobalArrayLen[global]);
 		}
@@ -8564,6 +9646,11 @@ void tc_target(const char* start, const char* end) {
 			   const char. The compact TCType model notes the qualifier only at the
 			   base, which is why it applies only at level 1. */
 			if (tcTargetType.pointeeConst && tcTargetType.pointers == 1) { tcErrAt(start); fprintf(stderr, "cannot assign through pointer to const\n"); actionErrors++; }
+			/* pointer to array (2026-12-08): every index is needed for an element */
+			if (tcGlobalArrayNDims[global] > 1) {
+				if (tcCountTopIndexes(nameEnd, end) != tcGlobalArrayNDims[global]) { tcErrAt(start); fprintf(stderr, "cannot assign to an array\n"); actionErrors++; }
+				else tcCheckNDIndex(tcGlobalArrayNDims[global], tcGlobalArrayDims[global], tcCountTopIndexes(nameEnd, end));
+			}
 			if (tcTargetType.pointers) tcTargetType.pointers--; else tcTargetType = tcMakeType('i', 0);
 			if (!tcIsPointer(tcTargetType) && tcTargetType.base == 'v') {
 				tcErrAt(start); fprintf(stderr, "cannot dereference void*\n"); actionErrors++; tcTargetType = tcMakeType('i', 0);
@@ -8571,6 +9658,9 @@ void tc_target(const char* start, const char* end) {
 			/* Element stride: a structure element moves by its size (KNOWN_BUGS 22). */
 			tcTargetIndirect = 1; printf("LOADGP %s\n", tcTargetGlobal); tcEmitElemIndexStep(tcTargetType);
 		} else if (!!tcGlobalArrayLen[global] != tcTargetIsArray) { tcErrAt(start); fprintf(stderr, "array index mismatch\n"); actionErrors++; }
+	} else if (tcTargetSlot >= 0 && tcTargetIsArray && tcLocalArrayLen[tcTargetSlot] && tcLocalArrayNDims[tcTargetSlot] == 1 &&
+	           tcIsPointer(tcLocalTypes[tcTargetSlot]) && tcCountTopIndexes(nameEnd, end) == 2) {
+		tcPtrArrayTarget2(tcLocalTypes[tcTargetSlot], tcTargetSlot, 0);
 	} else if (tcTargetSlot >= 0 && tcTargetIsArray && tcLocalArrayLen[tcTargetSlot]) {
 		tcCheckNDIndex(tcLocalArrayNDims[tcTargetSlot], tcLocalArrayDims[tcTargetSlot], tcCountTopIndexes(nameEnd, end));
 		tcCheckConstIndex(start, end, tcLocalArrayLen[tcTargetSlot]);
@@ -8586,6 +9676,9 @@ void tc_target(const char* start, const char* end) {
 		    tcCountTopIndexes(nameEnd, end) == tcLocalArrayNDims[tcTargetSlot]) {
 			tcCheckNDIndex(tcLocalArrayNDims[tcTargetSlot], tcLocalArrayDims[tcTargetSlot],
 			               tcCountTopIndexes(nameEnd, end));
+		} else if (tcLocalArrayLen[tcTargetSlot] == 0 && tcLocalArrayNDims[tcTargetSlot] > 1) {
+			/* fewer indexes than dimensions: a row (2026-12-08) */
+			tcErrAt(start); fprintf(stderr, "cannot assign to an array\n"); actionErrors++;
 		}
 		if (tcTargetType.pointers) tcTargetType.pointers--; else tcTargetType = tcMakeType('i', 0);
 		if (!tcIsPointer(tcTargetType) && tcTargetType.base == 'v') {
@@ -8613,6 +9706,55 @@ void tc_indirecttarget(const char* start, const char* end) {
 	if (!tcIsPointer(tcTargetType) && tcTargetType.base == 'v') {
 		tcErrAt(start); fprintf(stderr, "cannot dereference void*\n"); actionErrors++;
 		tcTargetType = tcMakeType('i', 0);
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_parentarget
+ * Description: ACTION routine, called after the grammar rule parenTarget has been recognized.
+ *              "(<expr>)->field" or "(<expr>).field" as an assignment target (KNOWN_BUGS 10): the
+ *              struct pointer (or struct address) of the expression lies on the stack; the field
+ *              offset is added, and the store goes through that address like "*p = v".
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tc_parentarget(const char* start, const char* end) {
+	const char* m = end;
+	const char* fieldStart;
+	const char* fieldEnd;
+	int viaPtr;
+	int sid;
+	int fi;
+	TCType bt = tcTypePop();
+	tcTargetSlot = -1; tcTargetIsGlobal = 0; tcTargetIsArray = 0; tcTargetIndirect = 1;
+	tcTargetBitWidth = 0; tcTargetBitOffset = 0;
+	tcTargetType = tcMakeType('i', 0);
+	/* the member is the last "->name" or ".name" of the span */
+	while (m > start && m[-1] != '.' && m[-1] != '>') m--;
+	viaPtr = m - 2 >= start && m[-1] == '>' && m[-2] == '-';
+	fieldStart = tcSkipWs(m, end);
+	fieldEnd = tcWordEnd(fieldStart, end);
+	if (viaPtr) {
+		if (!tcIsPointer(bt) || tcPointee(bt).base != 's' || tcPointee(bt).pointers) {
+			tcErrAt(start); fprintf(stderr, "'->' requires a pointer to struct\n"); actionErrors++; return;
+		}
+		if (bt.pointeeConst && bt.pointers == 1) { tcErrAt(start); fprintf(stderr, "cannot assign through pointer to const\n"); actionErrors++; }
+		sid = tcPointee(bt).structId - 1;
+	} else {
+		if (tcIsPointer(bt) || bt.base != 's') {
+			tcErrAt(start); fprintf(stderr, "'.' requires a struct\n"); actionErrors++; return;
+		}
+		sid = bt.structId - 1;
+	}
+	fi = tcLookupStructField(sid, fieldStart, fieldEnd);
+	if (fi < 0) { tcErrAt(start); fprintf(stderr, "unknown struct field '%.*s'\n", (int)(fieldEnd - fieldStart), fieldStart); actionErrors++; return; }
+	if (tcStructFieldArrayLen[sid][fi] != 0) { tcErrAt(start); fprintf(stderr, "cannot assign to an array field\n"); actionErrors++; return; }
+	{ printf("PUSH "); tcEmitFieldOffset(sid, fi); printf("\nPADD c\n"); }
+	tcTargetType = tcStructFieldTypes[sid][fi];
+	if (tcStructFieldBitWidth[sid][fi] > 0) {
+		tcTargetBitWidth = tcStructFieldBitWidth[sid][fi];
+		tcTargetBitOffset = tcStructFieldBitOffset[sid][fi];
 	}
 }
 
@@ -9059,6 +10201,16 @@ void tc_arg(const char* start, const char* end) {
 	     below applies as before. */
 	  if (f >= 0 && n < tcFunctionNargs[f]) got = tcCoerceToTarget(tcFunctionParamTypes[f][n], got);
 	  if (f >= 0 && n < tcFunctionNargs[f] && !tcCompatible(tcFunctionParamTypes[f][n], got)) tcTypeError("argument", tcFunctionParamTypes[f][n], got);
+	  /* The same conversion for a call through a function pointer with a known signature
+	     (2026-12-08): "qf(300)" with a long long parameter widened nothing, and the callee read
+	     a 4-byte int as an 8-byte value. */
+	  if (f < 0 && tcCallFnSig[tcCallDepth - 1] >= 0) {
+	  	int fs = tcCallFnSig[tcCallDepth - 1];
+	  	if (n < tcFnSigNargs[fs] && n < MAX_FNSIG_PARAMS) {
+	  		got = tcCoerceToTarget(tcFnSigParams[fs][n], got);
+	  		if (tcIsDouble(got) && tcIsDouble(tcFnSigParams[fs][n])) got = tcFnSigParams[fs][n];
+	  	}
+	  }
 	  /* float <-> double: the IR stack always holds a double, only the
 	     register class differs (LP64: s or d register). A named argument takes
 	     the class of its parameter, "double f(double); f(floatValue)" passes
@@ -9073,7 +10225,9 @@ void tc_arg(const char* start, const char* end) {
 	  /* Note the width for CALLEXT/CALLEXTP (see tcCallArgWidth above) --
 	     regardless of whether this call is external at all: harmless, it is
 	     read out in tc_call only for an external call. */
-	  if (n < 32) tcCallArgWidth[tcCallDepth - 1][n] = tcIsDouble(got) ? (char)56 : (char)52;
+	  /* A long long takes eight bytes on the stack of an ILP32 target as well (KNOWN_BUGS 38: it
+	     was given the width 4, so the back end moved the wrong cells of printf("%lld", v)). */
+	  if (n < 32) tcCallArgWidth[tcCallDepth - 1][n] = (tcIsDouble(got) || (!tcLP64 && tcIsLongLong(got))) ? (char)56 : (char)52;
 	  if (n < 32) tcCallArgClass[tcCallDepth - 1][n] = tcSigClass(got);
 	  /* DOUBLE BY VALUE -- BUT ONLY FOR INTERNAL CALLS (2026-09-17).
 	     Eight bytes do not fit into a slot (four bytes in the frame). As with
@@ -9090,7 +10244,7 @@ void tc_arg(const char* start, const char* end) {
 	     already lies correctly on the IR operand stack for this (PUSHD/LOADD
 	     emitted long before this point); so there is nothing to do here, the
 	     buffer detour is simply skipped. */
-	  if (!tcLP64 && tcIsDouble(got) && !(f >= 0 && tcFunctionIsExternal[f])) {
+	  if (!tcLP64 && tcIsDouble(got) && f >= 0 && !tcFunctionIsExternal[f] && tcFunctionIsVariadic[f]) {
 	  	char dargName[40];
 	  	sprintf(dargName, "__dblArg_%d", tcDoubleArgSeq++);
 	  	printf("GARRAY %s d 1 0\n", dargName);
@@ -9102,7 +10256,7 @@ void tc_arg(const char* start, const char* end) {
 	     reasoning above). External (CALLEXT) long long arguments do not occur
 	     in the corpus -- for this case the raw eight-byte value would stay on
 	     the IR stack, unhandled exactly as in the double branch. */
-	  if (!tcLP64 && tcIsLongLong(got) && !(f >= 0 && tcFunctionIsExternal[f])) {
+	  if (!tcLP64 && tcIsLongLong(got) && f >= 0 && !tcFunctionIsExternal[f] && tcFunctionIsVariadic[f]) {
 	  	char qargName[40];
 	  	sprintf(qargName, "__llArg_%d", tcLongLongArgSeq++);
 	  	printf("GARRAY %s q 1 0\n", qargName);
@@ -9204,7 +10358,7 @@ void tc_call(const char* start, const char* end) {
 			   left free is NEVER filled by a later smaller argument). */
 			{ int wi; int wn = tcCallArgCount[frame]; if (wn > 32) wn = 32;
 			  for (wi = 0; wi < wn; wi++) putchar(tcCallArgWidth[frame][wi]); }
-			tcEmitCallSig(frame, tcFunctionReturnTypes[f], tcFunctionIsVariadic[f]);
+			if (tcLP64) tcEmitCallSig(frame, tcFunctionReturnTypes[f], tcFunctionIsVariadic[f]);
 			printf("\n");
 		} else {
 			/* VAREVERSE (2026-09-23): own variadic function definition, not extern.
@@ -9235,8 +10389,11 @@ void tc_call(const char* start, const char* end) {
 		   tc_return) -- here it becomes a value again. That happens IMMEDIATELY
 		   after the call, so ONE buffer for the whole program is enough: it is
 		   free before the next call needs it. */
-		if (!tcLP64 && tcIsDouble(tcFunctionReturnTypes[f])) printf("LOADIND d\n");
-		if (!tcLP64 && !tcIsPointer(tcFunctionReturnTypes[f]) && tcFunctionReturnTypes[f].base == 'q') printf("LOADIND q\n");
+		/* ILP32: only an external or a variadic callee still returns the address of a buffer */
+		if (!tcLP64 && (tcFunctionIsExternal[f] || tcFunctionIsVariadic[f])) {
+			if (tcIsDouble(tcFunctionReturnTypes[f])) printf("LOADIND d\n");
+			if (!tcIsPointer(tcFunctionReturnTypes[f]) && TC_IS_QUAD(tcFunctionReturnTypes[f].base)) printf("LOADIND q\n");
+		}
 		if (!tcIsPointer(tcFunctionReturnTypes[f]) && tcNarrowOp(tcFunctionReturnTypes[f].base)) printf("%s\n", tcNarrowOp(tcFunctionReturnTypes[f].base));
 		tcTypePush(tcFunctionReturnTypes[f]);
 		tcLastWasPrint = 0;
@@ -9285,7 +10442,11 @@ void tc_return(const char* start, const char* end) {
 	   instead of a 0: "return;" in a double function is undefined behavior,
 	   but a LOADIND on address 0 at the caller would be a crash instead of an
 	   undefined value. */
-	if (!tcLP64 && !tcRetHasVal && tcIsDouble(tcFuncType)) {
+	if (tcIlpWide(tcFuncType) && !tcFuncIsVariadic && !tcRetHasVal) {
+		/* by value: eight zero bytes (see tcIlpWide) */
+		printf("%s\n", tcIsDouble(tcFuncType) ? "PUSHD 0 0" : "PUSHQ 0 0");
+	}
+	else if (!tcLP64 && !tcRetHasVal && tcIsDouble(tcFuncType)) {
 		if (!tcDoubleRetDeclared) { printf("GARRAY __dblRet d 1 0\n"); tcDoubleRetDeclared = 1; }
 		printf("ADDRG __dblRet\n");
 	}
@@ -9309,12 +10470,12 @@ void tc_return(const char* start, const char* end) {
 		if (tcRetHasVal && !tcCompatible4(&tcFuncType, &tcRetType)) tcTypeError("return", tcFuncType, tcRetType);
 		if (retRound && tcIsDouble(tcRetType)) printf("FROUND\n");
 	}
-	if (!tcLP64 && tcRetHasVal && tcIsDouble(tcFuncType)) {
+	if (!tcLP64 && tcFuncIsVariadic && tcRetHasVal && tcIsDouble(tcFuncType)) {
 		if (!tcDoubleRetDeclared) { printf("GARRAY __dblRet d 1 0\n"); tcDoubleRetDeclared = 1; }
 		printf("STOREGD __dblRet\n");
 		printf("ADDRG __dblRet\n");
 	}
-	if (!tcLP64 && tcRetHasVal && tcIsLongLong(tcFuncType)) {
+	if (!tcLP64 && tcFuncIsVariadic && tcRetHasVal && tcIsLongLong(tcFuncType)) {
 		if (!tcLongLongRetDeclared) { printf("GARRAY __llRet q 1 0\n"); tcLongLongRetDeclared = 1; }
 		printf("STOREGQ __llRet\n");
 		printf("ADDRG __llRet\n");
@@ -9793,7 +10954,8 @@ void tc_fnptrparam(const char* start, const char* end) {
 	if (nameStart == nameEnd) { tcErrAt(start); fprintf(stderr, "malformed function pointer parameter\n"); actionErrors++; return; }
 	if (tcExternIsVariadic) { tcErrAt(start); fprintf(stderr, "variadic function pointers are not supported\n"); actionErrors++; return; }
 	if (tcExternBuildParamCount > MAX_FNSIG_PARAMS) { tcErrAt(start); fprintf(stderr, "too many function pointer parameters\n"); actionErrors++; return; }
-	if (tcFnSigCount >= MAX_FNSIGS) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	if (tcFnSigCount >= TC_FNSIG_LIMIT) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	tcGrowFnSigs(tcFnSigCount + 1);
 	sig = tcFnSigCount++;
 	tcFnSigRet[sig] = tcFnPtrRetPending;
 	tcFnSigNargs[sig] = tcFnPtrArgumentCount(nameEnd, end, tcExternBuildParamCount);
@@ -9832,13 +10994,122 @@ void tc_fnptrvar(const char* start, const char* end) {
 	if (nameStart == nameEnd) { tcErrAt(start); fprintf(stderr, "malformed function pointer declaration\n"); actionErrors++; return; }
 	if (tcExternIsVariadic) { tcErrAt(start); fprintf(stderr, "variadic function pointers are not supported\n"); actionErrors++; return; }
 	if (tcExternBuildParamCount > MAX_FNSIG_PARAMS) { tcErrAt(start); fprintf(stderr, "too many function pointer parameters\n"); actionErrors++; return; }
-	if (tcFnSigCount >= MAX_FNSIGS) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	if (tcFnSigCount >= TC_FNSIG_LIMIT) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	tcGrowFnSigs(tcFnSigCount + 1);
 	sig = tcFnSigCount++;
 	tcFnSigRet[sig] = tcFnPtrRetPending;
 	tcFnSigNargs[sig] = tcFnPtrArgumentCount(nameEnd, end, tcExternBuildParamCount);
 	for (k = 0; k < tcExternBuildParamCount; k++) tcFnSigParams[sig][k] = tcExternBuildParamTypes[k];
 	tcCurrentType = tcMakeFnPtrN(sig, depth);
 	tc_local(nameStart, nameEnd);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcFnPtrDeclSig
+ * Description: Build the signature of a function pointer declaration "<ret> (*name)(<params>)"
+ *              from the collected parameters (tc_fnptrbegin, tc_externparam) and find its name.
+ * Parameter:   const char* start                     start of the declaration
+ *              const char* end                       end of the declaration
+ *              const char** nameStart                receives the start of the name
+ *              const char** nameEnd                  receives the end of the name
+ *              int* depth                            receives the number of stars
+ * Return:      int                                   signature index, -1 after a message
+ *-------------------------------------------------------------------------------------------------*/
+static int tcFnPtrDeclSig(const char* start, const char* end, const char** nameStart, const char** nameEnd, int* depth) {
+	const char* p = start;
+	int k;
+	int sig;
+	*depth = 0;
+	while (p < end && *p != '(') p++;
+	while (p < end && (*p == '(' || *p == '*' || *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) { if (*p == '*') (*depth)++; p++; }
+	*nameStart = p;
+	while (p < end && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+	                   (*p >= '0' && *p <= '9') || *p == '_')) p++;
+	*nameEnd = p;
+	if (*nameStart == *nameEnd) { tcErrAt(start); fprintf(stderr, "malformed function pointer declaration\n"); actionErrors++; return -1; }
+	if (tcExternIsVariadic) { tcErrAt(start); fprintf(stderr, "variadic function pointers are not supported\n"); actionErrors++; return -1; }
+	if (tcExternBuildParamCount > MAX_FNSIG_PARAMS) { tcErrAt(start); fprintf(stderr, "too many function pointer parameters\n"); actionErrors++; return -1; }
+	if (tcFnSigCount >= TC_FNSIG_LIMIT) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return -1; }
+	tcGrowFnSigs(tcFnSigCount + 1);
+	sig = tcFnSigCount++;
+	tcFnSigRet[sig] = tcFnPtrRetPending;
+	tcFnSigNargs[sig] = tcFnPtrArgumentCount(*nameEnd, end, tcExternBuildParamCount);
+	for (k = 0; k < tcExternBuildParamCount; k++) tcFnSigParams[sig][k] = tcExternBuildParamTypes[k];
+	return sig;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_fnptrglobal
+ * Description: ACTION routine, called after the grammar rule fnPtrGlobalDecl has been recognized.
+ *              "[static] <ret> (*name)(<params>) [= init];" at file scope (KNOWN_BUGS 2): the
+ *              signature becomes a hidden typedef __fnpN, and "[static] __fnpN name [= init];"
+ *              goes through the ordinary global path (tcGlobalOne).
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tc_fnptrglobal(const char* start, const char* end) {
+	const char* nameStart;
+	const char* nameEnd;
+	const char* p;
+	const char* init = 0;
+	char buf[1024];
+	char tname[32];
+	int depth;
+	int sig;
+	int n;
+	int paren;
+	int isStatic;
+	p = tcSkipWs(start, end);
+	isStatic = tcKwAt(p, end, "static");
+	sig = tcFnPtrDeclSig(start, end, &nameStart, &nameEnd, &depth);
+	if (sig < 0) return;
+	tcGrowTypedefs(tcTypedefCount + 1);
+	sprintf(tname, "__fnp%d", sig);
+	tcCopy(tcTypedefNames[tcTypedefCount], tname, tname + strlen(tname));
+	tcTypedefTypes[tcTypedefCount] = tcMakeFnPtrN(sig, depth);
+	tcTypedefCount++;
+	/* the initializer follows the ")" that closes the parameter list */
+	p = nameEnd;
+	while (p < end && *p != '(') p++;
+	paren = 0;
+	for (; p < end; p++) {
+		if (*p == '(') paren++;
+		else if (*p == ')') { paren--; if (paren == 0) { p++; break; } }
+	}
+	p = tcSkipWs(p, end);
+	if (p < end && *p == '=') init = p;
+	n = sprintf(buf, "%s%s %.*s", isStatic ? "static " : "", tname, (int)(nameEnd - nameStart), nameStart);
+	if (init) {
+		const char* ie = end;
+		while (ie > init && (ie[-1] == ';' || ie[-1] == ' ' || ie[-1] == '\t' || ie[-1] == '\n' || ie[-1] == '\r')) ie--;
+		if (n + (int)(ie - init) + 4 >= (int)sizeof(buf)) { tcErrAt(start); fprintf(stderr, "declaration too long\n"); actionErrors++; return; }
+		buf[n++] = ' ';
+		memcpy(buf + n, init, (size_t)(ie - init));
+		n += (int)(ie - init);
+	}
+	buf[n++] = ';';
+	buf[n] = 0;
+	tcGlobalOne(buf, buf + n);
+}
+
+void tc_structfield(const char* start, const char* end);
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_fnptrfield
+ * Description: ACTION routine, called after the grammar rule fnPtrField has been recognized.
+ *              "<ret> (*name)(<params>);" in a structure or union (KNOWN_BUGS 3): the field gets
+ *              the function pointer type and is created by tc_structfield.
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tc_fnptrfield(const char* start, const char* end) {
+	const char* nameStart;
+	const char* nameEnd;
+	int depth;
+	int sig = tcFnPtrDeclSig(start, end, &nameStart, &nameEnd, &depth);
+	if (sig < 0) return;
+	tcCurrentType = tcMakeFnPtrN(sig, depth);
+	tc_structfield(nameStart, nameEnd);
 }
 
 /* Registers "typedef <return> (*Name)(<params>);" as a type of its own.
@@ -9868,10 +11139,11 @@ void tc_fnptrtypedef(const char* start, const char* end) {
 	nameEnd = p;
 	if (nameStart == nameEnd) { tcErrAt(start); fprintf(stderr, "malformed function pointer typedef\n"); actionErrors++; return; }
 	if (tcExternIsVariadic) { tcErrAt(start); fprintf(stderr, "variadic function pointers are not supported\n"); actionErrors++; return; }
-	if (tcTypedefCount >= MAX_TYPEDEFS) { tcErrAt(start); fprintf(stderr, "too many typedefs\n"); actionErrors++; return; }
+	tcGrowTypedefs(tcTypedefCount + 1);
 	if (tcLookupTypedef(nameStart, nameEnd) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate typedef '%.*s'\n", (int)(nameEnd - nameStart), nameStart); actionErrors++; return; }
 	if (tcExternBuildParamCount > MAX_FNSIG_PARAMS) { tcErrAt(start); fprintf(stderr, "too many function pointer parameters\n"); actionErrors++; return; }
-	if (tcFnSigCount >= MAX_FNSIGS) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	if (tcFnSigCount >= TC_FNSIG_LIMIT) { tcErrAt(start); fprintf(stderr, "too many function pointer signatures\n"); actionErrors++; return; }
+	tcGrowFnSigs(tcFnSigCount + 1);
 	sig = tcFnSigCount++;
 	tcFnSigRet[sig] = tcFnPtrRetPending;
 	tcFnSigNargs[sig] = tcFnPtrArgumentCount(nameEnd, end, tcExternBuildParamCount);
@@ -10575,9 +11847,15 @@ int qccDecToDouble(const char* start, const char* end, int neg,
 void tc_floatlit(const char* start, const char* end) {
 	uint32_t hi;
 	uint32_t lo;
+	int isFloat = 0;
 
 	hi = 0u;
 	lo = 0u;
+	/* suffix f/F: a float literal, l/L: long double (a double here) -- 2026-12-08 */
+	while (end > start && (end[-1] == 'f' || end[-1] == 'F' || end[-1] == 'l' || end[-1] == 'L')) {
+		if (end[-1] == 'f' || end[-1] == 'F') isFloat = 1;
+		end--;
+	}
 	if (!qccDecToDouble(start, end, 0, &hi, &lo)) {
 		tcErrAt(start);
 		fprintf(stderr, "malformed floating point literal\n");
@@ -10589,7 +11867,10 @@ void tc_floatlit(const char* start, const char* end) {
 	/* Two integers instead of floating-point text: the IR is read by tools
 	   that have no floating point themselves. */
 	printf("PUSHD %u %u\n", (unsigned)hi, (unsigned)lo);
-	tcTypePush(tcMakeType('d', 0));
+	if (isFloat) {
+		printf("FROUND\n");
+		tcTypePush(tcMakeType('f', 0));
+	} else tcTypePush(tcMakeType('d', 0));
 }
 
 /* "long long" (2026-09-23): a real 64-bit type, base tag 'q' ("quad", NOT
@@ -10814,8 +12095,9 @@ static int tcRegisterStruct(const char* nameStart, const char* nameEnd) {
 			predeclared = 1;
 		}
 		else if (existing >= 0) { tcErrAt(parserActionAt); fprintf(stderr, "duplicate struct\n"); actionErrors++; return -1; }
-		else if (tcStructCount >= MAX_STRUCTS) { tcErrAt(parserActionAt); fprintf(stderr, "too many structs\n"); actionErrors++; return -1; }
+		else if (tcStructCount >= TC_STRUCT_LIMIT) { tcErrAt(parserActionAt); fprintf(stderr, "too many structs\n"); actionErrors++; return -1; }
 	}
+	tcGrowStructs(tcStructCount + 1);
 	if (tcStructBuildFieldCount == 0) { tcErrAt(parserActionAt); fprintf(stderr, "struct needs at least one field\n"); actionErrors++; return -1; }
 	/* Layout: natural alignment, scalar field types (incl. pointers, since
 	   2026-07-25) or pointer arrays -- struct in struct stays rejected.
@@ -10954,7 +12236,7 @@ static int tcRegisterStruct(const char* nameStart, const char* nameEnd) {
 				int fsid = ft.structId - 1;
 				elemSize = tcStructByteSizeK[fsid] + psize * tcStructByteSizeN[fsid];
 			} else
-			elemSize = tcIsPointer(ft) ? psize : (TC_IS_CHAR(ft.base) || ft.base == 'b' || ft.base == 'B') ? 1 : TC_IS_SHORT(ft.base) ? 2 : (ft.base == 'd' || ft.base == 'q') ? 8 : 4;
+			elemSize = tcIsPointer(ft) ? psize : (TC_IS_CHAR(ft.base) || ft.base == 'b' || ft.base == 'B') ? 1 : TC_IS_SHORT(ft.base) ? 2 : (ft.base == 'd' || TC_IS_QUAD(ft.base)) ? 8 : 4;
 			/* ALIGNMENT as in the target ABI (2026-09-17): NOTHING is aligned
 			   above 2 -- neither int/pointers (4/8 bytes of size, but only 2 bytes
 			   of alignment: "struct{char c;int i;}" is 6 bytes, not 8) nor double
@@ -11086,7 +12368,7 @@ void tc_structend(const char* start, const char* end) {
  *-------------------------------------------------------------------------------------------------*/
 void tc_typedeftarget(const char* start, const char* end) {
 	tcTypedefJustAdded = 0;
-	if (tcTypedefCount >= MAX_TYPEDEFS) { tcErrAt(start); fprintf(stderr, "too many typedefs\n"); actionErrors++; return; }
+	tcGrowTypedefs(tcTypedefCount + 1);
 	if (tcLookupTypedef(start, end) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate typedef '%.*s'\n", (int)(end - start), start); actionErrors++; return; }
 	if (tcAnonStructPending) {
 		/* anonymous struct inline in a typedef (2026-07-24): register it only now,
@@ -11279,7 +12561,7 @@ void tc_sizeofpostfix(const char* start, const char* end) {
 	if (tcIsPointer(t)) { sizeK = 0; sizeN = n; }
 	else if (t.base == 's') { sizeK = n * tcStructByteSizeK[t.structId - 1]; sizeN = n * tcStructByteSizeN[t.structId - 1]; }
 	else {
-		sizeK = n * ((TC_IS_CHAR(t.base) || t.base == 'b' || t.base == 'B') ? 1 : TC_IS_SHORT(t.base) ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4);
+		sizeK = n * ((TC_IS_CHAR(t.base) || t.base == 'b' || t.base == 'B') ? 1 : TC_IS_SHORT(t.base) ? 2 : (t.base == 'd' || TC_IS_QUAD(t.base)) ? 8 : 4);
 		sizeN = 0;
 	}
 	printf("PUSH "); tcEmitNum(sizeK, sizeN); printf("\n");
@@ -11301,7 +12583,7 @@ void tc_sizeofpostfix(const char* start, const char* end) {
    The typedef names come from a scan of the whole source text
    (tcPreTdScan): the typedef table itself is filled by the actions, which
    run only after the parse. */
-static char tcPreTdNames[MAX_TYPEDEFS][32];
+
 static int  tcPreTdCount = 0;
 static int  tcPreTdScanned = 0;
 /*-------------------------------------------------------------------------------------------------
@@ -11348,7 +12630,7 @@ static void tcPreTdScan(void) {
 				q = p;
 				while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
 				if ((paren == 0 && (*q == ',' || *q == ';' || *q == '[')) || (paren == 1 && prev == '*' && *q == ')')) {
-					if (tcPreTdCount < MAX_TYPEDEFS && p - s < 32) { tcCopy(tcPreTdNames[tcPreTdCount], s, p); tcPreTdCount++; }
+					if (p - s < 32) { tcGrowPreTd(tcPreTdCount + 1); tcCopy(tcPreTdNames[tcPreTdCount], s, p); tcPreTdCount++; }
 					found = 1;
 				}
 			}
@@ -11434,17 +12716,16 @@ static void tcParseEnumBody(const char* start, const char* end) {
 		   REMEMBERED and the entry written afterwards: before, the value already
 		   stood in the table before the "=" had even been read. */
 		if (p < end && *p == '=') {
-			int neg = 0; int32_t v = 0; int digits = 0;
+			/* An integer constant expression (C89 3.5.2.2): hexadecimal and character
+			   constants, operators, earlier enum constants and sizeof work as well. */
+			int32_t v;
 			p++;
-			while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
-			if (p < end && *p == '-') { neg = 1; p++; }
-			while (p < end && *p >= '0' && *p <= '9') { v = v * 10 + (*p++ - '0'); digits = 1; }
-			if (!digits) { tcErrAt(ns); fprintf(stderr, "enum constant value must be a number\n"); actionErrors++; return; }
-			value = neg ? -v : v;
+			if (!tcConstValue(&p, end, &v, 0, "enum value")) return;
+			value = v;
 			while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		}
-		if (tcEnumConstCount >= MAX_ENUM_CONSTANTS) { tcErrAt(start); fprintf(stderr, "too many enum constants\n"); actionErrors++; }
-		else if (tcLookupEnumConst(ns, ne) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate enum constant\n"); actionErrors++; }
+		tcGrowEnumConsts(tcEnumConstCount + 1);
+		if (tcLookupEnumConst(ns, ne) >= 0) { tcErrAt(start); fprintf(stderr, "duplicate enum constant\n"); actionErrors++; }
 		else {
 			tcCopy(tcEnumConstNames[tcEnumConstCount], ns, ne);
 			tcEnumConstValues[tcEnumConstCount] = value;
@@ -11469,8 +12750,8 @@ void tc_enumdecl(const char* start, const char* end) {
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	nameStart = p; nameEnd = tcWordEnd(p, end);
 	if (nameEnd > nameStart) {
-		if (tcEnumTypeCount < MAX_ENUM_TYPES) tcCopy(tcEnumTypeNames[tcEnumTypeCount++], nameStart, nameEnd);
-		else { tcErrAt(start); fprintf(stderr, "too many enum types\n"); actionErrors++; }
+		tcGrowEnumTypes(tcEnumTypeCount + 1);
+		tcCopy(tcEnumTypeNames[tcEnumTypeCount++], nameStart, nameEnd);
 	}
 	tcParseEnumBody(p, end);
 }
@@ -11483,10 +12764,12 @@ void tc_enumdecl(const char* start, const char* end) {
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 void tc_sizeofstring(const char* start, const char* end) {
-	unsigned char bytes[256];
+	unsigned char* bytes;
 	int length;
+	int cap = (int)(end - start) + 1;
 	/* C counts the terminating null byte, after concatenating adjacent literals. */
-	length = tcDecodeStringLit(start, end, bytes, 256);
+	bytes = tcGrowBytes(&tcStrBufMem, &tcStrBufCap, cap);
+	length = bytes ? tcDecodeStringLit(start, end, bytes, cap) : 0;
 	printf("PUSH %d\n", length + 1);
 	tcTypePush(tcMakeType('i', 0));
 }
@@ -11503,7 +12786,6 @@ void tc_sizeof(const char* start, const char* end) {
 	int sizeN = 0;   /* pointer part of the size, see tcEmitNum */
 	const char* q;
 	int ptrs;
-	tc_type(start, end);
 	/* COUNT THE POINTER LEVEL HERE ITSELF. tc_type sets tcCurrentType ANEW
 	   (TC_SET_CURRENT) and thus erases what tc_pointerdecl has already counted
 	   for the same span -- the action at pointerDecl runs BEFORE this one,
@@ -11516,6 +12798,15 @@ void tc_sizeof(const char* start, const char* end) {
 	   Additive, so that a pointer-valued typedef with further stars
 	   (sizeof(TCPtr *)) counts correctly -- the same counting loop as in
 	   tc_pointerdecl. */
+	/* "sizeof(const char *)" (KNOWN_BUGS 21): a qualifier has no effect on the size */
+	for (;;) {
+		const char* s0 = tcSkipWs(start, end);
+		if (tcKwAt(s0, end, "const")) start = s0 + 5;
+		else if (tcKwAt(s0, end, "volatile")) start = s0 + 8;
+		else break;
+	}
+	start = tcSkipWs(start, end);
+	tc_type(start, end);
 	ptrs = 0;
 	for (q = start; q < end; q++) if (*q == '*') ptrs++;
 	while (ptrs > 0 && tcCurrentType.pointers < 255) {
@@ -11535,9 +12826,75 @@ void tc_sizeof(const char* start, const char* end) {
 	} else if (TC_IS_CHAR(tcCurrentType.base) || tcCurrentType.base == 'b' || tcCurrentType.base == 'B') size = 1;
 	else if (TC_IS_SHORT(tcCurrentType.base)) size = 2;
 	else if (tcCurrentType.base == 'd') size = 8;
-	else if (tcCurrentType.base == 'q') size = 8;
+	else if (TC_IS_QUAD(tcCurrentType.base)) size = 8;
 	else size = 4;
 	{ printf("PUSH "); tcEmitNum(size, sizeN); printf("\n"); }
+	tcTypePush(tcMakeType('i', 0));
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_offsetof
+ * Description: ACTION routine, called after the grammar rule offsetofExpr has been recognized.
+ *              "offsetof(type, a.b)" (KNOWN_BUGS 18): the byte offset of the member as the
+ *              constant k+nP, through embedded structures for a chain.
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tc_offsetof(const char* start, const char* end) {
+	const char* p = start;
+	const char* comma;
+	const char* ts;
+	const char* ns;
+	const char* ne;
+	TCType saved = tcCurrentType;
+	TCType t;
+	int sid;
+	int fi;
+	int k = 0;
+	int n = 0;
+	while (p < end && *p != '(') p++;
+	ts = tcSkipWs(p + 1, end);
+	comma = ts;
+	while (comma < end && *comma != ',') comma++;
+	ne = comma;
+	while (ne > ts && (ne[-1] == ' ' || ne[-1] == '\t' || ne[-1] == '\n' || ne[-1] == '\r')) ne--;
+	tc_type(ts, ne);
+	t = tcCurrentType;
+	tcCurrentType = saved;
+	if (t.pointers || t.base != 's') {
+		tcErrAt(start); fprintf(stderr, "offsetof needs a struct or union type\n"); actionErrors++;
+		tcTypePush(tcBadType()); return;
+	}
+	sid = t.structId - 1;
+	p = comma + 1;
+	for (;;) {
+		ns = tcSkipWs(p, end);
+		ne = tcWordEnd(ns, end);
+		fi = tcLookupStructField(sid, ns, ne);
+		if (fi < 0) {
+			tcErrAt(start); fprintf(stderr, "unknown struct field '%.*s' in offsetof\n", (int)(ne - ns), ns); actionErrors++;
+			tcTypePush(tcBadType()); return;
+		}
+		if (tcStructFieldBitWidth[sid][fi] > 0) {
+			tcErrAt(start); fprintf(stderr, "offsetof of a bit field\n"); actionErrors++;
+			tcTypePush(tcBadType()); return;
+		}
+		k += tcStructFieldOffsetK[sid][fi];
+		n += tcStructFieldOffsetN[sid][fi];
+		p = tcSkipWs(ne, end);
+		if (p >= end || *p != '.') break;
+		t = tcStructFieldTypes[sid][fi];
+		if (t.pointers || t.base != 's' || tcStructFieldArrayLen[sid][fi] != 0) {
+			tcErrAt(start); fprintf(stderr, "'.' in offsetof needs an embedded struct\n"); actionErrors++;
+			tcTypePush(tcBadType()); return;
+		}
+		sid = t.structId - 1;
+		p++;
+	}
+	printf("PUSH ");
+	tcEmitNum(k, n);
+	printf("\n");
 	tcTypePush(tcMakeType('i', 0));
 }
 
@@ -11577,7 +12934,7 @@ void tc_sizeofvar(const char* start, const char* end) {
 		   returned 4 instead of 8, without any diagnostic -- the same class of
 		   error this project looks for at exactly this spot. Fixed along the
 		   way, since 'q' needs exactly the same addition. */
-		else if (tdBase == 'd' || tdBase == 'q') tdSize = 8;
+		else if (tdBase == 'd' || TC_IS_QUAD(tdBase)) tdSize = 8;
 		else tdSize = 4;
 		{ printf("PUSH "); tcEmitNum(tdSize, tdSizeN); printf("\n"); }
 		tcTypePush(tcMakeType('i', 0));
@@ -11600,7 +12957,7 @@ void tc_sizeofvar(const char* start, const char* end) {
 		size = (count > 0 ? count : 1) * tcStructByteSizeK[t.structId - 1];
 		sizeN = (count > 0 ? count : 1) * tcStructByteSizeN[t.structId - 1];
 	} else {
-		int elemSize = (TC_IS_CHAR(t.base) || t.base == 'b' || t.base == 'B') ? 1 : TC_IS_SHORT(t.base) ? 2 : (t.base == 'd' || t.base == 'q') ? 8 : 4;
+		int elemSize = (TC_IS_CHAR(t.base) || t.base == 'b' || t.base == 'B') ? 1 : TC_IS_SHORT(t.base) ? 2 : (t.base == 'd' || TC_IS_QUAD(t.base)) ? 8 : 4;
 		size = count > 0 ? count * elemSize : elemSize;
 	}
 	{ printf("PUSH "); tcEmitNum(size, sizeN); printf("\n"); }
@@ -11855,6 +13212,347 @@ void tc_switchend(const char* start, const char* end) {
 	tcCtrlDepth--;
 }
 
+/* C99 COMPOUND LITERALS WITH RUN-TIME VALUES (2026-12-08). Since 2026-12-07 the initializer list
+   of a compound literal was read as raw text (tcInitList) and could only hold constants;
+   "(struct S){ .x = i + 1 }" was reported. Now every item is an ordinary expression: its code is
+   emitted where it stands, its value converted to the type of its field or element at once
+   (tc_clititem), and the literal itself is built at the end (tc_compoundlit): the buffer is
+   cleared, then the values are taken off the IR stack from the last one on and stored. The type
+   of the literal is read when it is complete (tc_clittype); a frame per literal keeps nested
+   literals apart. */
+#define TC_CLIT_DEPTH 8
+#define TC_CLIT_ITEMS 128
+static int tcClitDepth = 0;
+static TCType tcClitTarget[TC_CLIT_DEPTH];
+static int tcClitIsArray[TC_CLIT_DEPTH];
+static int tcClitEmptyDim[TC_CLIT_DEPTH];
+static int tcClitArrLen[TC_CLIT_DEPTH];
+static int tcClitNext[TC_CLIT_DEPTH];      /* position of the next item without designator */
+static int tcClitMax[TC_CLIT_DEPTH];       /* highest position + 1 */
+static int tcClitCount[TC_CLIT_DEPTH];     /* number of items */
+static int tcClitBad[TC_CLIT_DEPTH];       /* an error was reported */
+static short tcClitPos[TC_CLIT_DEPTH][TC_CLIT_ITEMS];
+static int tcClitTmpI = 0, tcClitTmpP = 0, tcClitTmpD = 0, tcClitTmpQ = 0;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcEmitClitZero
+ * Description: Clear the buffer of a struct compound literal (C99 6.7.8: members without an
+ *              initializer are zero). A pointer-free size up to 64 bytes is cleared unrolled in
+ *              4-byte steps, a larger or target-dependent size (k+nP) with a runtime byte loop.
+ * Parameter:   int slot                              local slot of the buffer
+ *              int k                                 pointer-free size part in bytes
+ *              int n                                 number of pointer sizes in the size
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcEmitClitZero(int slot, int k, int n) {
+	int off;
+	int top;
+	int done;
+	if (n == 0 && k <= 64) {
+		for (off = 0; off + 4 <= k; off += 4)
+			printf("PUSH %d\nPUSHADDR L %d\nIPADD c\nPUSH 0\nSTOREIND i\n", off, slot);
+		for (; off < k; off++)
+			printf("PUSH %d\nPUSHADDR L %d\nIPADD c\nPUSH 0\nSTOREIND c\n", off, slot);
+		return;
+	}
+	tcDeclStructCopyScratch();
+	top = tcNextLabel++;
+	done = tcNextLabel++;
+	printf("PUSH 0\nSTOREG __structCopyIdx\n");
+	printf("LABEL L%d\n", top);
+	printf("LOADG __structCopyIdx\nPUSH ");
+	tcEmitNum(k, n);
+	printf("\nCMPLT\nJZ L%d\n", done);
+	printf("LOADG __structCopyIdx\nPUSHADDR L %d\nIPADD c\nPUSH 0\nSTOREIND c\n", slot);
+	printf("LOADG __structCopyIdx\nPUSH 1\nADD\nSTOREG __structCopyIdx\n");
+	printf("JMP L%d\nLABEL L%d\n", top, done);
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcClitStash
+ * Description: Take the value of type t off the IR stack into a scratch global of this object
+ *              (file-static); tcClitUnstash puts it back. In between only an address is computed.
+ * Parameter:   TCType t                              type of the value
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcClitStash(TCType t) {
+	if (tcIsDouble(t)) {
+		if (!tcClitTmpD) { printf("GARRAY __clitTmpD d 1 1\n"); tcClitTmpD = 1; }
+		printf("STOREGD __clitTmpD\n");
+	} else if (tcIsLongLong(t)) {
+		if (!tcClitTmpQ) { printf("GARRAY __clitTmpQ q 1 1\n"); tcClitTmpQ = 1; }
+		printf("STOREGQ __clitTmpQ\n");
+	} else if (tcIsPointer(t) || tcIsFnPtr(t)) {
+		if (!tcClitTmpP) { printf("GLOBAL __clitTmpP 0 p 1\n"); tcClitTmpP = 1; }
+		printf("STOREGP __clitTmpP\n");
+	} else {
+		if (!tcClitTmpI) { printf("GLOBAL __clitTmpI 0 i 1\n"); tcClitTmpI = 1; }
+		printf("STOREG __clitTmpI\n");
+	}
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcClitUnstash
+ * Description: Push the value stashed by tcClitStash again.
+ * Parameter:   TCType t                              type of the value
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcClitUnstash(TCType t) {
+	if (tcIsDouble(t)) printf("LOADGD __clitTmpD\n");
+	else if (tcIsLongLong(t)) printf("LOADGQ __clitTmpQ\n");
+	else if (tcIsPointer(t) || tcIsFnPtr(t)) printf("LOADGP __clitTmpP\n");
+	else printf("LOADG __clitTmpI\n");
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcClitZeroValue
+ * Description: Push the zero of type t (8 bytes for double and long long).
+ * Parameter:   TCType t                              type
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcClitZeroValue(TCType t) {
+	if (tcIsDouble(t)) printf("PUSHD 0 0\n");
+	else if (tcIsLongLong(t)) printf("PUSHQ 0 0\n");
+	else printf("PUSH 0\n");
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcClitFail
+ * Description: Report an error in the current compound literal.
+ * Parameter:   const char* at                        position for the message
+ *              const char* text                      message
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcClitFail(const char* at, const char* text) {
+	actionErrors++; tcErrAt(at); fprintf(stderr, "%s\n", text);
+	if (tcClitDepth > 0) tcClitBad[tcClitDepth - 1] = 1;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_clittype
+ * Description: ACTION routine, called after the grammar rule compoundLitType has been recognized:
+ *              read the type of the literal ("struct P", "int[]", "int[5]", "const char *[]")
+ *              and open a frame for its items.
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tc_clittype(const char* start, const char* end) {
+	const char* brk;
+	const char* ts;
+	const char* q;
+	TCType savedType = tcCurrentType;
+	int f;
+	if (tcClitDepth >= TC_CLIT_DEPTH) { actionErrors++; tcErrAt(start); fprintf(stderr, "compound literals nested too deep\n"); tcClitDepth++; return; }
+	f = tcClitDepth++;
+	tcClitIsArray[f] = 0; tcClitEmptyDim[f] = 0; tcClitArrLen[f] = 0;
+	tcClitNext[f] = 0; tcClitMax[f] = 0; tcClitCount[f] = 0; tcClitBad[f] = 0;
+	brk = start;
+	while (brk < end && *brk != '[') brk++;
+	if (brk < end) {
+		const char* bp = tcSkipWs(brk + 1, end);
+		tcClitIsArray[f] = 1;
+		if (bp < end && *bp == ']') tcClitEmptyDim[f] = 1;
+		else {
+			tcClitArrLen[f] = tcConstArrayLen(&bp, end);
+			bp = tcSkipWs(bp, end);
+			if (bp >= end || *bp != ']' || tcClitArrLen[f] <= 0) tcClitFail(start, "bad array size in compound literal");
+		}
+	}
+	ts = tcSkipWs(start, brk);
+	for (;;) {
+		if (tcKwAt(ts, brk, "const")) ts = tcSkipWs(ts + 5, brk);
+		else if (tcKwAt(ts, brk, "volatile")) ts = tcSkipWs(ts + 8, brk);
+		else break;
+	}
+	tc_type(ts, brk);
+	for (q = ts; q < brk; q++) if (*q == '*') tcCurrentType = tcPointerTo(tcCurrentType);
+	tcClitTarget[f] = tcCurrentType;
+	tcCurrentType = savedType;
+	if (tcClitIsArray[f] && !tcClitTarget[f].pointers && tcClitTarget[f].base == 's')
+		tcClitFail(start, "array of structs compound literal is not supported in this version");
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcClitItemType
+ * Description: Type of position pos of the literal in frame f, or a bad type after a message.
+ * Parameter:   int f                                 frame
+ *              int pos                               position
+ *              const char* at                        position for a message
+ * Return:      TCType                                field or element type
+ *-------------------------------------------------------------------------------------------------*/
+static TCType tcClitItemType(int f, int pos, const char* at) {
+	TCType t = tcClitTarget[f];
+	if (tcClitIsArray[f]) {
+		if (!tcClitEmptyDim[f] && pos >= tcClitArrLen[f]) {
+			actionErrors++; tcErrAt(at); fprintf(stderr, "too many values in array compound literal (array holds %d)\n", tcClitArrLen[f]);
+			tcClitBad[f] = 1; return tcBadType();
+		}
+		return t;
+	}
+	if (!t.pointers && t.base == 's') {
+		int sid = t.structId - 1;
+		TCType ft;
+		if (sid < 0 || sid >= tcStructCount) { tcClitFail(at, "compound literal for an unknown struct type"); return tcBadType(); }
+		if (pos >= tcStructFieldCount[sid]) {
+			actionErrors++; tcErrAt(at); fprintf(stderr, "too many values in struct initializer (struct has %d fields)\n", tcStructFieldCount[sid]);
+			tcClitBad[f] = 1; return tcBadType();
+		}
+		ft = tcStructFieldTypes[sid][pos];
+		if (!ft.pointers && ft.base == 's') { tcClitFail(at, "struct field in an initializer list is not supported in this version"); return tcBadType(); }
+		if (tcStructFieldArrayLen[sid][pos] != 0) { tcClitFail(at, "array field in an initializer list is not supported in this version"); return tcBadType(); }
+		return ft;
+	}
+	if (pos > 0) { tcClitFail(at, "too many values in scalar compound literal"); return tcBadType(); }
+	return t;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_clititem
+ * Description: ACTION routine, called after the grammar rule clitItem has been recognized: the
+ *              value lies on the stack; find its position (".field =", "[i] =" or the next one),
+ *              convert it to the type of that position and record the position.
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tc_clititem(const char* start, const char* end) {
+	const char* p = tcSkipWs(start, end);
+	TCType got = tcTypePop();
+	TCType want;
+	int f = tcClitDepth - 1;
+	int pos;
+	if (f < 0 || f >= TC_CLIT_DEPTH) return;
+	pos = tcClitNext[f];
+	if (*p == '.') {
+		const char* ns = tcSkipWs(p + 1, end);
+		const char* ne = tcWordEnd(ns, end);
+		TCType t = tcClitTarget[f];
+		if (tcClitIsArray[f] || t.pointers || t.base != 's') { tcClitFail(start, "field designator in non-struct initializer"); return; }
+		pos = tcLookupStructField(t.structId - 1, ns, ne);
+		if (pos < 0) { tcClitFail(start, "unknown field in struct initializer"); return; }
+	} else if (*p == '[') {
+		const char* ip = p + 1;
+		if (!tcClitIsArray[f]) { tcClitFail(start, "array designator in struct initializer"); return; }
+		pos = tcConstArrayLen(&ip, end);
+		if (pos < 0) { tcClitFail(start, "bad array designator"); return; }
+	}
+	want = tcClitItemType(f, pos, start);
+	if (!want.pointers && want.base == '?') return;
+	got = tcCoerceToTarget(want, got);
+	if (!tcCompatible(want, got)) { tcTypeError("initializer", want, got); tcClitBad[f] = 1; return; }
+	if (tcClitCount[f] >= TC_CLIT_ITEMS) { tcClitFail(start, "too many values in a compound literal"); return; }
+	tcClitPos[f][tcClitCount[f]++] = (short)pos;
+	tcClitNext[f] = pos + 1;
+	if (pos + 1 > tcClitMax[f]) tcClitMax[f] = pos + 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_clitnested
+ * Description: ACTION routine, called after the grammar rule clitNested has been recognized: a
+ *              braced list as an item is not supported.
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tc_clitnested(const char* start, const char* end) {
+	(void)end;
+	tcClitFail(start, "nested initializer list is not supported in compound literal in this version");
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_compoundlit
+ * Description: ACTION routine, called after the grammar rule compoundLit has been recognized. The
+ *              item values lie on the IR stack, the last one on top. A scalar keeps its value; a
+ *              structure or array gets an anonymous local LARRAY slot that is cleared and then
+ *              filled from the last item to the first; its address is the value of the literal.
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tc_compoundlit(const char* start, const char* end) {
+	int f;
+	int k;
+	int slot;
+	TCType t;
+	(void)end;
+	if (tcClitDepth <= 0) { tcTypePush(tcBadType()); return; }
+	f = --tcClitDepth;
+	if (f >= TC_CLIT_DEPTH) { tcTypePush(tcBadType()); return; }
+	t = tcClitTarget[f];
+	if (tcClitBad[f]) { tcTypePush(tcBadType()); return; }
+	if (!tcClitIsArray[f] && (t.pointers || t.base != 's')) {
+		/* scalar or pointer: the value of the single item is the value of the literal */
+		if (tcClitCount[f] == 0) tcClitZeroValue(t);
+		tcTypePush(t);
+		return;
+	}
+	tcGrowLocals(tcLocalCount + 1);
+	slot = tcLocalCount++;
+	sprintf(tcNames[slot], "__clit_%d", slot);
+	tcLocalTypes[slot] = t;
+	tcLocalArrayNDims[slot] = 1;
+	tcLocalConst[slot] = 0;
+	tcLocalDead[slot] = 0;
+	tcLocalStructByAddr[slot] = 0;
+	if (tcClitIsArray[f]) {
+		int len = tcClitEmptyDim[f] ? tcClitMax[f] : tcClitArrLen[f];
+		char tag = tcTypeTag(t);
+		int i;
+		if (len <= 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "empty unsized array compound literal is invalid\n"); tcTypePush(tcBadType()); return; }
+		tcLocalArrayLen[slot] = len;
+		printf("LARRAY %d %c %d\n", slot, tag, len);
+		for (i = 0; i < len; i++) { printf("PUSH %d\n", i); tcClitZeroValue(t); printf("STOREIDX L %d %c\n", slot, tag); }
+		for (k = tcClitCount[f] - 1; k >= 0; k--) {
+			tcClitStash(t);
+			printf("PUSH %d\n", tcClitPos[f][k]);
+			tcClitUnstash(t);
+			printf("STOREIDX L %d %c\n", slot, tag);
+		}
+		printf("PUSHADDR L %d\n", slot);
+		tcTypePush(tcPointerTo(t));
+		return;
+	}
+	{
+		int sid = t.structId - 1;
+		tcLocalArrayLen[slot] = 0;
+		printf("LARRAY %d c ", slot);
+		tcEmitStructBufSize(sid);
+		printf("\n");
+		/* the whole buffer is cleared first: omitted members are zero (also array and struct
+		   members), and a union keeps the member given (only given members are stored) */
+		tcEmitClitZero(slot, tcStructByteSizeK[sid], tcStructByteSizeN[sid]);
+		for (k = tcClitCount[f] - 1; k >= 0; k--) {
+			int fi = tcClitPos[f][k];
+			TCType ft = tcStructFieldTypes[sid][fi];
+			tcClitStash(ft);
+			printf("PUSH "); tcEmitFieldOffset(sid, fi); printf("\n");
+			printf("PUSHADDR L %d\nIPADD c\n", slot);
+			tcClitUnstash(ft);
+			if (tcStructFieldBitWidth[sid][fi] > 0)
+				printf("BFSTORE %d %d %d\n", tcStructFieldBitOffset[sid][fi], tcStructFieldBitWidth[sid][fi], ft.base == 'i' ? 1 : 0);
+			else printf("STOREIND %c\n", tcTypeTag(ft));
+		}
+		printf("PUSHADDR L %d\n", slot);
+		tcTypePush(t);
+	}
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tc_compoundlitaddr
+ * Description: ACTION routine, called after the grammar rule compoundLitAddr ("&" compoundLit).
+ *              For a struct compound literal, its address is already on the runtime stack from
+ *              tc_compoundlit; promotes the expression type to pointer-to-struct.
+ * Parameter:   const char* start                     start of the matched text
+ *              const char* end                       end of the matched text
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void tc_compoundlitaddr(const char* start, const char* end) {
+	TCType t = tcTypePop();
+	(void)end;
+	if (!t.pointers && t.base == 's') {
+		tcTypePush(tcPointerTo(t));
+		return;
+	}
+	actionErrors++;
+	tcErrAt(start);
+	fprintf(stderr, "address of non-struct compound literal is not supported in this version\n");
+	tcTypePush(tcBadType());
+}
+
 /*-------------------------------------------------------------------------------------------------
  * Function:    tc_castcapture
  * Description: ACTION routine, called after the grammar rule castType has been recognized.
@@ -11970,14 +13668,14 @@ void tc_cast(const char* start, const char* end) {
 	   the existing D2I/I2D lines, otherwise those further down would wrongly
 	   take effect in addition. */
 	if (tcIsDouble(src) && tcIsLongLong(target)) {
-		printf("D2Q\n");
+		printf("%s\n", tcIsULL(target) ? "D2UQ" : "D2Q");
 	} else if (tcIsLongLong(src) && tcIsDouble(target)) {
-		printf("Q2D\n");
+		printf("%s\n", tcIsULL(src) ? "UQ2D" : "Q2D");
 	} else {
-		if (tcIsDouble(src) && !tcIsDouble(target)) printf("D2I\n");
-		if (!tcIsDouble(src) && tcIsDouble(target)) printf("I2D\n");
+		if (tcIsDouble(src) && !tcIsDouble(target)) tcEmitFromDouble(target);
+		if (!tcIsDouble(src) && tcIsDouble(target)) tcEmitToDouble(src, 0);
 		if (tcIsLongLong(src) && !tcIsLongLong(target)) printf("Q2I\n");
-		if (!tcIsLongLong(src) && tcIsLongLong(target)) printf("I2Q\n");
+		if (!tcIsLongLong(src) && tcIsLongLong(target)) printf("%s\n", tcWidenQ(src, 0));
 	}
 	/* REAL BUG FOUND + FIXED (2026-09-01, documented by the diff of 3c37198):
 	   there the guard was just tcIsInteger(target) -- and tcIsInteger()
@@ -12249,147 +13947,156 @@ static void actionLogDispatch(int id, const char* start, const char* end) {
 	if (id == 47) { tc_unionbegin(start, end); return; }
 	if (id == 48) { tc_structbegin(start, end); return; }
 	if (id == 49) { tc_fieldconstend(start, end); return; }
-	if (id == 50) { tc_fieldconst(start, end); return; }
-	if (id == 51) { tc_structfield(start, end); return; }
-	if (id == 53) { tc_bitfield(start, end); return; }
-	if (id == 57) { tc_typedefarray(start, end); return; }
-	if (id == 58) { tc_fnptrtypedef(start, end); return; }
-	if (id == 60) { tc_fnptrbegin(start, end); return; }
-	if (id == 63) { tc_anonenum(start, end); return; }
-	if (id == 68) { tc_anonstructbegin(start, end); return; }
-	if (id == 71) { tc_anonunionbegin(start, end); return; }
-	if (id == 72) { tc_typedeftarget(start, end); return; }
-	if (id == 74) { tc_externglobaldecl(start, end); return; }
-	if (id == 75) { tc_globalend(start, end); return; }
-	if (id == 77) { tc_const(start, end); return; }
-	if (id == 79) { tc_static(start, end); return; }
-	if (id == 99) { tc_funcend(start, end); return; }
-	if (id == 101) { tc_funcbodybegin(start, end); return; }
-	if (id == 102) { tc_funcdeclend(start, end); return; }
-	if (id == 103) { tc_funcbegin(start, end); return; }
-	if (id == 110) { tc_krend(start, end); return; }
-	if (id == 111) { tc_kropen(start, end); return; }
-	if (id == 112) { tc_krname(start, end); return; }
-	if (id == 115) { tc_krdeclname(start, end); return; }
-	if (id == 116) { tc_krarray(start, end); return; }
-	if (id == 120) { tc_funcellipsis(start, end); return; }
-	if (id == 121) { tc_paramend(start, end); return; }
-	if (id == 122) { tc_ptrarrayparam(start, end); return; }
-	if (id == 123) { tc_fnptrparam(start, end); return; }
-	if (id == 125) { tc_param(start, end); return; }
-	if (id == 128) { tc_blockend(start, end); return; }
-	if (id == 129) { tc_blockopen(start, end); return; }
-	if (id == 132) { tc_fnptrvar(start, end); return; }
-	if (id == 134) { tc_staticlocal(start, end); return; }
-	if (id == 135) { tc_staticlocalname(start, end); return; }
-	if (id == 139) { tc_staticruntimeinit(start, end); return; }
-	if (id == 140) { tc_switchend(start, end); return; }
-	if (id == 141) { tc_switchbegin(start, end); return; }
-	if (id == 142) { tc_switchcond(start, end); return; }
-	if (id == 144) { tc_casegroup_end(start, end); return; }
-	if (id == 145) { tc_caselabelrun_end(start, end); return; }
-	if (id == 146) { tc_caselabel(start, end); return; }
-	if (id == 153) { tc_defaultlabel(start, end); return; }
-	if (id == 158) { tc_ptrarraydecl(start, end); return; }
-	if (id == 159) { tc_localdecl(start, end); return; }
-	if (id == 160) { tc_varinit(start, end); return; }
-	if (id == 161) { tc_arrayinitstring(start, end); return; }
-	if (id == 173) { tc_assign(start, end); return; }
-	if (id == 174) { tc_chainassign(start, end); return; }
-	if (id == 175) { tc_assignop(start, end); return; }
-	if (id == 176) { tc_callstmt(start, end); return; }
-	if (id == 179) { tc_vaend(start, end); return; }
-	if (id == 180) { tc_vaap(start, end); return; }
-	if (id == 181) { tc_vastart(start, end); return; }
-	if (id == 182) { tc_vaargend(start, end); return; }
-	if (id == 184) { tc_voidcast(start, end); return; }
-	if (id == 186) { tc_return(start, end); return; }
-	if (id == 187) { tc_retval(start, end); return; }
-	if (id == 188) { tc_ifend(start, end); return; }
-	if (id == 189) { tc_ifbegin(start, end); return; }
-	if (id == 191) { tc_ifcond(start, end); return; }
-	if (id == 192) { tc_thenend(start, end); return; }
-	if (id == 194) { tc_whileend(start, end); return; }
-	if (id == 195) { tc_whilebegin(start, end); return; }
-	if (id == 196) { tc_whilecond(start, end); return; }
-	if (id == 198) { tc_forend(start, end); return; }
-	if (id == 199) { tc_forbegin(start, end); return; }
-	if (id == 200) { tc_forsep1(start, end); return; }
-	if (id == 201) { tc_forsep2(start, end); return; }
-	if (id == 202) { tc_forclose(start, end); return; }
-	if (id == 205) { tc_forstep(start, end); return; }
-	if (id == 207) { tc_forcond(start, end); return; }
-	if (id == 209) { tc_forstep(start, end); return; }
-	if (id == 211) { tc_doend(start, end); return; }
-	if (id == 212) { tc_dobegin(start, end); return; }
-	if (id == 213) { tc_dowhiletok(start, end); return; }
-	if (id == 214) { tc_docond(start, end); return; }
-	if (id == 217) { tc_break(start, end); return; }
-	if (id == 218) { tc_continue(start, end); return; }
-	if (id == 219) { tc_goto(start, end); return; }
-	if (id == 220) { tc_label(start, end); return; }
-	if (id == 222) { tc_ternaryend(start, end); return; }
-	if (id == 223) { tc_parenbegin(start, end); return; }
-	if (id == 224) { tc_parenend(start, end); return; }
-	if (id == 225) { tc_commaend(start, end); return; }
-	if (id == 226) { tc_commadrop(start, end); return; }
-	if (id == 228) { tc_commaassign(start, end); return; }
-	if (id == 229) { tc_commavalue(start, end); return; }
-	if (id == 230) { tc_ternarybegin(start, end); return; }
-	if (id == 232) { tc_ternarymiddle(start, end); return; }
-	if (id == 234) { tc_logicorend(start, end); return; }
-	if (id == 235) { tc_logicorop(start, end); return; }
-	if (id == 236) { tc_logicandend(start, end); return; }
-	if (id == 237) { tc_logicandop(start, end); return; }
-	if (id == 238) { tc_bitorend(start, end); return; }
-	if (id == 239) { tc_bitorop(start, end); return; }
-	if (id == 240) { tc_bitxorend(start, end); return; }
-	if (id == 241) { tc_bitxorop(start, end); return; }
-	if (id == 242) { tc_bitandend(start, end); return; }
-	if (id == 243) { tc_bitandop(start, end); return; }
-	if (id == 244) { tc_expr(start, end); return; }
-	if (id == 246) { tc_shiftrhs(start, end); return; }
-	if (id == 247) { tc_shiftop(start, end); return; }
-	if (id == 248) { tc_relop(start, end); return; }
-	if (id == 250) { tc_addop(start, end); return; }
-	if (id == 251) { tc_term(start, end); return; }
-	if (id == 252) { tc_mulop(start, end); return; }
-	if (id == 253) { tc_factor(start, end); return; }
-	if (id == 254) { tc_postfixindex(start, end); return; }
-	if (id == 255) { tc_string(start, end); return; }
-	if (id == 259) { tc_charlit(start, end); return; }
-	if (id == 269) { tc_neg(start, end); return; }
-	if (id == 270) { tc_pos(start, end); return; }
-	if (id == 271) { tc_addressref(start, end); return; }
-	if (id == 274) { tc_sizeofpostfix(start, end); return; }
-	if (id == 276) { tc_sizeof(start, end); return; }
-	if (id == 278) { tc_sizeofvar(start, end); return; }
-	if (id == 279) { tc_sizeofstring(start, end); return; }
-	if (id == 280) { tc_cast(start, end); return; }
-	if (id == 281) { tc_castcapture(start, end); return; }
-	if (id == 284) { tc_preincdec(start, end); return; }
-	if (id == 285) { tc_postincdec(start, end); return; }
-	if (id == 290) { tc_incdecstmt(start, end); return; }
-	if (id == 291) { tc_derefref(start, end); return; }
-	if (id == 292) { tc_call(start, end); return; }
-	if (id == 293) { tc_callmember(start, end); return; }
-	if (id == 294) { tc_indcall(start, end); return; }
-	if (id == 295) { tc_indcallbegin(start, end); return; }
-	if (id == 297) { tc_arg(start, end); return; }
-	if (id == 299) { tc_target(start, end); return; }
-	if (id == 300) { tc_indirecttarget(start, end); return; }
-	if (id == 301) { tc_varref(start, end); return; }
-	if (id == 302) { tc_arg(start, end); return; }
-	if (id == 303) { tc_callname(start, end); return; }
-	if (id == 305) { tc_defname(start, end); return; }
-	if (id == 307) { tc_local(start, end); return; }
-	if (id == 309) { tc_callname(start, end); return; }
-	if (id == 310) { tc_type(start, end); return; }
-	if (id == 312) { tc_longlong(start, end); return; }
-	if (id == 317) { tc_pointerdecl(start, end); return; }
-	if (id == 321) { tc_number(start, end); return; }
-	if (id == 323) { tc_number(start, end); return; }
-	if (id == 329) { tc_floatlit(start, end); return; }
+	if (id == 50) { tc_fnptrfield(start, end); return; }
+	if (id == 52) { tc_fieldconst(start, end); return; }
+	if (id == 53) { tc_structfield(start, end); return; }
+	if (id == 55) { tc_bitfield(start, end); return; }
+	if (id == 59) { tc_typedefarray(start, end); return; }
+	if (id == 60) { tc_fnptrtypedef(start, end); return; }
+	if (id == 62) { tc_fnptrbegin(start, end); return; }
+	if (id == 65) { tc_anonenum(start, end); return; }
+	if (id == 70) { tc_anonstructbegin(start, end); return; }
+	if (id == 73) { tc_anonunionbegin(start, end); return; }
+	if (id == 74) { tc_typedeftarget(start, end); return; }
+	if (id == 76) { tc_fnptrglobal(start, end); return; }
+	if (id == 78) { tc_externglobaldecl(start, end); return; }
+	if (id == 79) { tc_globalend(start, end); return; }
+	if (id == 82) { tc_const(start, end); return; }
+	if (id == 84) { tc_static(start, end); return; }
+	if (id == 105) { tc_funcend(start, end); return; }
+	if (id == 107) { tc_funcbodybegin(start, end); return; }
+	if (id == 108) { tc_funcdeclend(start, end); return; }
+	if (id == 109) { tc_funcbegin(start, end); return; }
+	if (id == 116) { tc_krend(start, end); return; }
+	if (id == 117) { tc_kropen(start, end); return; }
+	if (id == 118) { tc_krname(start, end); return; }
+	if (id == 121) { tc_krdeclname(start, end); return; }
+	if (id == 122) { tc_krarray(start, end); return; }
+	if (id == 126) { tc_funcellipsis(start, end); return; }
+	if (id == 127) { tc_paramend(start, end); return; }
+	if (id == 128) { tc_ptrarrayparam(start, end); return; }
+	if (id == 129) { tc_fnptrparam(start, end); return; }
+	if (id == 131) { tc_param(start, end); return; }
+	if (id == 134) { tc_blockend(start, end); return; }
+	if (id == 135) { tc_blockopen(start, end); return; }
+	if (id == 138) { tc_fnptrvar(start, end); return; }
+	if (id == 140) { tc_staticlocal(start, end); return; }
+	if (id == 141) { tc_staticlocalname(start, end); return; }
+	if (id == 145) { tc_staticruntimeinit(start, end); return; }
+	if (id == 146) { tc_switchend(start, end); return; }
+	if (id == 147) { tc_switchbegin(start, end); return; }
+	if (id == 148) { tc_switchcond(start, end); return; }
+	if (id == 150) { tc_casegroup_end(start, end); return; }
+	if (id == 151) { tc_caselabelrun_end(start, end); return; }
+	if (id == 152) { tc_caselabel(start, end); return; }
+	if (id == 159) { tc_defaultlabel(start, end); return; }
+	if (id == 164) { tc_ptrarraydecl(start, end); return; }
+	if (id == 165) { tc_localdecl(start, end); return; }
+	if (id == 166) { tc_varinit(start, end); return; }
+	if (id == 167) { tc_arrayinitstring(start, end); return; }
+	if (id == 181) { tc_assign(start, end); return; }
+	if (id == 182) { tc_chainassign(start, end); return; }
+	if (id == 183) { tc_assignop(start, end); return; }
+	if (id == 184) { tc_callstmt(start, end); return; }
+	if (id == 187) { tc_vaend(start, end); return; }
+	if (id == 188) { tc_vaap(start, end); return; }
+	if (id == 189) { tc_vastart(start, end); return; }
+	if (id == 190) { tc_vaargend(start, end); return; }
+	if (id == 192) { tc_voidcast(start, end); return; }
+	if (id == 194) { tc_return(start, end); return; }
+	if (id == 195) { tc_retval(start, end); return; }
+	if (id == 196) { tc_ifend(start, end); return; }
+	if (id == 197) { tc_ifbegin(start, end); return; }
+	if (id == 199) { tc_ifcond(start, end); return; }
+	if (id == 200) { tc_thenend(start, end); return; }
+	if (id == 202) { tc_whileend(start, end); return; }
+	if (id == 203) { tc_whilebegin(start, end); return; }
+	if (id == 204) { tc_whilecond(start, end); return; }
+	if (id == 206) { tc_forend(start, end); return; }
+	if (id == 207) { tc_forbegin(start, end); return; }
+	if (id == 208) { tc_forsep1(start, end); return; }
+	if (id == 209) { tc_forsep2(start, end); return; }
+	if (id == 210) { tc_forclose(start, end); return; }
+	if (id == 213) { tc_forstep(start, end); return; }
+	if (id == 215) { tc_forcond(start, end); return; }
+	if (id == 217) { tc_forstep(start, end); return; }
+	if (id == 220) { tc_doend(start, end); return; }
+	if (id == 221) { tc_dobegin(start, end); return; }
+	if (id == 222) { tc_dowhiletok(start, end); return; }
+	if (id == 223) { tc_docond(start, end); return; }
+	if (id == 226) { tc_break(start, end); return; }
+	if (id == 227) { tc_continue(start, end); return; }
+	if (id == 228) { tc_goto(start, end); return; }
+	if (id == 229) { tc_label(start, end); return; }
+	if (id == 231) { tc_ternaryend(start, end); return; }
+	if (id == 232) { tc_parenbegin(start, end); return; }
+	if (id == 233) { tc_parenend(start, end); return; }
+	if (id == 234) { tc_commaend(start, end); return; }
+	if (id == 235) { tc_commadrop(start, end); return; }
+	if (id == 237) { tc_commaassign(start, end); return; }
+	if (id == 238) { tc_commavalue(start, end); return; }
+	if (id == 239) { tc_ternarybegin(start, end); return; }
+	if (id == 241) { tc_ternarymiddle(start, end); return; }
+	if (id == 243) { tc_logicorend(start, end); return; }
+	if (id == 244) { tc_logicorop(start, end); return; }
+	if (id == 245) { tc_logicandend(start, end); return; }
+	if (id == 246) { tc_logicandop(start, end); return; }
+	if (id == 247) { tc_bitorend(start, end); return; }
+	if (id == 248) { tc_bitorop(start, end); return; }
+	if (id == 249) { tc_bitxorend(start, end); return; }
+	if (id == 250) { tc_bitxorop(start, end); return; }
+	if (id == 251) { tc_bitandend(start, end); return; }
+	if (id == 252) { tc_bitandop(start, end); return; }
+	if (id == 253) { tc_expr(start, end); return; }
+	if (id == 255) { tc_shiftrhs(start, end); return; }
+	if (id == 256) { tc_shiftop(start, end); return; }
+	if (id == 257) { tc_relop(start, end); return; }
+	if (id == 259) { tc_addop(start, end); return; }
+	if (id == 260) { tc_term(start, end); return; }
+	if (id == 261) { tc_mulop(start, end); return; }
+	if (id == 262) { tc_factor(start, end); return; }
+	if (id == 263) { tc_compoundlit(start, end); return; }
+	if (id == 266) { tc_clititem(start, end); return; }
+	if (id == 268) { tc_clitnested(start, end); return; }
+	if (id == 269) { tc_clittype(start, end); return; }
+	if (id == 270) { tc_compoundlitaddr(start, end); return; }
+	if (id == 271) { tc_postfixindex(start, end); return; }
+	if (id == 272) { tc_string(start, end); return; }
+	if (id == 276) { tc_charlit(start, end); return; }
+	if (id == 286) { tc_neg(start, end); return; }
+	if (id == 287) { tc_pos(start, end); return; }
+	if (id == 288) { tc_addressref(start, end); return; }
+	if (id == 292) { tc_offsetof(start, end); return; }
+	if (id == 295) { tc_sizeofpostfix(start, end); return; }
+	if (id == 297) { tc_sizeof(start, end); return; }
+	if (id == 299) { tc_sizeofvar(start, end); return; }
+	if (id == 300) { tc_sizeofstring(start, end); return; }
+	if (id == 301) { tc_cast(start, end); return; }
+	if (id == 302) { tc_castcapture(start, end); return; }
+	if (id == 305) { tc_preincdec(start, end); return; }
+	if (id == 306) { tc_postincdec(start, end); return; }
+	if (id == 311) { tc_incdecstmt(start, end); return; }
+	if (id == 312) { tc_derefref(start, end); return; }
+	if (id == 313) { tc_call(start, end); return; }
+	if (id == 314) { tc_callmember(start, end); return; }
+	if (id == 315) { tc_indcall(start, end); return; }
+	if (id == 316) { tc_indcallbegin(start, end); return; }
+	if (id == 318) { tc_arg(start, end); return; }
+	if (id == 320) { tc_parentarget(start, end); return; }
+	if (id == 321) { tc_target(start, end); return; }
+	if (id == 322) { tc_indirecttarget(start, end); return; }
+	if (id == 323) { tc_varref(start, end); return; }
+	if (id == 324) { tc_arg(start, end); return; }
+	if (id == 325) { tc_callname(start, end); return; }
+	if (id == 327) { tc_defname(start, end); return; }
+	if (id == 329) { tc_local(start, end); return; }
+	if (id == 331) { tc_callname(start, end); return; }
+	if (id == 332) { tc_type(start, end); return; }
+	if (id == 334) { tc_longlong(start, end); return; }
+	if (id == 341) { tc_pointerdecl(start, end); return; }
+	if (id == 345) { tc_number(start, end); return; }
+	if (id == 347) { tc_number(start, end); return; }
+	if (id == 353) { tc_floatlit(start, end); return; }
 	actionErrors++;
 }
 
@@ -12443,6 +14150,8 @@ static int p_unionDecl(void);
 static int p_unionName(void);
 static int p_structName(void);
 static int p_structField(void);
+static int p_fnPtrField(void);
+static int p_fnPtrFieldName(void);
 static int p_fieldConstKw(void);
 static int p_structDeclarator(void);
 static int p_structArraySize(void);
@@ -12467,13 +14176,17 @@ static int p_unionTagName(void);
 static int p_anonUnionOpen(void);
 static int p_typedefTargetName(void);
 static int p_globalDecl(void);
+static int p_fnPtrGlobalDecl(void);
+static int p_fnPtrGlobalName(void);
 static int p_externGlobalDecl(void);
 static int p_plainGlobalDecl(void);
 static int p_globalDeclarator(void);
+static int p_ptrArrayGlobal(void);
 static int p_constKw(void);
 static int p_volatileKw(void);
 static int p_staticKw(void);
 static int p_globalInit(void);
+static int p_globalFloatInit(void);
 static int p_globalAddrInit(void);
 static int p_globalStringInit(void);
 static int p_arraySize(void);
@@ -12561,6 +14274,8 @@ static int p_initItem(void);
 static int p_initArrayDesig(void);
 static int p_initFieldDesig(void);
 static int p_initValue(void);
+static int p_initNegFloat(void);
+static int p_initAddrOf(void);
 static int p_initString(void);
 static int p_initBool(void);
 static int p_initNeg(void);
@@ -12603,6 +14318,7 @@ static int p_forComma(void);
 static int p_forCond(void);
 static int p_forStep(void);
 static int p_forStepItem(void);
+static int p_commaStmt(void);
 static int p_forBody(void);
 static int p_doStmt(void);
 static int p_doKw(void);
@@ -12647,6 +14363,14 @@ static int p_addop(void);
 static int p_term(void);
 static int p_mulop(void);
 static int p_factor(void);
+static int p_compoundLit(void);
+static int p_clitList(void);
+static int p_clitMore(void);
+static int p_clitItem(void);
+static int p_clitDesig(void);
+static int p_clitNested(void);
+static int p_compoundLitType(void);
+static int p_compoundLitAddr(void);
 static int p_postfixIndex(void);
 static int p_stringLit(void);
 static int p_stringPiece(void);
@@ -12667,6 +14391,10 @@ static int p_posFactor(void);
 static int p_addressRef(void);
 static int p_sizeofExpr(void);
 static int p_sizeofArg(void);
+static int p_sizeofQualName(void);
+static int p_offsetofExpr(void);
+static int p_offsetofType(void);
+static int p_offsetofTag(void);
 static int p_sizeofPostfix(void);
 static int p_sizeofSuffix(void);
 static int p_sizeofType(void);
@@ -12692,6 +14420,7 @@ static int p_indCallOpen(void);
 static int p_argList(void);
 static int p_arg(void);
 static int p_target(void);
+static int p_parenTarget(void);
 static int p_directTarget(void);
 static int p_indirectTarget(void);
 static int p_varRef(void);
@@ -12706,6 +14435,8 @@ static int p_funcName(void);
 static int p_type(void);
 static int p_longDoubleType(void);
 static int p_longLongType(void);
+static int p_longIntType(void);
+static int p_shortIntType(void);
 static int p_unionTypeRef(void);
 static int p_structTypeRef(void);
 static int p_enumTypeRef(void);
@@ -12727,6 +14458,8 @@ static int p_floatTail(void);
 static int p_floatDotTail(void);
 static int p_floatExp(void);
 static int p_floatExpSign(void);
+static int p_floatLead(void);
+static int p_floatSuffix(void);
 static int p_letter(void);
 static int p_digit(void);
 
@@ -13664,19 +15397,30 @@ static int p_enumDecl(void) {
 	if (strncmp(p, "enum", 4) != 0) goto L116;
 	if (idch((unsigned char)p[4])) goto L116;
 	p += 4;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_ident()) goto L116;
+	if (!p_ident()) goto L117;
+	sp--; goto L118;
+L117:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L118:	;
 	ws();
 	if (strncmp(p, "{", 1) != 0) goto L116;
 	p += 1;
 	if (!p_enumItem()) goto L116;
-L117:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+L119:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L118;
+	if (strncmp(p, ",", 1) != 0) goto L120;
 	p += 1;
-	if (!p_enumItem()) goto L118;
-	sp--; goto L117;
-L118:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_enumItem()) goto L120;
+	sp--; goto L119;
+L120:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (strncmp(p, ",", 1) != 0) goto L121;
+	p += 1;
+	sp--; goto L122;
+L121:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L122:	;
 	ws();
 	if (strncmp(p, "}", 1) != 0) goto L116;
 	p += 1;
@@ -13698,19 +15442,19 @@ static int p_enumItem(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L119;
+	if (!p_ident()) goto L123;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "=", 1) != 0) goto L120;
-	if (strncmp(p, "==", 2) == 0) goto L120;	/* Longest-Match */
+	if (strncmp(p, "=", 1) != 0) goto L124;
+	if (strncmp(p, "==", 2) == 0) goto L124;	/* Longest-Match */
 	p += 1;
-	if (!p_enumValue()) goto L120;
-	sp--; goto L121;
-L120:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L121:	;
+	if (!p_enumValue()) goto L124;
+	sp--; goto L125;
+L124:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L125:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L119:	p = entry; actionLogLen = entryLog;
+L123:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13721,17 +15465,10 @@ static int p_enumValue(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_globalNeg()) goto L124;
-	goto L123;
-L124:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_globalNumber()) goto L125;
-	goto L123;
-L125:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L122;
-L123:	sp--;
+	if (!p_ceCond()) goto L126;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L122:	p = entry; actionLogLen = entryLog;
+L126:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13743,15 +15480,15 @@ static int p_structDecl(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "struct", 6) != 0) goto L126;
-	if (idch((unsigned char)p[6])) goto L126;
+	if (strncmp(p, "struct", 6) != 0) goto L127;
+	if (idch((unsigned char)p[6])) goto L127;
 	p += 6;
-	if (!p_structName()) goto L126;
-	if (!p_structTail()) goto L126;
+	if (!p_structName()) goto L127;
+	if (!p_structTail()) goto L127;
 	actionLogPush(43, entry, p);	/* ACTION AFTER structDecl */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L126:	p = entry; actionLogLen = entryLog;
+L127:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13763,29 +15500,29 @@ static int p_structTail(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_structBodyOpen()) goto L129;
-	if (!p_structField()) goto L129;
-L130:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_structField()) goto L131;
-	sp--; goto L130;
-L131:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_structBodyOpen()) goto L130;
+	if (!p_structField()) goto L130;
+L131:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_structField()) goto L132;
+	sp--; goto L131;
+L132:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, "}", 1) != 0) goto L129;
+	if (strncmp(p, "}", 1) != 0) goto L130;
 	p += 1;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L129;
+	if (strncmp(p, ";", 1) != 0) goto L130;
 	p += 1;
-	goto L128;
-L129:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L129;
+L130:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L132;
+	if (strncmp(p, ";", 1) != 0) goto L133;
 	p += 1;
-	goto L128;
-L132:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L127;
-L128:	sp--;
+	goto L129;
+L133:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L128;
+L129:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L127:	p = entry; actionLogLen = entryLog;
+L128:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13797,12 +15534,12 @@ static int p_structBodyOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "{", 1) != 0) goto L133;
+	if (strncmp(p, "{", 1) != 0) goto L134;
 	p += 1;
 	actionLogPush(45, entry, p);	/* ACTION AFTER structBodyOpen */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L133:	p = entry; actionLogLen = entryLog;
+L134:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13814,15 +15551,15 @@ static int p_unionDecl(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "union", 5) != 0) goto L134;
-	if (idch((unsigned char)p[5])) goto L134;
+	if (strncmp(p, "union", 5) != 0) goto L135;
+	if (idch((unsigned char)p[5])) goto L135;
 	p += 5;
-	if (!p_unionName()) goto L134;
-	if (!p_structTail()) goto L134;
+	if (!p_unionName()) goto L135;
+	if (!p_structTail()) goto L135;
 	actionLogPush(46, entry, p);	/* ACTION AFTER unionDecl */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L134:	p = entry; actionLogLen = entryLog;
+L135:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13834,11 +15571,11 @@ static int p_unionName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L135;
+	if (!p_ident()) goto L136;
 	actionLogPush(47, entry, p);	/* ACTION AFTER unionName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L135:	p = entry; actionLogLen = entryLog;
+L136:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13850,11 +15587,11 @@ static int p_structName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L136;
+	if (!p_ident()) goto L137;
 	actionLogPush(48, entry, p);	/* ACTION AFTER structName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L136:	p = entry; actionLogLen = entryLog;
+L137:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13866,31 +15603,90 @@ static int p_structField(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_fieldConstKw()) goto L138;
-	sp--; goto L139;
-L138:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L139:	;
+	if (!p_fnPtrField()) goto L140;
+	goto L139;
+L140:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_volatileKw()) goto L140;
-	sp--; goto L141;
-L140:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L141:	;
-	if (!p_type()) goto L137;
-	if (!p_structDeclarator()) goto L137;
-L142:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_fieldConstKw()) goto L142;
+	sp--; goto L143;
+L142:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L143:	;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_volatileKw()) goto L144;
+	sp--; goto L145;
+L144:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L145:	;
+	if (!p_type()) goto L141;
+	if (!p_structDeclarator()) goto L141;
+L146:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L143;
+	if (strncmp(p, ",", 1) != 0) goto L147;
 	p += 1;
-	if (!p_structDeclarator()) goto L143;
-	sp--; goto L142;
-L143:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_structDeclarator()) goto L147;
+	sp--; goto L146;
+L147:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L137;
+	if (strncmp(p, ";", 1) != 0) goto L141;
 	p += 1;
+	goto L139;
+L141:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L138;
+L139:	sp--;
 	actionLogPush(49, entry, p);	/* ACTION AFTER structField */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L137:	p = entry; actionLogLen = entryLog;
+L138:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* fnPtrField */
+static int p_fnPtrField(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+L149:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_castQualKw()) goto L150;
+	sp--; goto L149;
+L150:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_type()) goto L148;
+	if (!p_pointerDecl()) goto L148;
+	if (!p_fnPtrOpen()) goto L148;
+	ws();
+	if (strncmp(p, "*", 1) != 0) goto L148;
+	if (strncmp(p, "*=", 2) == 0) goto L148;	/* Longest-Match */
+	p += 1;
+L151:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_pointerStar()) goto L152;
+	sp--; goto L151;
+L152:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_fnPtrFieldName()) goto L148;
+	ws();
+	if (strncmp(p, ")", 1) != 0) goto L148;
+	p += 1;
+	if (!p_fnPtrParams()) goto L148;
+	ws();
+	if (strncmp(p, ";", 1) != 0) goto L148;
+	p += 1;
+	actionLogPush(50, entry, p);	/* ACTION AFTER fnPtrField */
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L148:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* fnPtrFieldName */
+static int p_fnPtrFieldName(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (!p_ident()) goto L153;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L153:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13902,13 +15698,13 @@ static int p_fieldConstKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "const", 5) != 0) goto L144;
-	if (idch((unsigned char)p[5])) goto L144;
+	if (strncmp(p, "const", 5) != 0) goto L154;
+	if (idch((unsigned char)p[5])) goto L154;
 	p += 5;
-	actionLogPush(50, entry, p);	/* ACTION AFTER fieldConstKw */
+	actionLogPush(52, entry, p);	/* ACTION AFTER fieldConstKw */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L144:	p = entry; actionLogLen = entryLog;
+L154:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13919,27 +15715,27 @@ static int p_structDeclarator(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_pointerDecl()) goto L145;
-	if (!p_fieldName()) goto L145;
+	if (!p_pointerDecl()) goto L155;
+	if (!p_fieldName()) goto L155;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_bitFieldWidth()) goto L146;
-	sp--; goto L147;
-L146:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L147:	;
+	if (!p_bitFieldWidth()) goto L156;
+	sp--; goto L157;
+L156:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L157:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_structArraySize()) goto L148;
+	if (!p_structArraySize()) goto L158;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arraySizeN()) goto L150;
-	sp--; goto L151;
-L150:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L151:	;
-	sp--; goto L149;
-L148:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L149:	;
-	actionLogPush(51, entry, p);	/* ACTION AFTER structDeclarator */
+	if (!p_arraySizeN()) goto L160;
+	sp--; goto L161;
+L160:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L161:	;
+	sp--; goto L159;
+L158:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L159:	;
+	actionLogPush(53, entry, p);	/* ACTION AFTER structDeclarator */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L145:	p = entry; actionLogLen = entryLog;
+L155:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13951,19 +15747,19 @@ static int p_structArraySize(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L152;
+	if (strncmp(p, "[", 1) != 0) goto L162;
 	p += 1;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_constSize()) goto L153;
-	sp--; goto L154;
-L153:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L154:	;
+	if (!p_constSize()) goto L163;
+	sp--; goto L164;
+L163:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L164:	;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L152;
+	if (strncmp(p, "]", 1) != 0) goto L162;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L152:	p = entry; actionLogLen = entryLog;
+L162:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13975,13 +15771,13 @@ static int p_bitFieldWidth(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ":", 1) != 0) goto L155;
+	if (strncmp(p, ":", 1) != 0) goto L165;
 	p += 1;
-	if (!p_globalNumber()) goto L155;
-	actionLogPush(53, entry, p);	/* ACTION AFTER bitFieldWidth */
+	if (!p_globalNumber()) goto L165;
+	actionLogPush(55, entry, p);	/* ACTION AFTER bitFieldWidth */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L155:	p = entry; actionLogLen = entryLog;
+L165:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -13993,10 +15789,10 @@ static int p_fieldName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L156;
+	if (!p_ident()) goto L166;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L156:	p = entry; actionLogLen = entryLog;
+L166:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14009,30 +15805,30 @@ static int p_typedefDecl(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "typedef", 7) != 0) goto L159;
-	if (idch((unsigned char)p[7])) goto L159;
+	if (strncmp(p, "typedef", 7) != 0) goto L169;
+	if (idch((unsigned char)p[7])) goto L169;
 	p += 7;
-	if (!p_typedefType()) goto L159;
-	if (!p_typedefDeclarator()) goto L159;
-L160:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_typedefType()) goto L169;
+	if (!p_typedefDeclarator()) goto L169;
+L170:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L161;
+	if (strncmp(p, ",", 1) != 0) goto L171;
 	p += 1;
-	if (!p_typedefDeclarator()) goto L161;
-	sp--; goto L160;
-L161:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_typedefDeclarator()) goto L171;
+	sp--; goto L170;
+L171:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L159;
+	if (strncmp(p, ";", 1) != 0) goto L169;
 	p += 1;
-	goto L158;
-L159:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_fnPtrTypedef()) goto L162;
-	goto L158;
-L162:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L157;
-L158:	sp--;
+	goto L168;
+L169:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_fnPtrTypedef()) goto L172;
+	goto L168;
+L172:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L167;
+L168:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L157:	p = entry; actionLogLen = entryLog;
+L167:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14043,16 +15839,16 @@ static int p_typedefDeclarator(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_pointerDecl()) goto L163;
-	if (!p_typedefTargetName()) goto L163;
+	if (!p_pointerDecl()) goto L173;
+	if (!p_typedefTargetName()) goto L173;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_typedefArrayDims()) goto L164;
-	sp--; goto L165;
-L164:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L165:	;
+	if (!p_typedefArrayDims()) goto L174;
+	sp--; goto L175;
+L174:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L175:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L163:	p = entry; actionLogLen = entryLog;
+L173:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14063,15 +15859,15 @@ static int p_typedefArrayDims(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_arraySize()) goto L166;
-L167:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arraySizeN()) goto L168;
-	sp--; goto L167;
-L168:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(57, entry, p);	/* ACTION AFTER typedefArrayDims */
+	if (!p_arraySize()) goto L176;
+L177:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_arraySizeN()) goto L178;
+	sp--; goto L177;
+L178:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(59, entry, p);	/* ACTION AFTER typedefArrayDims */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L166:	p = entry; actionLogLen = entryLog;
+L176:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14083,32 +15879,32 @@ static int p_fnPtrTypedef(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "typedef", 7) != 0) goto L169;
-	if (idch((unsigned char)p[7])) goto L169;
+	if (strncmp(p, "typedef", 7) != 0) goto L179;
+	if (idch((unsigned char)p[7])) goto L179;
 	p += 7;
-	if (!p_type()) goto L169;
-	if (!p_pointerDecl()) goto L169;
-	if (!p_fnPtrOpen()) goto L169;
+	if (!p_type()) goto L179;
+	if (!p_pointerDecl()) goto L179;
+	if (!p_fnPtrOpen()) goto L179;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L169;
-	if (strncmp(p, "*=", 2) == 0) goto L169;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L179;
+	if (strncmp(p, "*=", 2) == 0) goto L179;	/* Longest-Match */
 	p += 1;
-L170:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_pointerStar()) goto L171;
-	sp--; goto L170;
-L171:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	if (!p_fnPtrName()) goto L169;
+L180:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_pointerStar()) goto L181;
+	sp--; goto L180;
+L181:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_fnPtrName()) goto L179;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L169;
+	if (strncmp(p, ")", 1) != 0) goto L179;
 	p += 1;
-	if (!p_fnPtrParams()) goto L169;
+	if (!p_fnPtrParams()) goto L179;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L169;
+	if (strncmp(p, ";", 1) != 0) goto L179;
 	p += 1;
-	actionLogPush(58, entry, p);	/* ACTION AFTER fnPtrTypedef */
+	actionLogPush(60, entry, p);	/* ACTION AFTER fnPtrTypedef */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L169:	p = entry; actionLogLen = entryLog;
+L179:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14120,16 +15916,16 @@ static int p_fnPtrParams(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_voidParams()) goto L174;
-	goto L173;
-L174:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_externRealParams()) goto L175;
-	goto L173;
-L175:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L172;
-L173:	sp--;
+	if (!p_voidParams()) goto L184;
+	goto L183;
+L184:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_externRealParams()) goto L185;
+	goto L183;
+L185:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L182;
+L183:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L172:	p = entry; actionLogLen = entryLog;
+L182:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14141,12 +15937,12 @@ static int p_fnPtrOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L176;
+	if (strncmp(p, "(", 1) != 0) goto L186;
 	p += 1;
-	actionLogPush(60, entry, p);	/* ACTION AFTER fnPtrOpen */
+	actionLogPush(62, entry, p);	/* ACTION AFTER fnPtrOpen */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L176:	p = entry; actionLogLen = entryLog;
+L186:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14158,10 +15954,10 @@ static int p_fnPtrName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L177;
+	if (!p_ident()) goto L187;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L177:	p = entry; actionLogLen = entryLog;
+L187:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14173,22 +15969,22 @@ static int p_typedefType(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_anonStructType()) goto L180;
-	goto L179;
-L180:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_anonUnionType()) goto L181;
-	goto L179;
-L181:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_anonEnumType()) goto L182;
-	goto L179;
-L182:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_type()) goto L183;
-	goto L179;
-L183:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L178;
-L179:	sp--;
+	if (!p_anonStructType()) goto L190;
+	goto L189;
+L190:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_anonUnionType()) goto L191;
+	goto L189;
+L191:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_anonEnumType()) goto L192;
+	goto L189;
+L192:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_type()) goto L193;
+	goto L189;
+L193:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L188;
+L189:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L178:	p = entry; actionLogLen = entryLog;
+L188:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14200,30 +15996,37 @@ static int p_anonEnumType(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "enum", 4) != 0) goto L184;
-	if (idch((unsigned char)p[4])) goto L184;
+	if (strncmp(p, "enum", 4) != 0) goto L194;
+	if (idch((unsigned char)p[4])) goto L194;
 	p += 4;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_enumTagName()) goto L185;
-	sp--; goto L186;
-L185:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L186:	;
-	if (!p_anonEnumOpen()) goto L184;
-	if (!p_enumItem()) goto L184;
-L187:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_enumTagName()) goto L195;
+	sp--; goto L196;
+L195:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L196:	;
+	if (!p_anonEnumOpen()) goto L194;
+	if (!p_enumItem()) goto L194;
+L197:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L188;
+	if (strncmp(p, ",", 1) != 0) goto L198;
 	p += 1;
-	if (!p_enumItem()) goto L188;
-	sp--; goto L187;
-L188:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_enumItem()) goto L198;
+	sp--; goto L197;
+L198:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "}", 1) != 0) goto L184;
+	if (strncmp(p, ",", 1) != 0) goto L199;
 	p += 1;
-	actionLogPush(63, entry, p);	/* ACTION AFTER anonEnumType */
+	sp--; goto L200;
+L199:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L200:	;
+	ws();
+	if (strncmp(p, "}", 1) != 0) goto L194;
+	p += 1;
+	actionLogPush(65, entry, p);	/* ACTION AFTER anonEnumType */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L184:	p = entry; actionLogLen = entryLog;
+L194:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14235,10 +16038,10 @@ static int p_enumTagName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L189;
+	if (!p_ident()) goto L201;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L189:	p = entry; actionLogLen = entryLog;
+L201:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14250,11 +16053,11 @@ static int p_anonEnumOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "{", 1) != 0) goto L190;
+	if (strncmp(p, "{", 1) != 0) goto L202;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L190:	p = entry; actionLogLen = entryLog;
+L202:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14266,26 +16069,26 @@ static int p_anonStructType(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "struct", 6) != 0) goto L191;
-	if (idch((unsigned char)p[6])) goto L191;
+	if (strncmp(p, "struct", 6) != 0) goto L203;
+	if (idch((unsigned char)p[6])) goto L203;
 	p += 6;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_structTagName()) goto L192;
-	sp--; goto L193;
-L192:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L193:	;
-	if (!p_anonStructOpen()) goto L191;
-	if (!p_structField()) goto L191;
-L194:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_structField()) goto L195;
-	sp--; goto L194;
-L195:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_structTagName()) goto L204;
+	sp--; goto L205;
+L204:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L205:	;
+	if (!p_anonStructOpen()) goto L203;
+	if (!p_structField()) goto L203;
+L206:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_structField()) goto L207;
+	sp--; goto L206;
+L207:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, "}", 1) != 0) goto L191;
+	if (strncmp(p, "}", 1) != 0) goto L203;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L191:	p = entry; actionLogLen = entryLog;
+L203:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14297,10 +16100,10 @@ static int p_structTagName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L196;
+	if (!p_ident()) goto L208;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L196:	p = entry; actionLogLen = entryLog;
+L208:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14312,12 +16115,12 @@ static int p_anonStructOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "{", 1) != 0) goto L197;
+	if (strncmp(p, "{", 1) != 0) goto L209;
 	p += 1;
-	actionLogPush(68, entry, p);	/* ACTION AFTER anonStructOpen */
+	actionLogPush(70, entry, p);	/* ACTION AFTER anonStructOpen */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L197:	p = entry; actionLogLen = entryLog;
+L209:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14329,26 +16132,26 @@ static int p_anonUnionType(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "union", 5) != 0) goto L198;
-	if (idch((unsigned char)p[5])) goto L198;
+	if (strncmp(p, "union", 5) != 0) goto L210;
+	if (idch((unsigned char)p[5])) goto L210;
 	p += 5;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_unionTagName()) goto L199;
-	sp--; goto L200;
-L199:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L200:	;
-	if (!p_anonUnionOpen()) goto L198;
-	if (!p_structField()) goto L198;
-L201:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_structField()) goto L202;
-	sp--; goto L201;
-L202:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_unionTagName()) goto L211;
+	sp--; goto L212;
+L211:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L212:	;
+	if (!p_anonUnionOpen()) goto L210;
+	if (!p_structField()) goto L210;
+L213:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_structField()) goto L214;
+	sp--; goto L213;
+L214:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, "}", 1) != 0) goto L198;
+	if (strncmp(p, "}", 1) != 0) goto L210;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L198:	p = entry; actionLogLen = entryLog;
+L210:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14360,10 +16163,10 @@ static int p_unionTagName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L203;
+	if (!p_ident()) goto L215;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L203:	p = entry; actionLogLen = entryLog;
+L215:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14375,12 +16178,12 @@ static int p_anonUnionOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "{", 1) != 0) goto L204;
+	if (strncmp(p, "{", 1) != 0) goto L216;
 	p += 1;
-	actionLogPush(71, entry, p);	/* ACTION AFTER anonUnionOpen */
+	actionLogPush(73, entry, p);	/* ACTION AFTER anonUnionOpen */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L204:	p = entry; actionLogLen = entryLog;
+L216:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14392,11 +16195,11 @@ static int p_typedefTargetName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L205;
-	actionLogPush(72, entry, p);	/* ACTION AFTER typedefTargetName */
+	if (!p_ident()) goto L217;
+	actionLogPush(74, entry, p);	/* ACTION AFTER typedefTargetName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L205:	p = entry; actionLogLen = entryLog;
+L217:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14408,16 +16211,85 @@ static int p_globalDecl(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_externGlobalDecl()) goto L208;
-	goto L207;
-L208:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_plainGlobalDecl()) goto L209;
-	goto L207;
-L209:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L206;
-L207:	sp--;
+	if (!p_externGlobalDecl()) goto L220;
+	goto L219;
+L220:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_fnPtrGlobalDecl()) goto L221;
+	goto L219;
+L221:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_plainGlobalDecl()) goto L222;
+	goto L219;
+L222:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L218;
+L219:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L206:	p = entry; actionLogLen = entryLog;
+L218:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* fnPtrGlobalDecl */
+static int p_fnPtrGlobalDecl(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_staticKw()) goto L224;
+	sp--; goto L225;
+L224:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L225:	;
+L226:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_castQualKw()) goto L227;
+	sp--; goto L226;
+L227:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_type()) goto L223;
+	if (!p_pointerDecl()) goto L223;
+	if (!p_fnPtrOpen()) goto L223;
+	ws();
+	if (strncmp(p, "*", 1) != 0) goto L223;
+	if (strncmp(p, "*=", 2) == 0) goto L223;	/* Longest-Match */
+	p += 1;
+L228:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_pointerStar()) goto L229;
+	sp--; goto L228;
+L229:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_fnPtrGlobalName()) goto L223;
+	ws();
+	if (strncmp(p, ")", 1) != 0) goto L223;
+	p += 1;
+	if (!p_fnPtrParams()) goto L223;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (strncmp(p, "=", 1) != 0) goto L230;
+	if (strncmp(p, "==", 2) == 0) goto L230;	/* Longest-Match */
+	p += 1;
+	if (!p_globalInit()) goto L230;
+	sp--; goto L231;
+L230:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L231:	;
+	ws();
+	if (strncmp(p, ";", 1) != 0) goto L223;
+	p += 1;
+	actionLogPush(76, entry, p);	/* ACTION AFTER fnPtrGlobalDecl */
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L223:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* fnPtrGlobalName */
+static int p_fnPtrGlobalName(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (!p_ident()) goto L232;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L232:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14429,38 +16301,38 @@ static int p_externGlobalDecl(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "extern", 6) != 0) goto L210;
-	if (idch((unsigned char)p[6])) goto L210;
+	if (strncmp(p, "extern", 6) != 0) goto L233;
+	if (idch((unsigned char)p[6])) goto L233;
 	p += 6;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_retConstKw()) goto L211;
-	sp--; goto L212;
-L211:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L212:	;
+	if (!p_retConstKw()) goto L234;
+	sp--; goto L235;
+L234:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L235:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_volatileKw()) goto L213;
-	sp--; goto L214;
-L213:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L214:	;
-	if (!p_type()) goto L210;
-	if (!p_pointerDecl()) goto L210;
-	if (!p_globalName()) goto L210;
+	if (!p_volatileKw()) goto L236;
+	sp--; goto L237;
+L236:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L237:	;
+	if (!p_type()) goto L233;
+	if (!p_pointerDecl()) goto L233;
+	if (!p_globalName()) goto L233;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arraySize()) goto L215;
-L217:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arraySizeN()) goto L218;
-	sp--; goto L217;
-L218:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L216;
-L215:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L216:	;
+	if (!p_arraySize()) goto L238;
+L240:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_arraySizeN()) goto L241;
+	sp--; goto L240;
+L241:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L239;
+L238:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L239:	;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L210;
+	if (strncmp(p, ";", 1) != 0) goto L233;
 	p += 1;
-	actionLogPush(74, entry, p);	/* ACTION AFTER externGlobalDecl */
+	actionLogPush(78, entry, p);	/* ACTION AFTER externGlobalDecl */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L210:	p = entry; actionLogLen = entryLog;
+L233:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14472,36 +16344,36 @@ static int p_plainGlobalDecl(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_staticKw()) goto L220;
-	sp--; goto L221;
-L220:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L221:	;
+	if (!p_staticKw()) goto L243;
+	sp--; goto L244;
+L243:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L244:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_constKw()) goto L222;
-	sp--; goto L223;
-L222:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L223:	;
+	if (!p_constKw()) goto L245;
+	sp--; goto L246;
+L245:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L246:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_volatileKw()) goto L224;
-	sp--; goto L225;
-L224:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L225:	;
-	if (!p_type()) goto L219;
-	if (!p_globalDeclarator()) goto L219;
-L226:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_volatileKw()) goto L247;
+	sp--; goto L248;
+L247:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L248:	;
+	if (!p_type()) goto L242;
+	if (!p_globalDeclarator()) goto L242;
+L249:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L227;
+	if (strncmp(p, ",", 1) != 0) goto L250;
 	p += 1;
-	if (!p_globalDeclarator()) goto L227;
-	sp--; goto L226;
-L227:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_globalDeclarator()) goto L250;
+	sp--; goto L249;
+L250:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L219;
+	if (strncmp(p, ";", 1) != 0) goto L242;
 	p += 1;
-	actionLogPush(75, entry, p);	/* ACTION AFTER plainGlobalDecl */
+	actionLogPush(79, entry, p);	/* ACTION AFTER plainGlobalDecl */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L219:	p = entry; actionLogLen = entryLog;
+L242:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14512,29 +16384,65 @@ static int p_globalDeclarator(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_pointerDecl()) goto L228;
-	if (!p_globalName()) goto L228;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arraySize()) goto L229;
-L231:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arraySizeN()) goto L232;
-	sp--; goto L231;
-L232:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L230;
-L229:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L230:	;
+	if (!p_ptrArrayGlobal()) goto L253;
+	goto L252;
+L253:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_pointerDecl()) goto L254;
+	if (!p_globalName()) goto L254;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_arraySize()) goto L255;
+L257:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_arraySizeN()) goto L258;
+	sp--; goto L257;
+L258:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L256;
+L255:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L256:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "=", 1) != 0) goto L233;
-	if (strncmp(p, "==", 2) == 0) goto L233;	/* Longest-Match */
+	if (strncmp(p, "=", 1) != 0) goto L259;
+	if (strncmp(p, "==", 2) == 0) goto L259;	/* Longest-Match */
 	p += 1;
-	if (!p_globalInit()) goto L233;
-	sp--; goto L234;
-L233:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L234:	;
+	if (!p_globalInit()) goto L259;
+	sp--; goto L260;
+L259:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L260:	;
+	goto L252;
+L254:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L251;
+L252:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L228:	p = entry; actionLogLen = entryLog;
+L251:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* ptrArrayGlobal */
+static int p_ptrArrayGlobal(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (strncmp(p, "(", 1) != 0) goto L261;
+	p += 1;
+	ws();
+	if (strncmp(p, "*", 1) != 0) goto L261;
+	if (strncmp(p, "*=", 2) == 0) goto L261;	/* Longest-Match */
+	p += 1;
+	if (!p_globalName()) goto L261;
+	ws();
+	if (strncmp(p, ")", 1) != 0) goto L261;
+	p += 1;
+	if (!p_arraySizeN()) goto L261;
+L262:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_arraySizeN()) goto L263;
+	sp--; goto L262;
+L263:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L261:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14546,13 +16454,13 @@ static int p_constKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "const", 5) != 0) goto L235;
-	if (idch((unsigned char)p[5])) goto L235;
+	if (strncmp(p, "const", 5) != 0) goto L264;
+	if (idch((unsigned char)p[5])) goto L264;
 	p += 5;
-	actionLogPush(77, entry, p);	/* ACTION AFTER constKw */
+	actionLogPush(82, entry, p);	/* ACTION AFTER constKw */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L235:	p = entry; actionLogLen = entryLog;
+L264:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14564,12 +16472,12 @@ static int p_volatileKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "volatile", 8) != 0) goto L236;
-	if (idch((unsigned char)p[8])) goto L236;
+	if (strncmp(p, "volatile", 8) != 0) goto L265;
+	if (idch((unsigned char)p[8])) goto L265;
 	p += 8;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L236:	p = entry; actionLogLen = entryLog;
+L265:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14581,13 +16489,13 @@ static int p_staticKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "static", 6) != 0) goto L237;
-	if (idch((unsigned char)p[6])) goto L237;
+	if (strncmp(p, "static", 6) != 0) goto L266;
+	if (idch((unsigned char)p[6])) goto L266;
 	p += 6;
-	actionLogPush(79, entry, p);	/* ACTION AFTER staticKw */
+	actionLogPush(84, entry, p);	/* ACTION AFTER staticKw */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L237:	p = entry; actionLogLen = entryLog;
+L266:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14599,22 +16507,49 @@ static int p_globalInit(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_globalValue()) goto L240;
-	goto L239;
-L240:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initList()) goto L241;
-	goto L239;
-L241:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_globalStringInit()) goto L242;
-	goto L239;
-L242:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_globalAddrInit()) goto L243;
-	goto L239;
-L243:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L238;
-L239:	sp--;
+	if (!p_globalFloatInit()) goto L269;
+	goto L268;
+L269:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_initList()) goto L270;
+	goto L268;
+L270:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_globalStringInit()) goto L271;
+	goto L268;
+L271:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_ceCond()) goto L272;
+	goto L268;
+L272:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_globalAddrInit()) goto L273;
+	goto L268;
+L273:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L267;
+L268:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L238:	p = entry; actionLogLen = entryLog;
+L267:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* globalFloatInit */
+static int p_globalFloatInit(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (strncmp(p, "-", 1) != 0) goto L275;
+	if (strncmp(p, "-=", 2) == 0) goto L275;	/* Longest-Match */
+	if (strncmp(p, "->", 2) == 0) goto L275;	/* Longest-Match */
+	if (strncmp(p, "--", 2) == 0) goto L275;	/* Longest-Match */
+	p += 1;
+	sp--; goto L276;
+L275:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L276:	;
+	if (!p_globalFloat()) goto L274;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L274:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14627,29 +16562,29 @@ static int p_globalAddrInit(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "&", 1) != 0) goto L245;
-	if (strncmp(p, "&&", 2) == 0) goto L245;	/* Longest-Match */
-	if (strncmp(p, "&=", 2) == 0) goto L245;	/* Longest-Match */
+	if (strncmp(p, "&", 1) != 0) goto L278;
+	if (strncmp(p, "&&", 2) == 0) goto L278;	/* Longest-Match */
+	if (strncmp(p, "&=", 2) == 0) goto L278;	/* Longest-Match */
 	p += 1;
-	sp--; goto L246;
-L245:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L246:	;
+	sp--; goto L279;
+L278:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L279:	;
 	ws();
-	if (!p_ident()) goto L244;
+	if (!p_ident()) goto L277;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L247;
+	if (strncmp(p, "[", 1) != 0) goto L280;
 	p += 1;
-	if (!p_constSize()) goto L247;
+	if (!p_constSize()) goto L280;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L247;
+	if (strncmp(p, "]", 1) != 0) goto L280;
 	p += 1;
-	sp--; goto L248;
-L247:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L248:	;
+	sp--; goto L281;
+L280:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L281:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L244:	p = entry; actionLogLen = entryLog;
+L277:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14661,19 +16596,17 @@ static int p_globalStringInit(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "\"", 1) != 0) goto L249;
-	p += 1;
-L250:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_stringPiece()) goto L282;
+L283:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_character()) goto L251;
-	sp--; goto L250;
-L251:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_stringSep()) goto L284;
 	ws();
-	if (strncmp(p, "\"", 1) != 0) goto L249;
-	p += 1;
+	if (!p_stringPiece()) goto L284;
+	sp--; goto L283;
+L284:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L249:	p = entry; actionLogLen = entryLog;
+L282:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14685,19 +16618,19 @@ static int p_arraySize(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L252;
+	if (strncmp(p, "[", 1) != 0) goto L285;
 	p += 1;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_constSize()) goto L253;
-	sp--; goto L254;
-L253:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L254:	;
+	if (!p_constSize()) goto L286;
+	sp--; goto L287;
+L286:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L287:	;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L252;
+	if (strncmp(p, "]", 1) != 0) goto L285;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L252:	p = entry; actionLogLen = entryLog;
+L285:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14709,15 +16642,15 @@ static int p_arraySizeN(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L255;
+	if (strncmp(p, "[", 1) != 0) goto L288;
 	p += 1;
-	if (!p_constSize()) goto L255;
+	if (!p_constSize()) goto L288;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L255;
+	if (strncmp(p, "]", 1) != 0) goto L288;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L255:	p = entry; actionLogLen = entryLog;
+L288:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14728,10 +16661,10 @@ static int p_constSize(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_ceCond()) goto L256;
+	if (!p_ceCond()) goto L289;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L256:	p = entry; actionLogLen = entryLog;
+L289:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14742,22 +16675,22 @@ static int p_ceCond(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_ceBinary()) goto L257;
+	if (!p_ceBinary()) goto L290;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "?", 1) != 0) goto L258;
+	if (strncmp(p, "?", 1) != 0) goto L291;
 	p += 1;
-	if (!p_ceCond()) goto L258;
+	if (!p_ceCond()) goto L291;
 	ws();
-	if (strncmp(p, ":", 1) != 0) goto L258;
+	if (strncmp(p, ":", 1) != 0) goto L291;
 	p += 1;
-	if (!p_ceCond()) goto L258;
-	sp--; goto L259;
-L258:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L259:	;
+	if (!p_ceCond()) goto L291;
+	sp--; goto L292;
+L291:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L292:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L257:	p = entry; actionLogLen = entryLog;
+L290:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14768,15 +16701,15 @@ static int p_ceBinary(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_ceUnary()) goto L260;
-L261:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_ceBinOp()) goto L262;
-	if (!p_ceUnary()) goto L262;
-	sp--; goto L261;
-L262:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_ceUnary()) goto L293;
+L294:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_ceBinOp()) goto L295;
+	if (!p_ceUnary()) goto L295;
+	sp--; goto L294;
+L295:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L260:	p = entry; actionLogLen = entryLog;
+L293:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14789,120 +16722,120 @@ static int p_ceBinOp(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "||", 2) != 0) goto L265;
+	if (strncmp(p, "||", 2) != 0) goto L298;
 	p += 2;
-	goto L264;
-L265:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L298:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "&&", 2) != 0) goto L266;
+	if (strncmp(p, "&&", 2) != 0) goto L299;
 	p += 2;
-	goto L264;
-L266:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L299:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "==", 2) != 0) goto L267;
+	if (strncmp(p, "==", 2) != 0) goto L300;
 	p += 2;
-	goto L264;
-L267:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L300:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "!=", 2) != 0) goto L268;
+	if (strncmp(p, "!=", 2) != 0) goto L301;
 	p += 2;
-	goto L264;
-L268:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L301:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "<=", 2) != 0) goto L269;
+	if (strncmp(p, "<=", 2) != 0) goto L302;
 	p += 2;
-	goto L264;
-L269:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L302:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, ">=", 2) != 0) goto L270;
+	if (strncmp(p, ">=", 2) != 0) goto L303;
 	p += 2;
-	goto L264;
-L270:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L303:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "<<", 2) != 0) goto L271;
-	if (strncmp(p, "<<=", 3) == 0) goto L271;	/* Longest-Match */
+	if (strncmp(p, "<<", 2) != 0) goto L304;
+	if (strncmp(p, "<<=", 3) == 0) goto L304;	/* Longest-Match */
 	p += 2;
-	goto L264;
-L271:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L304:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, ">>", 2) != 0) goto L272;
-	if (strncmp(p, ">>=", 3) == 0) goto L272;	/* Longest-Match */
+	if (strncmp(p, ">>", 2) != 0) goto L305;
+	if (strncmp(p, ">>=", 3) == 0) goto L305;	/* Longest-Match */
 	p += 2;
-	goto L264;
-L272:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L305:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "|", 1) != 0) goto L273;
-	if (strncmp(p, "||", 2) == 0) goto L273;	/* Longest-Match */
-	if (strncmp(p, "|=", 2) == 0) goto L273;	/* Longest-Match */
+	if (strncmp(p, "|", 1) != 0) goto L306;
+	if (strncmp(p, "||", 2) == 0) goto L306;	/* Longest-Match */
+	if (strncmp(p, "|=", 2) == 0) goto L306;	/* Longest-Match */
 	p += 1;
-	goto L264;
-L273:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L306:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "^", 1) != 0) goto L274;
-	if (strncmp(p, "^=", 2) == 0) goto L274;	/* Longest-Match */
+	if (strncmp(p, "^", 1) != 0) goto L307;
+	if (strncmp(p, "^=", 2) == 0) goto L307;	/* Longest-Match */
 	p += 1;
-	goto L264;
-L274:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L307:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "&", 1) != 0) goto L275;
-	if (strncmp(p, "&&", 2) == 0) goto L275;	/* Longest-Match */
-	if (strncmp(p, "&=", 2) == 0) goto L275;	/* Longest-Match */
+	if (strncmp(p, "&", 1) != 0) goto L308;
+	if (strncmp(p, "&&", 2) == 0) goto L308;	/* Longest-Match */
+	if (strncmp(p, "&=", 2) == 0) goto L308;	/* Longest-Match */
 	p += 1;
-	goto L264;
-L275:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L308:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "<", 1) != 0) goto L276;
-	if (strncmp(p, "<=", 2) == 0) goto L276;	/* Longest-Match */
-	if (strncmp(p, "<<", 2) == 0) goto L276;	/* Longest-Match */
-	if (strncmp(p, "<<=", 3) == 0) goto L276;	/* Longest-Match */
+	if (strncmp(p, "<", 1) != 0) goto L309;
+	if (strncmp(p, "<=", 2) == 0) goto L309;	/* Longest-Match */
+	if (strncmp(p, "<<", 2) == 0) goto L309;	/* Longest-Match */
+	if (strncmp(p, "<<=", 3) == 0) goto L309;	/* Longest-Match */
 	p += 1;
-	goto L264;
-L276:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L309:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, ">", 1) != 0) goto L277;
-	if (strncmp(p, ">=", 2) == 0) goto L277;	/* Longest-Match */
-	if (strncmp(p, ">>", 2) == 0) goto L277;	/* Longest-Match */
-	if (strncmp(p, ">>=", 3) == 0) goto L277;	/* Longest-Match */
+	if (strncmp(p, ">", 1) != 0) goto L310;
+	if (strncmp(p, ">=", 2) == 0) goto L310;	/* Longest-Match */
+	if (strncmp(p, ">>", 2) == 0) goto L310;	/* Longest-Match */
+	if (strncmp(p, ">>=", 3) == 0) goto L310;	/* Longest-Match */
 	p += 1;
-	goto L264;
-L277:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L310:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "+", 1) != 0) goto L278;
-	if (strncmp(p, "+=", 2) == 0) goto L278;	/* Longest-Match */
-	if (strncmp(p, "++", 2) == 0) goto L278;	/* Longest-Match */
+	if (strncmp(p, "+", 1) != 0) goto L311;
+	if (strncmp(p, "+=", 2) == 0) goto L311;	/* Longest-Match */
+	if (strncmp(p, "++", 2) == 0) goto L311;	/* Longest-Match */
 	p += 1;
-	goto L264;
-L278:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L311:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "-", 1) != 0) goto L279;
-	if (strncmp(p, "-=", 2) == 0) goto L279;	/* Longest-Match */
-	if (strncmp(p, "->", 2) == 0) goto L279;	/* Longest-Match */
-	if (strncmp(p, "--", 2) == 0) goto L279;	/* Longest-Match */
+	if (strncmp(p, "-", 1) != 0) goto L312;
+	if (strncmp(p, "-=", 2) == 0) goto L312;	/* Longest-Match */
+	if (strncmp(p, "->", 2) == 0) goto L312;	/* Longest-Match */
+	if (strncmp(p, "--", 2) == 0) goto L312;	/* Longest-Match */
 	p += 1;
-	goto L264;
-L279:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L312:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L280;
-	if (strncmp(p, "*=", 2) == 0) goto L280;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L313;
+	if (strncmp(p, "*=", 2) == 0) goto L313;	/* Longest-Match */
 	p += 1;
-	goto L264;
-L280:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L313:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "/", 1) != 0) goto L281;
-	if (strncmp(p, "/=", 2) == 0) goto L281;	/* Longest-Match */
+	if (strncmp(p, "/", 1) != 0) goto L314;
+	if (strncmp(p, "/=", 2) == 0) goto L314;	/* Longest-Match */
 	p += 1;
-	goto L264;
-L281:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L297;
+L314:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "%", 1) != 0) goto L282;
-	if (strncmp(p, "%=", 2) == 0) goto L282;	/* Longest-Match */
+	if (strncmp(p, "%", 1) != 0) goto L315;
+	if (strncmp(p, "%=", 2) == 0) goto L315;	/* Longest-Match */
 	p += 1;
-	goto L264;
-L282:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L263;
-L264:	sp--;
+	goto L297;
+L315:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L296;
+L297:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L263:	p = entry; actionLogLen = entryLog;
+L296:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14913,14 +16846,14 @@ static int p_ceUnary(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-L284:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_ceUnOp()) goto L285;
-	sp--; goto L284;
-L285:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	if (!p_cePrimary()) goto L283;
+L317:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_ceUnOp()) goto L318;
+	sp--; goto L317;
+L318:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_cePrimary()) goto L316;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L283:	p = entry; actionLogLen = entryLog;
+L316:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14933,35 +16866,35 @@ static int p_ceUnOp(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "-", 1) != 0) goto L288;
-	if (strncmp(p, "-=", 2) == 0) goto L288;	/* Longest-Match */
-	if (strncmp(p, "->", 2) == 0) goto L288;	/* Longest-Match */
-	if (strncmp(p, "--", 2) == 0) goto L288;	/* Longest-Match */
+	if (strncmp(p, "-", 1) != 0) goto L321;
+	if (strncmp(p, "-=", 2) == 0) goto L321;	/* Longest-Match */
+	if (strncmp(p, "->", 2) == 0) goto L321;	/* Longest-Match */
+	if (strncmp(p, "--", 2) == 0) goto L321;	/* Longest-Match */
 	p += 1;
-	goto L287;
-L288:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L320;
+L321:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "+", 1) != 0) goto L289;
-	if (strncmp(p, "+=", 2) == 0) goto L289;	/* Longest-Match */
-	if (strncmp(p, "++", 2) == 0) goto L289;	/* Longest-Match */
+	if (strncmp(p, "+", 1) != 0) goto L322;
+	if (strncmp(p, "+=", 2) == 0) goto L322;	/* Longest-Match */
+	if (strncmp(p, "++", 2) == 0) goto L322;	/* Longest-Match */
 	p += 1;
-	goto L287;
-L289:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L320;
+L322:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "~", 1) != 0) goto L290;
+	if (strncmp(p, "~", 1) != 0) goto L323;
 	p += 1;
-	goto L287;
-L290:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L320;
+L323:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "!", 1) != 0) goto L291;
-	if (strncmp(p, "!=", 2) == 0) goto L291;	/* Longest-Match */
+	if (strncmp(p, "!", 1) != 0) goto L324;
+	if (strncmp(p, "!=", 2) == 0) goto L324;	/* Longest-Match */
 	p += 1;
-	goto L287;
-L291:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L286;
-L287:	sp--;
+	goto L320;
+L324:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L319;
+L320:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L286:	p = entry; actionLogLen = entryLog;
+L319:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -14974,28 +16907,31 @@ static int p_cePrimary(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L294;
+	if (strncmp(p, "(", 1) != 0) goto L327;
 	p += 1;
-	if (!p_ceCond()) goto L294;
+	if (!p_ceCond()) goto L327;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L294;
+	if (strncmp(p, ")", 1) != 0) goto L327;
 	p += 1;
-	goto L293;
-L294:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_ceSizeof()) goto L295;
-	goto L293;
-L295:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_globalNumber()) goto L296;
-	goto L293;
-L296:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L326;
+L327:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_ceSizeof()) goto L328;
+	goto L326;
+L328:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_caseChar()) goto L329;
+	goto L326;
+L329:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_globalNumber()) goto L330;
+	goto L326;
+L330:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (!p_ident()) goto L297;
-	goto L293;
-L297:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L292;
-L293:	sp--;
+	if (!p_ident()) goto L331;
+	goto L326;
+L331:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L325;
+L326:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L292:	p = entry; actionLogLen = entryLog;
+L325:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15007,30 +16943,30 @@ static int p_ceSizeof(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "sizeof", 6) != 0) goto L298;
-	if (idch((unsigned char)p[6])) goto L298;
+	if (strncmp(p, "sizeof", 6) != 0) goto L332;
+	if (idch((unsigned char)p[6])) goto L332;
 	p += 6;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L298;
+	if (strncmp(p, "(", 1) != 0) goto L332;
 	p += 1;
-	if (!p_ceTypeWord()) goto L298;
-L299:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_ceTypeWord()) goto L300;
-	sp--; goto L299;
-L300:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L301:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_ceTypeWord()) goto L332;
+L333:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_ceTypeWord()) goto L334;
+	sp--; goto L333;
+L334:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L335:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L302;
-	if (strncmp(p, "*=", 2) == 0) goto L302;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L336;
+	if (strncmp(p, "*=", 2) == 0) goto L336;	/* Longest-Match */
 	p += 1;
-	sp--; goto L301;
-L302:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L335;
+L336:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L298;
+	if (strncmp(p, ")", 1) != 0) goto L332;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L298:	p = entry; actionLogLen = entryLog;
+L332:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15042,10 +16978,10 @@ static int p_ceTypeWord(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L303;
+	if (!p_ident()) goto L337;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L303:	p = entry; actionLogLen = entryLog;
+L337:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15057,22 +16993,22 @@ static int p_globalValue(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_globalFloat()) goto L306;
-	goto L305;
-L306:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_globalNumber()) goto L307;
-	goto L305;
-L307:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_globalNeg()) goto L308;
-	goto L305;
-L308:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_globalBool()) goto L309;
-	goto L305;
-L309:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L304;
-L305:	sp--;
+	if (!p_globalFloat()) goto L340;
+	goto L339;
+L340:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_globalNumber()) goto L341;
+	goto L339;
+L341:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_globalNeg()) goto L342;
+	goto L339;
+L342:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_globalBool()) goto L343;
+	goto L339;
+L343:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L338;
+L339:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L304:	p = entry; actionLogLen = entryLog;
+L338:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15083,18 +17019,38 @@ static int p_globalFloat(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_digit()) goto L310;
-L311:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_digit()) goto L346;
+L347:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_digit()) goto L312;
-	sp--; goto L311;
-L312:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_digit()) goto L348;
+	sp--; goto L347;
+L348:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (!p_floatTail()) goto L310;
+	if (!p_floatTail()) goto L346;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (!p_floatSuffix()) goto L349;
+	sp--; goto L350;
+L349:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L350:	;
+	goto L345;
+L346:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_floatLead()) goto L351;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (!p_floatSuffix()) goto L352;
+	sp--; goto L353;
+L352:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L353:	;
+	goto L345;
+L351:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L344;
+L345:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L310:	p = entry; actionLogLen = entryLog;
+L344:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15107,21 +17063,21 @@ static int p_globalBool(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "true", 4) != 0) goto L315;
-	if (idch((unsigned char)p[4])) goto L315;
+	if (strncmp(p, "true", 4) != 0) goto L356;
+	if (idch((unsigned char)p[4])) goto L356;
 	p += 4;
-	goto L314;
-L315:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L355;
+L356:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "false", 5) != 0) goto L316;
-	if (idch((unsigned char)p[5])) goto L316;
+	if (strncmp(p, "false", 5) != 0) goto L357;
+	if (idch((unsigned char)p[5])) goto L357;
 	p += 5;
-	goto L314;
-L316:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L313;
-L314:	sp--;
+	goto L355;
+L357:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L354;
+L355:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L313:	p = entry; actionLogLen = entryLog;
+L354:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15133,22 +17089,22 @@ static int p_globalNeg(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "-", 1) != 0) goto L317;
-	if (strncmp(p, "-=", 2) == 0) goto L317;	/* Longest-Match */
-	if (strncmp(p, "->", 2) == 0) goto L317;	/* Longest-Match */
-	if (strncmp(p, "--", 2) == 0) goto L317;	/* Longest-Match */
+	if (strncmp(p, "-", 1) != 0) goto L358;
+	if (strncmp(p, "-=", 2) == 0) goto L358;	/* Longest-Match */
+	if (strncmp(p, "->", 2) == 0) goto L358;	/* Longest-Match */
+	if (strncmp(p, "--", 2) == 0) goto L358;	/* Longest-Match */
 	p += 1;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_globalFloat()) goto L319;
-	goto L318;
-L319:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_globalNumber()) goto L320;
-	goto L318;
-L320:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L317;
-L318:	sp--;
+	if (!p_globalFloat()) goto L360;
+	goto L359;
+L360:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_globalNumber()) goto L361;
+	goto L359;
+L361:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L358;
+L359:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L317:	p = entry; actionLogLen = entryLog;
+L358:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15161,23 +17117,23 @@ static int p_globalNumber(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_hexNumber()) goto L323;
-	goto L322;
-L323:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_hexNumber()) goto L364;
+	goto L363;
+L364:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (!p_decNumber()) goto L324;
-	goto L322;
-L324:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L321;
-L322:	sp--;
+	if (!p_decNumber()) goto L365;
+	goto L363;
+L365:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L362;
+L363:	sp--;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_integerSuffix()) goto L325;
-	sp--; goto L326;
-L325:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L326:	;
+	if (!p_integerSuffix()) goto L366;
+	sp--; goto L367;
+L366:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L367:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L321:	p = entry; actionLogLen = entryLog;
+L362:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15188,19 +17144,19 @@ static int p_funcdef(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_funcHead()) goto L327;
+	if (!p_funcHead()) goto L368;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_funcBody()) goto L329;
-	goto L328;
-L329:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_protoEnd()) goto L330;
-	goto L328;
-L330:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L327;
-L328:	sp--;
-	actionLogPush(99, entry, p);	/* ACTION AFTER funcdef */
+	if (!p_funcBody()) goto L370;
+	goto L369;
+L370:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_protoEnd()) goto L371;
+	goto L369;
+L371:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L368;
+L369:	sp--;
+	actionLogPush(105, entry, p);	/* ACTION AFTER funcdef */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L327:	p = entry; actionLogLen = entryLog;
+L368:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15211,17 +17167,17 @@ static int p_funcBody(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_funcBodyOpen()) goto L331;
-L332:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_statement()) goto L333;
-	sp--; goto L332;
-L333:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_funcBodyOpen()) goto L372;
+L373:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_statement()) goto L374;
+	sp--; goto L373;
+L374:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, "}", 1) != 0) goto L331;
+	if (strncmp(p, "}", 1) != 0) goto L372;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L331:	p = entry; actionLogLen = entryLog;
+L372:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15233,12 +17189,12 @@ static int p_funcBodyOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "{", 1) != 0) goto L334;
+	if (strncmp(p, "{", 1) != 0) goto L375;
 	p += 1;
-	actionLogPush(101, entry, p);	/* ACTION AFTER funcBodyOpen */
+	actionLogPush(107, entry, p);	/* ACTION AFTER funcBodyOpen */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L334:	p = entry; actionLogLen = entryLog;
+L375:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15250,12 +17206,12 @@ static int p_protoEnd(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L335;
+	if (strncmp(p, ";", 1) != 0) goto L376;
 	p += 1;
-	actionLogPush(102, entry, p);	/* ACTION AFTER protoEnd */
+	actionLogPush(108, entry, p);	/* ACTION AFTER protoEnd */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L335:	p = entry; actionLogLen = entryLog;
+L376:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15267,28 +17223,28 @@ static int p_funcHead(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_funcSpec()) goto L337;
-	sp--; goto L338;
-L337:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L338:	;
+	if (!p_funcSpec()) goto L378;
+	sp--; goto L379;
+L378:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L379:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_modulKw()) goto L339;
-	sp--; goto L340;
-L339:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L340:	;
+	if (!p_modulKw()) goto L380;
+	sp--; goto L381;
+L380:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L381:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_retConstKw()) goto L341;
-	sp--; goto L342;
-L341:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L342:	;
-	if (!p_type()) goto L336;
-	if (!p_pointerDecl()) goto L336;
-	if (!p_defName()) goto L336;
-	if (!p_funcParams()) goto L336;
-	actionLogPush(103, entry, p);	/* ACTION AFTER funcHead */
+	if (!p_retConstKw()) goto L382;
+	sp--; goto L383;
+L382:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L383:	;
+	if (!p_type()) goto L377;
+	if (!p_pointerDecl()) goto L377;
+	if (!p_defName()) goto L377;
+	if (!p_funcParams()) goto L377;
+	actionLogPush(109, entry, p);	/* ACTION AFTER funcHead */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L336:	p = entry; actionLogLen = entryLog;
+L377:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15300,22 +17256,22 @@ static int p_funcSpec(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_staticInlineSpec()) goto L345;
-	goto L344;
-L345:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_inlineStaticSpec()) goto L346;
-	goto L344;
-L346:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_staticKw()) goto L347;
-	goto L344;
-L347:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_inlineKw()) goto L348;
-	goto L344;
-L348:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L343;
-L344:	sp--;
+	if (!p_staticInlineSpec()) goto L386;
+	goto L385;
+L386:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_inlineStaticSpec()) goto L387;
+	goto L385;
+L387:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_staticKw()) goto L388;
+	goto L385;
+L388:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_inlineKw()) goto L389;
+	goto L385;
+L389:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L384;
+L385:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L343:	p = entry; actionLogLen = entryLog;
+L384:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15326,11 +17282,11 @@ static int p_staticInlineSpec(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_staticKw()) goto L349;
-	if (!p_inlineKw()) goto L349;
+	if (!p_staticKw()) goto L390;
+	if (!p_inlineKw()) goto L390;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L349:	p = entry; actionLogLen = entryLog;
+L390:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15341,11 +17297,11 @@ static int p_inlineStaticSpec(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_inlineKw()) goto L350;
-	if (!p_staticKw()) goto L350;
+	if (!p_inlineKw()) goto L391;
+	if (!p_staticKw()) goto L391;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L350:	p = entry; actionLogLen = entryLog;
+L391:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15357,12 +17313,12 @@ static int p_inlineKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "inline", 6) != 0) goto L351;
-	if (idch((unsigned char)p[6])) goto L351;
+	if (strncmp(p, "inline", 6) != 0) goto L392;
+	if (idch((unsigned char)p[6])) goto L392;
 	p += 6;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L351:	p = entry; actionLogLen = entryLog;
+L392:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15374,12 +17330,12 @@ static int p_retConstKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "const", 5) != 0) goto L352;
-	if (idch((unsigned char)p[5])) goto L352;
+	if (strncmp(p, "const", 5) != 0) goto L393;
+	if (idch((unsigned char)p[5])) goto L393;
 	p += 5;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L352:	p = entry; actionLogLen = entryLog;
+L393:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15391,19 +17347,19 @@ static int p_funcParams(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_voidParams()) goto L355;
-	goto L354;
-L355:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_krParams()) goto L356;
-	goto L354;
-L356:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_normalParams()) goto L357;
-	goto L354;
-L357:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L353;
-L354:	sp--;
+	if (!p_voidParams()) goto L396;
+	goto L395;
+L396:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_krParams()) goto L397;
+	goto L395;
+L397:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_normalParams()) goto L398;
+	goto L395;
+L398:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L394;
+L395:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L353:	p = entry; actionLogLen = entryLog;
+L394:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15414,27 +17370,27 @@ static int p_krParams(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_krOpen()) goto L358;
-	if (!p_krName()) goto L358;
-L359:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_krOpen()) goto L399;
+	if (!p_krName()) goto L399;
+L400:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L360;
+	if (strncmp(p, ",", 1) != 0) goto L401;
 	p += 1;
-	if (!p_krName()) goto L360;
-	sp--; goto L359;
-L360:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_krName()) goto L401;
+	sp--; goto L400;
+L401:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L358;
+	if (strncmp(p, ")", 1) != 0) goto L399;
 	p += 1;
-	if (!p_krDecl()) goto L358;
-L361:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_krDecl()) goto L362;
-	sp--; goto L361;
-L362:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(110, entry, p);	/* ACTION AFTER krParams */
+	if (!p_krDecl()) goto L399;
+L402:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_krDecl()) goto L403;
+	sp--; goto L402;
+L403:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(116, entry, p);	/* ACTION AFTER krParams */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L358:	p = entry; actionLogLen = entryLog;
+L399:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15446,12 +17402,12 @@ static int p_krOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L363;
+	if (strncmp(p, "(", 1) != 0) goto L404;
 	p += 1;
-	actionLogPush(111, entry, p);	/* ACTION AFTER krOpen */
+	actionLogPush(117, entry, p);	/* ACTION AFTER krOpen */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L363:	p = entry; actionLogLen = entryLog;
+L404:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15463,11 +17419,11 @@ static int p_krName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L364;
-	actionLogPush(112, entry, p);	/* ACTION AFTER krName */
+	if (!p_ident()) goto L405;
+	actionLogPush(118, entry, p);	/* ACTION AFTER krName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L364:	p = entry; actionLogLen = entryLog;
+L405:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15479,30 +17435,30 @@ static int p_krDecl(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_registerKw()) goto L366;
-	sp--; goto L367;
-L366:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L367:	;
+	if (!p_registerKw()) goto L407;
+	sp--; goto L408;
+L407:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L408:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_constKw()) goto L368;
-	sp--; goto L369;
-L368:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L369:	;
-	if (!p_type()) goto L365;
-	if (!p_krDeclarator()) goto L365;
-L370:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_constKw()) goto L409;
+	sp--; goto L410;
+L409:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L410:	;
+	if (!p_type()) goto L406;
+	if (!p_krDeclarator()) goto L406;
+L411:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L371;
+	if (strncmp(p, ",", 1) != 0) goto L412;
 	p += 1;
-	if (!p_krDeclarator()) goto L371;
-	sp--; goto L370;
-L371:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_krDeclarator()) goto L412;
+	sp--; goto L411;
+L412:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L365;
+	if (strncmp(p, ";", 1) != 0) goto L406;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L365:	p = entry; actionLogLen = entryLog;
+L406:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15513,16 +17469,16 @@ static int p_krDeclarator(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_pointerDecl()) goto L372;
-	if (!p_krDeclName()) goto L372;
+	if (!p_pointerDecl()) goto L413;
+	if (!p_krDeclName()) goto L413;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_krArray()) goto L373;
-	sp--; goto L374;
-L373:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L374:	;
+	if (!p_krArray()) goto L414;
+	sp--; goto L415;
+L414:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L415:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L372:	p = entry; actionLogLen = entryLog;
+L413:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15534,11 +17490,11 @@ static int p_krDeclName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L375;
-	actionLogPush(115, entry, p);	/* ACTION AFTER krDeclName */
+	if (!p_ident()) goto L416;
+	actionLogPush(121, entry, p);	/* ACTION AFTER krDeclName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L375:	p = entry; actionLogLen = entryLog;
+L416:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15550,15 +17506,15 @@ static int p_krArray(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L376;
+	if (strncmp(p, "[", 1) != 0) goto L417;
 	p += 1;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L376;
+	if (strncmp(p, "]", 1) != 0) goto L417;
 	p += 1;
-	actionLogPush(116, entry, p);	/* ACTION AFTER krArray */
+	actionLogPush(122, entry, p);	/* ACTION AFTER krArray */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L376:	p = entry; actionLogLen = entryLog;
+L417:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15570,18 +17526,18 @@ static int p_voidParams(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L377;
+	if (strncmp(p, "(", 1) != 0) goto L418;
 	p += 1;
 	ws();
-	if (strncmp(p, "void", 4) != 0) goto L377;
-	if (idch((unsigned char)p[4])) goto L377;
+	if (strncmp(p, "void", 4) != 0) goto L418;
+	if (idch((unsigned char)p[4])) goto L418;
 	p += 4;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L377;
+	if (strncmp(p, ")", 1) != 0) goto L418;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L377:	p = entry; actionLogLen = entryLog;
+L418:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15593,15 +17549,15 @@ static int p_normalParams(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L378;
+	if (strncmp(p, "(", 1) != 0) goto L419;
 	p += 1;
-	if (!p_paramList()) goto L378;
+	if (!p_paramList()) goto L419;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L378;
+	if (strncmp(p, ")", 1) != 0) goto L419;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L378:	p = entry; actionLogLen = entryLog;
+L419:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15613,28 +17569,28 @@ static int p_paramList(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_param()) goto L380;
-L382:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_param()) goto L421;
+L423:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L383;
+	if (strncmp(p, ",", 1) != 0) goto L424;
 	p += 1;
-	if (!p_param()) goto L383;
-	sp--; goto L382;
-L383:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_param()) goto L424;
+	sp--; goto L423;
+L424:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L384;
+	if (strncmp(p, ",", 1) != 0) goto L425;
 	p += 1;
-	if (!p_funcEllipsis()) goto L384;
-	sp--; goto L385;
-L384:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L385:	;
-	sp--; goto L381;
-L380:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L381:	;
+	if (!p_funcEllipsis()) goto L425;
+	sp--; goto L426;
+L425:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L426:	;
+	sp--; goto L422;
+L421:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L422:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L379:	p = entry; actionLogLen = entryLog;
+L420:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15646,12 +17602,12 @@ static int p_funcEllipsis(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "...", 3) != 0) goto L386;
+	if (strncmp(p, "...", 3) != 0) goto L427;
 	p += 3;
-	actionLogPush(120, entry, p);	/* ACTION AFTER funcEllipsis */
+	actionLogPush(126, entry, p);	/* ACTION AFTER funcEllipsis */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L386:	p = entry; actionLogLen = entryLog;
+L427:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15663,41 +17619,41 @@ static int p_param(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_fnPtrParam()) goto L389;
-	goto L388;
-L389:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_ptrArrayParam()) goto L390;
-	goto L388;
-L390:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_fnPtrParam()) goto L430;
+	goto L429;
+L430:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_ptrArrayParam()) goto L431;
+	goto L429;
+L431:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_registerKw()) goto L392;
-	sp--; goto L393;
-L392:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L393:	;
+	if (!p_registerKw()) goto L433;
+	sp--; goto L434;
+L433:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L434:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_constKw()) goto L394;
-	sp--; goto L395;
-L394:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L395:	;
+	if (!p_constKw()) goto L435;
+	sp--; goto L436;
+L435:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L436:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_volatileKw()) goto L396;
-	sp--; goto L397;
-L396:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L397:	;
-	if (!p_type()) goto L391;
-	if (!p_pointerDecl()) goto L391;
+	if (!p_volatileKw()) goto L437;
+	sp--; goto L438;
+L437:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L438:	;
+	if (!p_type()) goto L432;
+	if (!p_pointerDecl()) goto L432;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_paramDecl()) goto L398;
-	sp--; goto L399;
-L398:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L399:	;
-	goto L388;
-L391:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L387;
-L388:	sp--;
-	actionLogPush(121, entry, p);	/* ACTION AFTER param */
+	if (!p_paramDecl()) goto L439;
+	sp--; goto L440;
+L439:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L440:	;
+	goto L429;
+L432:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L428;
+L429:	sp--;
+	actionLogPush(127, entry, p);	/* ACTION AFTER param */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L387:	p = entry; actionLogLen = entryLog;
+L428:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15708,27 +17664,27 @@ static int p_ptrArrayParam(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_type()) goto L400;
+	if (!p_type()) goto L441;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L400;
+	if (strncmp(p, "(", 1) != 0) goto L441;
 	p += 1;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L400;
-	if (strncmp(p, "*=", 2) == 0) goto L400;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L441;
+	if (strncmp(p, "*=", 2) == 0) goto L441;	/* Longest-Match */
 	p += 1;
-	if (!p_fnPtrParamName()) goto L400;
+	if (!p_fnPtrParamName()) goto L441;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L400;
+	if (strncmp(p, ")", 1) != 0) goto L441;
 	p += 1;
-	if (!p_arraySizeN()) goto L400;
-L401:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arraySizeN()) goto L402;
-	sp--; goto L401;
-L402:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(122, entry, p);	/* ACTION AFTER ptrArrayParam */
+	if (!p_arraySizeN()) goto L441;
+L442:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_arraySizeN()) goto L443;
+	sp--; goto L442;
+L443:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(128, entry, p);	/* ACTION AFTER ptrArrayParam */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L400:	p = entry; actionLogLen = entryLog;
+L441:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15739,26 +17695,26 @@ static int p_fnPtrParam(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_type()) goto L403;
-	if (!p_pointerDecl()) goto L403;
-	if (!p_fnPtrOpen()) goto L403;
+	if (!p_type()) goto L444;
+	if (!p_pointerDecl()) goto L444;
+	if (!p_fnPtrOpen()) goto L444;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L403;
-	if (strncmp(p, "*=", 2) == 0) goto L403;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L444;
+	if (strncmp(p, "*=", 2) == 0) goto L444;	/* Longest-Match */
 	p += 1;
-L404:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_pointerStar()) goto L405;
-	sp--; goto L404;
-L405:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	if (!p_fnPtrParamName()) goto L403;
+L445:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_pointerStar()) goto L446;
+	sp--; goto L445;
+L446:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_fnPtrParamName()) goto L444;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L403;
+	if (strncmp(p, ")", 1) != 0) goto L444;
 	p += 1;
-	if (!p_fnPtrParams()) goto L403;
-	actionLogPush(123, entry, p);	/* ACTION AFTER fnPtrParam */
+	if (!p_fnPtrParams()) goto L444;
+	actionLogPush(129, entry, p);	/* ACTION AFTER fnPtrParam */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L403:	p = entry; actionLogLen = entryLog;
+L444:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15770,10 +17726,10 @@ static int p_fnPtrParamName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L406;
+	if (!p_ident()) goto L447;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L406:	p = entry; actionLogLen = entryLog;
+L447:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15784,16 +17740,16 @@ static int p_paramDecl(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_paramName()) goto L407;
+	if (!p_paramName()) goto L448;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_paramArray()) goto L408;
-	sp--; goto L409;
-L408:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L409:	;
-	actionLogPush(125, entry, p);	/* ACTION AFTER paramDecl */
+	if (!p_paramArray()) goto L449;
+	sp--; goto L450;
+L449:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L450:	;
+	actionLogPush(131, entry, p);	/* ACTION AFTER paramDecl */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L407:	p = entry; actionLogLen = entryLog;
+L448:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15805,23 +17761,23 @@ static int p_paramArray(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L410;
+	if (strncmp(p, "[", 1) != 0) goto L451;
 	p += 1;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_constSize()) goto L411;
-	sp--; goto L412;
-L411:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L412:	;
+	if (!p_constSize()) goto L452;
+	sp--; goto L453;
+L452:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L453:	;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L410;
+	if (strncmp(p, "]", 1) != 0) goto L451;
 	p += 1;
-L413:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_paramArrayN()) goto L414;
-	sp--; goto L413;
-L414:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L454:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_paramArrayN()) goto L455;
+	sp--; goto L454;
+L455:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L410:	p = entry; actionLogLen = entryLog;
+L451:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15833,19 +17789,19 @@ static int p_paramArrayN(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L415;
+	if (strncmp(p, "[", 1) != 0) goto L456;
 	p += 1;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_constSize()) goto L416;
-	sp--; goto L417;
-L416:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L417:	;
+	if (!p_constSize()) goto L457;
+	sp--; goto L458;
+L457:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L458:	;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L415;
+	if (strncmp(p, "]", 1) != 0) goto L456;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L415:	p = entry; actionLogLen = entryLog;
+L456:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15856,18 +17812,18 @@ static int p_block(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_blockOpen()) goto L418;
-L419:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_statement()) goto L420;
-	sp--; goto L419;
-L420:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_blockOpen()) goto L459;
+L460:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_statement()) goto L461;
+	sp--; goto L460;
+L461:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, "}", 1) != 0) goto L418;
+	if (strncmp(p, "}", 1) != 0) goto L459;
 	p += 1;
-	actionLogPush(128, entry, p);	/* ACTION AFTER block */
+	actionLogPush(134, entry, p);	/* ACTION AFTER block */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L418:	p = entry; actionLogLen = entryLog;
+L459:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15879,12 +17835,12 @@ static int p_blockOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "{", 1) != 0) goto L421;
+	if (strncmp(p, "{", 1) != 0) goto L462;
 	p += 1;
-	actionLogPush(129, entry, p);	/* ACTION AFTER blockOpen */
+	actionLogPush(135, entry, p);	/* ACTION AFTER blockOpen */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L421:	p = entry; actionLogLen = entryLog;
+L462:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15896,16 +17852,16 @@ static int p_statement(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_labelStmt()) goto L424;
-	goto L423;
-L424:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_unlabeledStmt()) goto L425;
-	goto L423;
-L425:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L422;
-L423:	sp--;
+	if (!p_labelStmt()) goto L465;
+	goto L464;
+L465:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_unlabeledStmt()) goto L466;
+	goto L464;
+L466:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L463;
+L464:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L422:	p = entry; actionLogLen = entryLog;
+L463:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15917,67 +17873,70 @@ static int p_unlabeledStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_ifStmt()) goto L428;
-	goto L427;
-L428:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_whileStmt()) goto L429;
-	goto L427;
-L429:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_forStmt()) goto L430;
-	goto L427;
-L430:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_doStmt()) goto L431;
-	goto L427;
-L431:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_switchStmt()) goto L432;
-	goto L427;
-L432:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_breakStmt()) goto L433;
-	goto L427;
-L433:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_continueStmt()) goto L434;
-	goto L427;
-L434:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_gotoStmt()) goto L435;
-	goto L427;
-L435:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_returnStmt()) goto L436;
-	goto L427;
-L436:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_block()) goto L437;
-	goto L427;
-L437:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_emptyStmt()) goto L438;
-	goto L427;
-L438:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_voidCastStmt()) goto L439;
-	goto L427;
-L439:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_vaStmt()) goto L440;
-	goto L427;
-L440:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_callStmt()) goto L441;
-	goto L427;
-L441:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_incDecStmt()) goto L442;
-	goto L427;
-L442:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_assignStmt()) goto L443;
-	goto L427;
-L443:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_fnPtrVarDecl()) goto L444;
-	goto L427;
-L444:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_staticVarDecl()) goto L445;
-	goto L427;
-L445:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_varDecl()) goto L446;
-	goto L427;
-L446:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L426;
-L427:	sp--;
+	if (!p_ifStmt()) goto L469;
+	goto L468;
+L469:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_whileStmt()) goto L470;
+	goto L468;
+L470:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_forStmt()) goto L471;
+	goto L468;
+L471:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_doStmt()) goto L472;
+	goto L468;
+L472:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_switchStmt()) goto L473;
+	goto L468;
+L473:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_breakStmt()) goto L474;
+	goto L468;
+L474:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_continueStmt()) goto L475;
+	goto L468;
+L475:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_gotoStmt()) goto L476;
+	goto L468;
+L476:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_returnStmt()) goto L477;
+	goto L468;
+L477:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_block()) goto L478;
+	goto L468;
+L478:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_emptyStmt()) goto L479;
+	goto L468;
+L479:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_voidCastStmt()) goto L480;
+	goto L468;
+L480:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_vaStmt()) goto L481;
+	goto L468;
+L481:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_callStmt()) goto L482;
+	goto L468;
+L482:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_incDecStmt()) goto L483;
+	goto L468;
+L483:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_assignStmt()) goto L484;
+	goto L468;
+L484:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_commaStmt()) goto L485;
+	goto L468;
+L485:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_fnPtrVarDecl()) goto L486;
+	goto L468;
+L486:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_staticVarDecl()) goto L487;
+	goto L468;
+L487:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_varDecl()) goto L488;
+	goto L468;
+L488:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L467;
+L468:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L426:	p = entry; actionLogLen = entryLog;
+L467:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -15988,29 +17947,33 @@ static int p_fnPtrVarDecl(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_type()) goto L447;
-	if (!p_pointerDecl()) goto L447;
-	if (!p_fnPtrOpen()) goto L447;
+L490:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_castQualKw()) goto L491;
+	sp--; goto L490;
+L491:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_type()) goto L489;
+	if (!p_pointerDecl()) goto L489;
+	if (!p_fnPtrOpen()) goto L489;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L447;
-	if (strncmp(p, "*=", 2) == 0) goto L447;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L489;
+	if (strncmp(p, "*=", 2) == 0) goto L489;	/* Longest-Match */
 	p += 1;
-L448:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_pointerStar()) goto L449;
-	sp--; goto L448;
-L449:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	if (!p_fnPtrVarName()) goto L447;
+L492:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_pointerStar()) goto L493;
+	sp--; goto L492;
+L493:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_fnPtrVarName()) goto L489;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L447;
+	if (strncmp(p, ")", 1) != 0) goto L489;
 	p += 1;
-	if (!p_fnPtrParams()) goto L447;
+	if (!p_fnPtrParams()) goto L489;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L447;
+	if (strncmp(p, ";", 1) != 0) goto L489;
 	p += 1;
-	actionLogPush(132, entry, p);	/* ACTION AFTER fnPtrVarDecl */
+	actionLogPush(138, entry, p);	/* ACTION AFTER fnPtrVarDecl */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L447:	p = entry; actionLogLen = entryLog;
+L489:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16022,10 +17985,10 @@ static int p_fnPtrVarName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L450;
+	if (!p_ident()) goto L494;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L450:	p = entry; actionLogLen = entryLog;
+L494:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16036,52 +17999,52 @@ static int p_staticVarDecl(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_staticKw()) goto L451;
+	if (!p_staticKw()) goto L495;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_constKw()) goto L452;
-	sp--; goto L453;
-L452:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L453:	;
+	if (!p_constKw()) goto L496;
+	sp--; goto L497;
+L496:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L497:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_volatileKw()) goto L454;
-	sp--; goto L455;
-L454:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L455:	;
-	if (!p_type()) goto L451;
-	if (!p_pointerDecl()) goto L451;
-	if (!p_staticLocalName()) goto L451;
+	if (!p_volatileKw()) goto L498;
+	sp--; goto L499;
+L498:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L499:	;
+	if (!p_type()) goto L495;
+	if (!p_pointerDecl()) goto L495;
+	if (!p_staticLocalName()) goto L495;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_staticArrayDim()) goto L457;
-	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	ws();
-	if (strncmp(p, "=", 1) != 0) goto L458;
-	if (strncmp(p, "==", 2) == 0) goto L458;	/* Longest-Match */
-	p += 1;
-	if (!p_staticArrayInit()) goto L458;
-	sp--; goto L459;
-L458:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L459:	;
-	goto L456;
-L457:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_staticArrayDim()) goto L501;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "=", 1) != 0) goto L461;
-	if (strncmp(p, "==", 2) == 0) goto L461;	/* Longest-Match */
+	if (strncmp(p, "=", 1) != 0) goto L502;
+	if (strncmp(p, "==", 2) == 0) goto L502;	/* Longest-Match */
 	p += 1;
-	if (!p_staticInit()) goto L461;
-	sp--; goto L462;
-L461:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L462:	;
-	goto L456;
-L460:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L451;
-L456:	sp--;
+	if (!p_staticArrayInit()) goto L502;
+	sp--; goto L503;
+L502:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L503:	;
+	goto L500;
+L501:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L451;
+	if (strncmp(p, "=", 1) != 0) goto L505;
+	if (strncmp(p, "==", 2) == 0) goto L505;	/* Longest-Match */
 	p += 1;
-	actionLogPush(134, entry, p);	/* ACTION AFTER staticVarDecl */
+	if (!p_staticInit()) goto L505;
+	sp--; goto L506;
+L505:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L506:	;
+	goto L500;
+L504:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L495;
+L500:	sp--;
+	ws();
+	if (strncmp(p, ";", 1) != 0) goto L495;
+	p += 1;
+	actionLogPush(140, entry, p);	/* ACTION AFTER staticVarDecl */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L451:	p = entry; actionLogLen = entryLog;
+L495:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16093,11 +18056,11 @@ static int p_staticLocalName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L463;
-	actionLogPush(135, entry, p);	/* ACTION AFTER staticLocalName */
+	if (!p_ident()) goto L507;
+	actionLogPush(141, entry, p);	/* ACTION AFTER staticLocalName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L463:	p = entry; actionLogLen = entryLog;
+L507:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16109,19 +18072,19 @@ static int p_staticArrayDim(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L464;
+	if (strncmp(p, "[", 1) != 0) goto L508;
 	p += 1;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_initNumber()) goto L465;
-	sp--; goto L466;
-L465:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L466:	;
+	if (!p_initNumber()) goto L509;
+	sp--; goto L510;
+L509:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L510:	;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L464;
+	if (strncmp(p, "]", 1) != 0) goto L508;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L464:	p = entry; actionLogLen = entryLog;
+L508:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16133,22 +18096,22 @@ static int p_staticArrayInit(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_initList()) goto L469;
-	goto L468;
-L469:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_globalStringInit()) goto L470;
-	goto L468;
-L470:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_globalValue()) goto L471;
-	goto L468;
-L471:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_staticRuntimeInit()) goto L472;
-	goto L468;
-L472:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L467;
-L468:	sp--;
+	if (!p_initList()) goto L513;
+	goto L512;
+L513:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_globalStringInit()) goto L514;
+	goto L512;
+L514:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_globalValue()) goto L515;
+	goto L512;
+L515:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_staticRuntimeInit()) goto L516;
+	goto L512;
+L516:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L511;
+L512:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L467:	p = entry; actionLogLen = entryLog;
+L511:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16160,19 +18123,19 @@ static int p_staticInit(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_globalValue()) goto L475;
-	goto L474;
-L475:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initList()) goto L476;
-	goto L474;
-L476:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_staticRuntimeInit()) goto L477;
-	goto L474;
-L477:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L473;
-L474:	sp--;
+	if (!p_globalValue()) goto L519;
+	goto L518;
+L519:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_initList()) goto L520;
+	goto L518;
+L520:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_staticRuntimeInit()) goto L521;
+	goto L518;
+L521:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L517;
+L518:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L473:	p = entry; actionLogLen = entryLog;
+L517:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16183,11 +18146,11 @@ static int p_staticRuntimeInit(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_expr()) goto L478;
-	actionLogPush(139, entry, p);	/* ACTION AFTER staticRuntimeInit */
+	if (!p_expr()) goto L522;
+	actionLogPush(145, entry, p);	/* ACTION AFTER staticRuntimeInit */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L478:	p = entry; actionLogLen = entryLog;
+L522:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16198,31 +18161,31 @@ static int p_switchStmt(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_switchKw()) goto L479;
+	if (!p_switchKw()) goto L523;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L479;
+	if (strncmp(p, "(", 1) != 0) goto L523;
 	p += 1;
-	if (!p_switchCond()) goto L479;
+	if (!p_switchCond()) goto L523;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L479;
+	if (strncmp(p, ")", 1) != 0) goto L523;
 	p += 1;
 	ws();
-	if (strncmp(p, "{", 1) != 0) goto L479;
+	if (strncmp(p, "{", 1) != 0) goto L523;
 	p += 1;
-L480:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_caseGroup()) goto L481;
-	sp--; goto L480;
-L481:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L524:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_caseGroup()) goto L525;
+	sp--; goto L524;
+L525:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_defaultGroup()) goto L482;
-	sp--; goto L483;
-L482:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L483:	;
-	if (!p_switchClose()) goto L479;
-	actionLogPush(140, entry, p);	/* ACTION AFTER switchStmt */
+	if (!p_defaultGroup()) goto L526;
+	sp--; goto L527;
+L526:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L527:	;
+	if (!p_switchClose()) goto L523;
+	actionLogPush(146, entry, p);	/* ACTION AFTER switchStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L479:	p = entry; actionLogLen = entryLog;
+L523:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16234,13 +18197,13 @@ static int p_switchKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "switch", 6) != 0) goto L484;
-	if (idch((unsigned char)p[6])) goto L484;
+	if (strncmp(p, "switch", 6) != 0) goto L528;
+	if (idch((unsigned char)p[6])) goto L528;
 	p += 6;
-	actionLogPush(141, entry, p);	/* ACTION AFTER switchKw */
+	actionLogPush(147, entry, p);	/* ACTION AFTER switchKw */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L484:	p = entry; actionLogLen = entryLog;
+L528:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16251,11 +18214,11 @@ static int p_switchCond(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_expr()) goto L485;
-	actionLogPush(142, entry, p);	/* ACTION AFTER switchCond */
+	if (!p_expr()) goto L529;
+	actionLogPush(148, entry, p);	/* ACTION AFTER switchCond */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L485:	p = entry; actionLogLen = entryLog;
+L529:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16267,11 +18230,11 @@ static int p_switchClose(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "}", 1) != 0) goto L486;
+	if (strncmp(p, "}", 1) != 0) goto L530;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L486:	p = entry; actionLogLen = entryLog;
+L530:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16282,12 +18245,12 @@ static int p_caseGroup(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_caseLabelRun()) goto L487;
-	if (!p_caseBody()) goto L487;
-	actionLogPush(144, entry, p);	/* ACTION AFTER caseGroup */
+	if (!p_caseLabelRun()) goto L531;
+	if (!p_caseBody()) goto L531;
+	actionLogPush(150, entry, p);	/* ACTION AFTER caseGroup */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L487:	p = entry; actionLogLen = entryLog;
+L531:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16298,15 +18261,15 @@ static int p_caseLabelRun(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_caseLabel()) goto L488;
-L489:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_caseLabel()) goto L490;
-	sp--; goto L489;
-L490:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(145, entry, p);	/* ACTION AFTER caseLabelRun */
+	if (!p_caseLabel()) goto L532;
+L533:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_caseLabel()) goto L534;
+	sp--; goto L533;
+L534:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(151, entry, p);	/* ACTION AFTER caseLabelRun */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L488:	p = entry; actionLogLen = entryLog;
+L532:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16318,17 +18281,17 @@ static int p_caseLabel(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "case", 4) != 0) goto L491;
-	if (idch((unsigned char)p[4])) goto L491;
+	if (strncmp(p, "case", 4) != 0) goto L535;
+	if (idch((unsigned char)p[4])) goto L535;
 	p += 4;
-	if (!p_caseValue()) goto L491;
+	if (!p_caseValue()) goto L535;
 	ws();
-	if (strncmp(p, ":", 1) != 0) goto L491;
+	if (strncmp(p, ":", 1) != 0) goto L535;
 	p += 1;
-	actionLogPush(146, entry, p);	/* ACTION AFTER caseLabel */
+	actionLogPush(152, entry, p);	/* ACTION AFTER caseLabel */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L491:	p = entry; actionLogLen = entryLog;
+L535:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16341,22 +18304,22 @@ static int p_caseValue(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_ident()) goto L494;
-	goto L493;
-L494:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_caseNeg()) goto L495;
-	goto L493;
-L495:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_caseNumber()) goto L496;
-	goto L493;
-L496:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_caseChar()) goto L497;
-	goto L493;
-L497:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L492;
-L493:	sp--;
+	if (!p_ident()) goto L538;
+	goto L537;
+L538:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_caseNeg()) goto L539;
+	goto L537;
+L539:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_caseNumber()) goto L540;
+	goto L537;
+L540:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_caseChar()) goto L541;
+	goto L537;
+L541:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L536;
+L537:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L492:	p = entry; actionLogLen = entryLog;
+L536:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16368,16 +18331,16 @@ static int p_caseChar(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "'", 1) != 0) goto L498;
+	if (strncmp(p, "'", 1) != 0) goto L542;
 	p += 1;
 	ws();
-	if (!p_charLitBody()) goto L498;
+	if (!p_charLitBody()) goto L542;
 	ws();
-	if (strncmp(p, "'", 1) != 0) goto L498;
+	if (strncmp(p, "'", 1) != 0) goto L542;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L498:	p = entry; actionLogLen = entryLog;
+L542:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16389,15 +18352,15 @@ static int p_caseNeg(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "-", 1) != 0) goto L499;
-	if (strncmp(p, "-=", 2) == 0) goto L499;	/* Longest-Match */
-	if (strncmp(p, "->", 2) == 0) goto L499;	/* Longest-Match */
-	if (strncmp(p, "--", 2) == 0) goto L499;	/* Longest-Match */
+	if (strncmp(p, "-", 1) != 0) goto L543;
+	if (strncmp(p, "-=", 2) == 0) goto L543;	/* Longest-Match */
+	if (strncmp(p, "->", 2) == 0) goto L543;	/* Longest-Match */
+	if (strncmp(p, "--", 2) == 0) goto L543;	/* Longest-Match */
 	p += 1;
-	if (!p_caseNumber()) goto L499;
+	if (!p_caseNumber()) goto L543;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L499:	p = entry; actionLogLen = entryLog;
+L543:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16410,23 +18373,23 @@ static int p_caseNumber(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_hexNumber()) goto L502;
-	goto L501;
-L502:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_hexNumber()) goto L546;
+	goto L545;
+L546:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (!p_decNumber()) goto L503;
-	goto L501;
-L503:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L500;
-L501:	sp--;
+	if (!p_decNumber()) goto L547;
+	goto L545;
+L547:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L544;
+L545:	sp--;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_integerSuffix()) goto L504;
-	sp--; goto L505;
-L504:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L505:	;
+	if (!p_integerSuffix()) goto L548;
+	sp--; goto L549;
+L548:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L549:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L500:	p = entry; actionLogLen = entryLog;
+L544:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16437,13 +18400,13 @@ static int p_caseBody(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-L507:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_unlabeledStmt()) goto L508;
-	sp--; goto L507;
-L508:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L551:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_unlabeledStmt()) goto L552;
+	sp--; goto L551;
+L552:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L506:	p = entry; actionLogLen = entryLog;
+L550:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16454,11 +18417,11 @@ static int p_defaultGroup(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_defaultLabel()) goto L509;
-	if (!p_caseBody()) goto L509;
+	if (!p_defaultLabel()) goto L553;
+	if (!p_caseBody()) goto L553;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L509:	p = entry; actionLogLen = entryLog;
+L553:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16470,16 +18433,16 @@ static int p_defaultLabel(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "default", 7) != 0) goto L510;
-	if (idch((unsigned char)p[7])) goto L510;
+	if (strncmp(p, "default", 7) != 0) goto L554;
+	if (idch((unsigned char)p[7])) goto L554;
 	p += 7;
 	ws();
-	if (strncmp(p, ":", 1) != 0) goto L510;
+	if (strncmp(p, ":", 1) != 0) goto L554;
 	p += 1;
-	actionLogPush(153, entry, p);	/* ACTION AFTER defaultLabel */
+	actionLogPush(159, entry, p);	/* ACTION AFTER defaultLabel */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L510:	p = entry; actionLogLen = entryLog;
+L554:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16491,35 +18454,35 @@ static int p_varDecl(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_registerKw()) goto L512;
-	sp--; goto L513;
-L512:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L513:	;
+	if (!p_registerKw()) goto L556;
+	sp--; goto L557;
+L556:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L557:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_constKw()) goto L514;
-	sp--; goto L515;
-L514:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L515:	;
+	if (!p_constKw()) goto L558;
+	sp--; goto L559;
+L558:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L559:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_volatileKw()) goto L516;
-	sp--; goto L517;
-L516:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L517:	;
-	if (!p_type()) goto L511;
-	if (!p_varDeclarator()) goto L511;
-L518:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_volatileKw()) goto L560;
+	sp--; goto L561;
+L560:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L561:	;
+	if (!p_type()) goto L555;
+	if (!p_varDeclarator()) goto L555;
+L562:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L519;
+	if (strncmp(p, ",", 1) != 0) goto L563;
 	p += 1;
-	if (!p_varDeclarator()) goto L519;
-	sp--; goto L518;
-L519:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_varDeclarator()) goto L563;
+	sp--; goto L562;
+L563:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L511;
+	if (strncmp(p, ";", 1) != 0) goto L555;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L511:	p = entry; actionLogLen = entryLog;
+L555:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16531,12 +18494,12 @@ static int p_registerKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "register", 8) != 0) goto L520;
-	if (idch((unsigned char)p[8])) goto L520;
+	if (strncmp(p, "register", 8) != 0) goto L564;
+	if (idch((unsigned char)p[8])) goto L564;
 	p += 8;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L520:	p = entry; actionLogLen = entryLog;
+L564:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16548,16 +18511,16 @@ static int p_varDeclarator(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_ptrArrayDecl()) goto L523;
-	goto L522;
-L523:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_plainVarDeclarator()) goto L524;
-	goto L522;
-L524:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L521;
-L522:	sp--;
+	if (!p_ptrArrayDecl()) goto L567;
+	goto L566;
+L567:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_plainVarDeclarator()) goto L568;
+	goto L566;
+L568:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L565;
+L566:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L521:	p = entry; actionLogLen = entryLog;
+L565:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16568,20 +18531,20 @@ static int p_plainVarDeclarator(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_pointerDecl()) goto L525;
-	if (!p_localDecl()) goto L525;
+	if (!p_pointerDecl()) goto L569;
+	if (!p_localDecl()) goto L569;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "=", 1) != 0) goto L526;
-	if (strncmp(p, "==", 2) == 0) goto L526;	/* Longest-Match */
+	if (strncmp(p, "=", 1) != 0) goto L570;
+	if (strncmp(p, "==", 2) == 0) goto L570;	/* Longest-Match */
 	p += 1;
-	if (!p_varInit()) goto L526;
-	sp--; goto L527;
-L526:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L527:	;
+	if (!p_varInit()) goto L570;
+	sp--; goto L571;
+L570:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L571:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L525:	p = entry; actionLogLen = entryLog;
+L569:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16593,25 +18556,25 @@ static int p_ptrArrayDecl(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L528;
+	if (strncmp(p, "(", 1) != 0) goto L572;
 	p += 1;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L528;
-	if (strncmp(p, "*=", 2) == 0) goto L528;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L572;
+	if (strncmp(p, "*=", 2) == 0) goto L572;	/* Longest-Match */
 	p += 1;
-	if (!p_localName()) goto L528;
+	if (!p_localName()) goto L572;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L528;
+	if (strncmp(p, ")", 1) != 0) goto L572;
 	p += 1;
-	if (!p_arraySizeN()) goto L528;
-L529:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arraySizeN()) goto L530;
-	sp--; goto L529;
-L530:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(158, entry, p);	/* ACTION AFTER ptrArrayDecl */
+	if (!p_arraySizeN()) goto L572;
+L573:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_arraySizeN()) goto L574;
+	sp--; goto L573;
+L574:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(164, entry, p);	/* ACTION AFTER ptrArrayDecl */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L528:	p = entry; actionLogLen = entryLog;
+L572:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16622,20 +18585,20 @@ static int p_localDecl(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_localName()) goto L531;
+	if (!p_localName()) goto L575;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arraySize()) goto L532;
-L534:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arraySizeN()) goto L535;
-	sp--; goto L534;
-L535:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L533;
-L532:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L533:	;
-	actionLogPush(159, entry, p);	/* ACTION AFTER localDecl */
+	if (!p_arraySize()) goto L576;
+L578:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_arraySizeN()) goto L579;
+	sp--; goto L578;
+L579:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L577;
+L576:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L577:	;
+	actionLogPush(165, entry, p);	/* ACTION AFTER localDecl */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L531:	p = entry; actionLogLen = entryLog;
+L575:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16647,20 +18610,20 @@ static int p_varInit(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arrayStringInit()) goto L538;
-	goto L537;
-L538:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_expr()) goto L539;
-	goto L537;
-L539:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initList()) goto L540;
-	goto L537;
-L540:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L536;
-L537:	sp--;
-	actionLogPush(160, entry, p);	/* ACTION AFTER varInit */
+	if (!p_arrayStringInit()) goto L582;
+	goto L581;
+L582:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_expr()) goto L583;
+	goto L581;
+L583:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_initList()) goto L584;
+	goto L581;
+L584:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L580;
+L581:	sp--;
+	actionLogPush(166, entry, p);	/* ACTION AFTER varInit */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L536:	p = entry; actionLogLen = entryLog;
+L580:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16672,11 +18635,11 @@ static int p_arrayStringInit(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_stringLit()) goto L541;
-	actionLogPush(161, entry, p);	/* ACTION AFTER arrayStringInit */
+	if (!p_stringLit()) goto L585;
+	actionLogPush(167, entry, p);	/* ACTION AFTER arrayStringInit */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L541:	p = entry; actionLogLen = entryLog;
+L585:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16688,23 +18651,23 @@ static int p_initList(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "{", 1) != 0) goto L542;
+	if (strncmp(p, "{", 1) != 0) goto L586;
 	p += 1;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_initItem()) goto L543;
-L545:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_initMore()) goto L546;
-	sp--; goto L545;
-L546:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L544;
-L543:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L544:	;
+	if (!p_initItem()) goto L587;
+L589:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_initMore()) goto L590;
+	sp--; goto L589;
+L590:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L588;
+L587:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L588:	;
 	ws();
-	if (strncmp(p, "}", 1) != 0) goto L542;
+	if (strncmp(p, "}", 1) != 0) goto L586;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L542:	p = entry; actionLogLen = entryLog;
+L586:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16716,16 +18679,16 @@ static int p_initMore(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L547;
+	if (strncmp(p, ",", 1) != 0) goto L591;
 	p += 1;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_initItem()) goto L548;
-	sp--; goto L549;
-L548:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L549:	;
+	if (!p_initItem()) goto L592;
+	sp--; goto L593;
+L592:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L593:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L547:	p = entry; actionLogLen = entryLog;
+L591:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16737,21 +18700,21 @@ static int p_initItem(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_initArrayDesig()) goto L552;
-	if (!p_initValue()) goto L552;
-	goto L551;
-L552:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initFieldDesig()) goto L553;
-	if (!p_initValue()) goto L553;
-	goto L551;
-L553:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initValue()) goto L554;
-	goto L551;
-L554:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L550;
-L551:	sp--;
+	if (!p_initArrayDesig()) goto L596;
+	if (!p_initValue()) goto L596;
+	goto L595;
+L596:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_initFieldDesig()) goto L597;
+	if (!p_initValue()) goto L597;
+	goto L595;
+L597:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_initValue()) goto L598;
+	goto L595;
+L598:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L594;
+L595:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L550:	p = entry; actionLogLen = entryLog;
+L594:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16763,19 +18726,19 @@ static int p_initArrayDesig(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L555;
+	if (strncmp(p, "[", 1) != 0) goto L599;
 	p += 1;
-	if (!p_constSize()) goto L555;
+	if (!p_constSize()) goto L599;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L555;
+	if (strncmp(p, "]", 1) != 0) goto L599;
 	p += 1;
 	ws();
-	if (strncmp(p, "=", 1) != 0) goto L555;
-	if (strncmp(p, "==", 2) == 0) goto L555;	/* Longest-Match */
+	if (strncmp(p, "=", 1) != 0) goto L599;
+	if (strncmp(p, "==", 2) == 0) goto L599;	/* Longest-Match */
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L555:	p = entry; actionLogLen = entryLog;
+L599:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16787,18 +18750,18 @@ static int p_initFieldDesig(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ".", 1) != 0) goto L556;
-	if (strncmp(p, "...", 3) == 0) goto L556;	/* Longest-Match */
+	if (strncmp(p, ".", 1) != 0) goto L600;
+	if (strncmp(p, "...", 3) == 0) goto L600;	/* Longest-Match */
 	p += 1;
 	ws();
-	if (!p_ident()) goto L556;
+	if (!p_ident()) goto L600;
 	ws();
-	if (strncmp(p, "=", 1) != 0) goto L556;
-	if (strncmp(p, "==", 2) == 0) goto L556;	/* Longest-Match */
+	if (strncmp(p, "=", 1) != 0) goto L600;
+	if (strncmp(p, "==", 2) == 0) goto L600;	/* Longest-Match */
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L556:	p = entry; actionLogLen = entryLog;
+L600:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16810,28 +18773,79 @@ static int p_initValue(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_initFloat()) goto L559;
-	goto L558;
-L559:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initNumber()) goto L560;
-	goto L558;
-L560:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initNeg()) goto L561;
-	goto L558;
-L561:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initBool()) goto L562;
-	goto L558;
-L562:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initString()) goto L563;
-	goto L558;
-L563:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initList()) goto L564;
-	goto L558;
-L564:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L557;
-L558:	sp--;
+	if (!p_initFloat()) goto L603;
+	goto L602;
+L603:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_initNegFloat()) goto L604;
+	goto L602;
+L604:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_initString()) goto L605;
+	goto L602;
+L605:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_initList()) goto L606;
+	goto L602;
+L606:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_initAddrOf()) goto L607;
+	goto L602;
+L607:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_ceCond()) goto L608;
+	goto L602;
+L608:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L601;
+L602:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L557:	p = entry; actionLogLen = entryLog;
+L601:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* initNegFloat */
+static int p_initNegFloat(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (strncmp(p, "-", 1) != 0) goto L609;
+	if (strncmp(p, "-=", 2) == 0) goto L609;	/* Longest-Match */
+	if (strncmp(p, "->", 2) == 0) goto L609;	/* Longest-Match */
+	if (strncmp(p, "--", 2) == 0) goto L609;	/* Longest-Match */
+	p += 1;
+	if (!p_initFloat()) goto L609;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L609:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* initAddrOf */
+static int p_initAddrOf(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (strncmp(p, "&", 1) != 0) goto L610;
+	if (strncmp(p, "&&", 2) == 0) goto L610;	/* Longest-Match */
+	if (strncmp(p, "&=", 2) == 0) goto L610;	/* Longest-Match */
+	p += 1;
+	ws();
+	if (!p_ident()) goto L610;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (strncmp(p, "[", 1) != 0) goto L611;
+	p += 1;
+	if (!p_constSize()) goto L611;
+	ws();
+	if (strncmp(p, "]", 1) != 0) goto L611;
+	p += 1;
+	sp--; goto L612;
+L611:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L612:	;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L610:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16843,19 +18857,19 @@ static int p_initString(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "\"", 1) != 0) goto L565;
+	if (strncmp(p, "\"", 1) != 0) goto L613;
 	p += 1;
-L566:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+L614:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_character()) goto L567;
-	sp--; goto L566;
-L567:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_character()) goto L615;
+	sp--; goto L614;
+L615:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (strncmp(p, "\"", 1) != 0) goto L565;
+	if (strncmp(p, "\"", 1) != 0) goto L613;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L565:	p = entry; actionLogLen = entryLog;
+L613:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16868,21 +18882,21 @@ static int p_initBool(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "true", 4) != 0) goto L570;
-	if (idch((unsigned char)p[4])) goto L570;
+	if (strncmp(p, "true", 4) != 0) goto L618;
+	if (idch((unsigned char)p[4])) goto L618;
 	p += 4;
-	goto L569;
-L570:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L617;
+L618:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "false", 5) != 0) goto L571;
-	if (idch((unsigned char)p[5])) goto L571;
+	if (strncmp(p, "false", 5) != 0) goto L619;
+	if (idch((unsigned char)p[5])) goto L619;
 	p += 5;
-	goto L569;
-L571:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L568;
-L569:	sp--;
+	goto L617;
+L619:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L616;
+L617:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L568:	p = entry; actionLogLen = entryLog;
+L616:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16894,22 +18908,22 @@ static int p_initNeg(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "-", 1) != 0) goto L572;
-	if (strncmp(p, "-=", 2) == 0) goto L572;	/* Longest-Match */
-	if (strncmp(p, "->", 2) == 0) goto L572;	/* Longest-Match */
-	if (strncmp(p, "--", 2) == 0) goto L572;	/* Longest-Match */
+	if (strncmp(p, "-", 1) != 0) goto L620;
+	if (strncmp(p, "-=", 2) == 0) goto L620;	/* Longest-Match */
+	if (strncmp(p, "->", 2) == 0) goto L620;	/* Longest-Match */
+	if (strncmp(p, "--", 2) == 0) goto L620;	/* Longest-Match */
 	p += 1;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_initFloat()) goto L574;
-	goto L573;
-L574:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_initNumber()) goto L575;
-	goto L573;
-L575:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L572;
-L573:	sp--;
+	if (!p_initFloat()) goto L622;
+	goto L621;
+L622:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_initNumber()) goto L623;
+	goto L621;
+L623:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L620;
+L621:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L572:	p = entry; actionLogLen = entryLog;
+L620:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16920,18 +18934,38 @@ static int p_initFloat(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_digit()) goto L576;
-L577:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_digit()) goto L626;
+L627:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_digit()) goto L578;
-	sp--; goto L577;
-L578:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_digit()) goto L628;
+	sp--; goto L627;
+L628:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (!p_floatTail()) goto L576;
+	if (!p_floatTail()) goto L626;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (!p_floatSuffix()) goto L629;
+	sp--; goto L630;
+L629:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L630:	;
+	goto L625;
+L626:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_floatLead()) goto L631;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (!p_floatSuffix()) goto L632;
+	sp--; goto L633;
+L632:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L633:	;
+	goto L625;
+L631:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L624;
+L625:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L576:	p = entry; actionLogLen = entryLog;
+L624:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16944,23 +18978,23 @@ static int p_initNumber(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_hexNumber()) goto L581;
-	goto L580;
-L581:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_hexNumber()) goto L636;
+	goto L635;
+L636:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (!p_decNumber()) goto L582;
-	goto L580;
-L582:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L579;
-L580:	sp--;
+	if (!p_decNumber()) goto L637;
+	goto L635;
+L637:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L634;
+L635:	sp--;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (!p_integerSuffix()) goto L583;
-	sp--; goto L584;
-L583:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L584:	;
+	if (!p_integerSuffix()) goto L638;
+	sp--; goto L639;
+L638:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L639:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L579:	p = entry; actionLogLen = entryLog;
+L634:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16972,22 +19006,22 @@ static int p_assignStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_chainAssign()) goto L587;
-	goto L586;
-L587:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_target()) goto L588;
-	if (!p_assignop()) goto L588;
-	if (!p_expr()) goto L588;
+	if (!p_chainAssign()) goto L642;
+	goto L641;
+L642:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_target()) goto L643;
+	if (!p_assignop()) goto L643;
+	if (!p_expr()) goto L643;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L588;
+	if (strncmp(p, ";", 1) != 0) goto L643;
 	p += 1;
-	goto L586;
-L588:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L585;
-L586:	sp--;
-	actionLogPush(173, entry, p);	/* ACTION AFTER assignStmt */
+	goto L641;
+L643:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L640;
+L641:	sp--;
+	actionLogPush(181, entry, p);	/* ACTION AFTER assignStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L585:	p = entry; actionLogLen = entryLog;
+L640:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -16998,18 +19032,18 @@ static int p_chainAssign(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_target()) goto L589;
-	if (!p_assignop()) goto L589;
-	if (!p_target()) goto L589;
-	if (!p_assignop()) goto L589;
-	if (!p_expr()) goto L589;
+	if (!p_target()) goto L644;
+	if (!p_assignop()) goto L644;
+	if (!p_target()) goto L644;
+	if (!p_assignop()) goto L644;
+	if (!p_expr()) goto L644;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L589;
+	if (strncmp(p, ";", 1) != 0) goto L644;
 	p += 1;
-	actionLogPush(174, entry, p);	/* ACTION AFTER chainAssign */
+	actionLogPush(182, entry, p);	/* ACTION AFTER chainAssign */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L589:	p = entry; actionLogLen = entryLog;
+L644:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17022,66 +19056,66 @@ static int p_assignop(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "=", 1) != 0) goto L592;
-	if (strncmp(p, "==", 2) == 0) goto L592;	/* Longest-Match */
+	if (strncmp(p, "=", 1) != 0) goto L647;
+	if (strncmp(p, "==", 2) == 0) goto L647;	/* Longest-Match */
 	p += 1;
-	goto L591;
-L592:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L646;
+L647:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "+=", 2) != 0) goto L593;
+	if (strncmp(p, "+=", 2) != 0) goto L648;
 	p += 2;
-	goto L591;
-L593:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L646;
+L648:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "-=", 2) != 0) goto L594;
+	if (strncmp(p, "-=", 2) != 0) goto L649;
 	p += 2;
-	goto L591;
-L594:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L646;
+L649:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "*=", 2) != 0) goto L595;
+	if (strncmp(p, "*=", 2) != 0) goto L650;
 	p += 2;
-	goto L591;
-L595:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L646;
+L650:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "/=", 2) != 0) goto L596;
+	if (strncmp(p, "/=", 2) != 0) goto L651;
 	p += 2;
-	goto L591;
-L596:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L646;
+L651:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "%=", 2) != 0) goto L597;
+	if (strncmp(p, "%=", 2) != 0) goto L652;
 	p += 2;
-	goto L591;
-L597:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L646;
+L652:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "<<=", 3) != 0) goto L598;
+	if (strncmp(p, "<<=", 3) != 0) goto L653;
 	p += 3;
-	goto L591;
-L598:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L646;
+L653:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, ">>=", 3) != 0) goto L599;
+	if (strncmp(p, ">>=", 3) != 0) goto L654;
 	p += 3;
-	goto L591;
-L599:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L646;
+L654:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "&=", 2) != 0) goto L600;
+	if (strncmp(p, "&=", 2) != 0) goto L655;
 	p += 2;
-	goto L591;
-L600:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L646;
+L655:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "^=", 2) != 0) goto L601;
+	if (strncmp(p, "^=", 2) != 0) goto L656;
 	p += 2;
-	goto L591;
-L601:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L646;
+L656:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "|=", 2) != 0) goto L602;
+	if (strncmp(p, "|=", 2) != 0) goto L657;
 	p += 2;
-	goto L591;
-L602:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L590;
-L591:	sp--;
-	actionLogPush(175, entry, p);	/* ACTION AFTER assignop */
+	goto L646;
+L657:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L645;
+L646:	sp--;
+	actionLogPush(183, entry, p);	/* ACTION AFTER assignop */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L590:	p = entry; actionLogLen = entryLog;
+L645:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17093,23 +19127,23 @@ static int p_callStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_call()) goto L605;
+	if (!p_call()) goto L660;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L605;
+	if (strncmp(p, ";", 1) != 0) goto L660;
 	p += 1;
-	goto L604;
-L605:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_indirectCall()) goto L606;
+	goto L659;
+L660:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_indirectCall()) goto L661;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L606;
+	if (strncmp(p, ";", 1) != 0) goto L661;
 	p += 1;
-	goto L604;
-L606:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L603;
-L604:	sp--;
-	actionLogPush(176, entry, p);	/* ACTION AFTER callStmt */
+	goto L659;
+L661:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L658;
+L659:	sp--;
+	actionLogPush(184, entry, p);	/* ACTION AFTER callStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L603:	p = entry; actionLogLen = entryLog;
+L658:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17121,22 +19155,22 @@ static int p_vaStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_vaStartCall()) goto L609;
+	if (!p_vaStartCall()) goto L664;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L609;
+	if (strncmp(p, ";", 1) != 0) goto L664;
 	p += 1;
-	goto L608;
-L609:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_vaEndCall()) goto L610;
+	goto L663;
+L664:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_vaEndCall()) goto L665;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L610;
+	if (strncmp(p, ";", 1) != 0) goto L665;
 	p += 1;
-	goto L608;
-L610:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L607;
-L608:	sp--;
+	goto L663;
+L665:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L662;
+L663:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L607:	p = entry; actionLogLen = entryLog;
+L662:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17148,23 +19182,23 @@ static int p_vaStartCall(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "va_start", 8) != 0) goto L611;
-	if (idch((unsigned char)p[8])) goto L611;
+	if (strncmp(p, "va_start", 8) != 0) goto L666;
+	if (idch((unsigned char)p[8])) goto L666;
 	p += 8;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L611;
+	if (strncmp(p, "(", 1) != 0) goto L666;
 	p += 1;
-	if (!p_vaApRef()) goto L611;
+	if (!p_vaApRef()) goto L666;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L611;
+	if (strncmp(p, ",", 1) != 0) goto L666;
 	p += 1;
-	if (!p_vaLastName()) goto L611;
+	if (!p_vaLastName()) goto L666;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L611;
+	if (strncmp(p, ")", 1) != 0) goto L666;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L611:	p = entry; actionLogLen = entryLog;
+L666:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17176,20 +19210,20 @@ static int p_vaEndCall(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "va_end", 6) != 0) goto L612;
-	if (idch((unsigned char)p[6])) goto L612;
+	if (strncmp(p, "va_end", 6) != 0) goto L667;
+	if (idch((unsigned char)p[6])) goto L667;
 	p += 6;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L612;
+	if (strncmp(p, "(", 1) != 0) goto L667;
 	p += 1;
-	if (!p_vaApRef()) goto L612;
+	if (!p_vaApRef()) goto L667;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L612;
+	if (strncmp(p, ")", 1) != 0) goto L667;
 	p += 1;
-	actionLogPush(179, entry, p);	/* ACTION AFTER vaEndCall */
+	actionLogPush(187, entry, p);	/* ACTION AFTER vaEndCall */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L612:	p = entry; actionLogLen = entryLog;
+L667:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17201,11 +19235,11 @@ static int p_vaApRef(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L613;
-	actionLogPush(180, entry, p);	/* ACTION AFTER vaApRef */
+	if (!p_ident()) goto L668;
+	actionLogPush(188, entry, p);	/* ACTION AFTER vaApRef */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L613:	p = entry; actionLogLen = entryLog;
+L668:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17217,11 +19251,11 @@ static int p_vaLastName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L614;
-	actionLogPush(181, entry, p);	/* ACTION AFTER vaLastName */
+	if (!p_ident()) goto L669;
+	actionLogPush(189, entry, p);	/* ACTION AFTER vaLastName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L614:	p = entry; actionLogLen = entryLog;
+L669:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17233,25 +19267,25 @@ static int p_vaArgExpr(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "va_arg", 6) != 0) goto L615;
-	if (idch((unsigned char)p[6])) goto L615;
+	if (strncmp(p, "va_arg", 6) != 0) goto L670;
+	if (idch((unsigned char)p[6])) goto L670;
 	p += 6;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L615;
+	if (strncmp(p, "(", 1) != 0) goto L670;
 	p += 1;
-	if (!p_vaApRef()) goto L615;
+	if (!p_vaApRef()) goto L670;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L615;
+	if (strncmp(p, ",", 1) != 0) goto L670;
 	p += 1;
-	if (!p_type()) goto L615;
-	if (!p_pointerDecl()) goto L615;
+	if (!p_type()) goto L670;
+	if (!p_pointerDecl()) goto L670;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L615;
+	if (strncmp(p, ")", 1) != 0) goto L670;
 	p += 1;
-	actionLogPush(182, entry, p);	/* ACTION AFTER vaArgExpr */
+	actionLogPush(190, entry, p);	/* ACTION AFTER vaArgExpr */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L615:	p = entry; actionLogLen = entryLog;
+L670:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17263,11 +19297,11 @@ static int p_emptyStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L616;
+	if (strncmp(p, ";", 1) != 0) goto L671;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L616:	p = entry; actionLogLen = entryLog;
+L671:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17278,15 +19312,15 @@ static int p_voidCastStmt(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_voidCastOpen()) goto L617;
-	if (!p_expr()) goto L617;
+	if (!p_voidCastOpen()) goto L672;
+	if (!p_expr()) goto L672;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L617;
+	if (strncmp(p, ";", 1) != 0) goto L672;
 	p += 1;
-	actionLogPush(184, entry, p);	/* ACTION AFTER voidCastStmt */
+	actionLogPush(192, entry, p);	/* ACTION AFTER voidCastStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L617:	p = entry; actionLogLen = entryLog;
+L672:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17298,18 +19332,18 @@ static int p_voidCastOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L618;
+	if (strncmp(p, "(", 1) != 0) goto L673;
 	p += 1;
 	ws();
-	if (strncmp(p, "void", 4) != 0) goto L618;
-	if (idch((unsigned char)p[4])) goto L618;
+	if (strncmp(p, "void", 4) != 0) goto L673;
+	if (idch((unsigned char)p[4])) goto L673;
 	p += 4;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L618;
+	if (strncmp(p, ")", 1) != 0) goto L673;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L618:	p = entry; actionLogLen = entryLog;
+L673:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17321,21 +19355,21 @@ static int p_returnStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "return", 6) != 0) goto L619;
-	if (idch((unsigned char)p[6])) goto L619;
+	if (strncmp(p, "return", 6) != 0) goto L674;
+	if (idch((unsigned char)p[6])) goto L674;
 	p += 6;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_retVal()) goto L620;
-	sp--; goto L621;
-L620:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L621:	;
+	if (!p_retVal()) goto L675;
+	sp--; goto L676;
+L675:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L676:	;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L619;
+	if (strncmp(p, ";", 1) != 0) goto L674;
 	p += 1;
-	actionLogPush(186, entry, p);	/* ACTION AFTER returnStmt */
+	actionLogPush(194, entry, p);	/* ACTION AFTER returnStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L619:	p = entry; actionLogLen = entryLog;
+L674:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17346,11 +19380,11 @@ static int p_retVal(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_expr()) goto L622;
-	actionLogPush(187, entry, p);	/* ACTION AFTER retVal */
+	if (!p_expr()) goto L677;
+	actionLogPush(195, entry, p);	/* ACTION AFTER retVal */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L622:	p = entry; actionLogLen = entryLog;
+L677:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17361,25 +19395,25 @@ static int p_ifStmt(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_ifKw()) goto L623;
+	if (!p_ifKw()) goto L678;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L623;
+	if (strncmp(p, "(", 1) != 0) goto L678;
 	p += 1;
-	if (!p_ifCond()) goto L623;
+	if (!p_ifCond()) goto L678;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L623;
+	if (strncmp(p, ")", 1) != 0) goto L678;
 	p += 1;
-	if (!p_thenPart()) goto L623;
+	if (!p_thenPart()) goto L678;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_elseKw()) goto L624;
-	if (!p_elsePart()) goto L624;
-	sp--; goto L625;
-L624:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L625:	;
-	actionLogPush(188, entry, p);	/* ACTION AFTER ifStmt */
+	if (!p_elseKw()) goto L679;
+	if (!p_elsePart()) goto L679;
+	sp--; goto L680;
+L679:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L680:	;
+	actionLogPush(196, entry, p);	/* ACTION AFTER ifStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L623:	p = entry; actionLogLen = entryLog;
+L678:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17391,13 +19425,13 @@ static int p_ifKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "if", 2) != 0) goto L626;
-	if (idch((unsigned char)p[2])) goto L626;
+	if (strncmp(p, "if", 2) != 0) goto L681;
+	if (idch((unsigned char)p[2])) goto L681;
 	p += 2;
-	actionLogPush(189, entry, p);	/* ACTION AFTER ifKw */
+	actionLogPush(197, entry, p);	/* ACTION AFTER ifKw */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L626:	p = entry; actionLogLen = entryLog;
+L681:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17409,12 +19443,12 @@ static int p_elseKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "else", 4) != 0) goto L627;
-	if (idch((unsigned char)p[4])) goto L627;
+	if (strncmp(p, "else", 4) != 0) goto L682;
+	if (idch((unsigned char)p[4])) goto L682;
 	p += 4;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L627:	p = entry; actionLogLen = entryLog;
+L682:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17425,11 +19459,11 @@ static int p_ifCond(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_expr()) goto L628;
-	actionLogPush(191, entry, p);	/* ACTION AFTER ifCond */
+	if (!p_expr()) goto L683;
+	actionLogPush(199, entry, p);	/* ACTION AFTER ifCond */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L628:	p = entry; actionLogLen = entryLog;
+L683:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17440,11 +19474,11 @@ static int p_thenPart(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_statement()) goto L629;
-	actionLogPush(192, entry, p);	/* ACTION AFTER thenPart */
+	if (!p_statement()) goto L684;
+	actionLogPush(200, entry, p);	/* ACTION AFTER thenPart */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L629:	p = entry; actionLogLen = entryLog;
+L684:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17455,10 +19489,10 @@ static int p_elsePart(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_statement()) goto L630;
+	if (!p_statement()) goto L685;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L630:	p = entry; actionLogLen = entryLog;
+L685:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17469,19 +19503,19 @@ static int p_whileStmt(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_whileKw()) goto L631;
+	if (!p_whileKw()) goto L686;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L631;
+	if (strncmp(p, "(", 1) != 0) goto L686;
 	p += 1;
-	if (!p_whileCond()) goto L631;
+	if (!p_whileCond()) goto L686;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L631;
+	if (strncmp(p, ")", 1) != 0) goto L686;
 	p += 1;
-	if (!p_whileBody()) goto L631;
-	actionLogPush(194, entry, p);	/* ACTION AFTER whileStmt */
+	if (!p_whileBody()) goto L686;
+	actionLogPush(202, entry, p);	/* ACTION AFTER whileStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L631:	p = entry; actionLogLen = entryLog;
+L686:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17493,13 +19527,13 @@ static int p_whileKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "while", 5) != 0) goto L632;
-	if (idch((unsigned char)p[5])) goto L632;
+	if (strncmp(p, "while", 5) != 0) goto L687;
+	if (idch((unsigned char)p[5])) goto L687;
 	p += 5;
-	actionLogPush(195, entry, p);	/* ACTION AFTER whileKw */
+	actionLogPush(203, entry, p);	/* ACTION AFTER whileKw */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L632:	p = entry; actionLogLen = entryLog;
+L687:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17510,11 +19544,11 @@ static int p_whileCond(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_expr()) goto L633;
-	actionLogPush(196, entry, p);	/* ACTION AFTER whileCond */
+	if (!p_expr()) goto L688;
+	actionLogPush(204, entry, p);	/* ACTION AFTER whileCond */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L633:	p = entry; actionLogLen = entryLog;
+L688:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17525,10 +19559,10 @@ static int p_whileBody(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_statement()) goto L634;
+	if (!p_statement()) goto L689;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L634:	p = entry; actionLogLen = entryLog;
+L689:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17539,33 +19573,33 @@ static int p_forStmt(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_forKw()) goto L635;
+	if (!p_forKw()) goto L690;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L635;
+	if (strncmp(p, "(", 1) != 0) goto L690;
 	p += 1;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_forInit()) goto L636;
-	sp--; goto L637;
-L636:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L637:	;
-	if (!p_forSep1()) goto L635;
+	if (!p_forInit()) goto L691;
+	sp--; goto L692;
+L691:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L692:	;
+	if (!p_forSep1()) goto L690;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_forCond()) goto L638;
-	sp--; goto L639;
-L638:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L639:	;
-	if (!p_forSep2()) goto L635;
+	if (!p_forCond()) goto L693;
+	sp--; goto L694;
+L693:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L694:	;
+	if (!p_forSep2()) goto L690;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_forStep()) goto L640;
-	sp--; goto L641;
-L640:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L641:	;
-	if (!p_forClose()) goto L635;
-	if (!p_forBody()) goto L635;
-	actionLogPush(198, entry, p);	/* ACTION AFTER forStmt */
+	if (!p_forStep()) goto L695;
+	sp--; goto L696;
+L695:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L696:	;
+	if (!p_forClose()) goto L690;
+	if (!p_forBody()) goto L690;
+	actionLogPush(206, entry, p);	/* ACTION AFTER forStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L635:	p = entry; actionLogLen = entryLog;
+L690:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17577,13 +19611,13 @@ static int p_forKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "for", 3) != 0) goto L642;
-	if (idch((unsigned char)p[3])) goto L642;
+	if (strncmp(p, "for", 3) != 0) goto L697;
+	if (idch((unsigned char)p[3])) goto L697;
 	p += 3;
-	actionLogPush(199, entry, p);	/* ACTION AFTER forKw */
+	actionLogPush(207, entry, p);	/* ACTION AFTER forKw */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L642:	p = entry; actionLogLen = entryLog;
+L697:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17595,12 +19629,12 @@ static int p_forSep1(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L643;
+	if (strncmp(p, ";", 1) != 0) goto L698;
 	p += 1;
-	actionLogPush(200, entry, p);	/* ACTION AFTER forSep1 */
+	actionLogPush(208, entry, p);	/* ACTION AFTER forSep1 */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L643:	p = entry; actionLogLen = entryLog;
+L698:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17612,12 +19646,12 @@ static int p_forSep2(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L644;
+	if (strncmp(p, ";", 1) != 0) goto L699;
 	p += 1;
-	actionLogPush(201, entry, p);	/* ACTION AFTER forSep2 */
+	actionLogPush(209, entry, p);	/* ACTION AFTER forSep2 */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L644:	p = entry; actionLogLen = entryLog;
+L699:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17629,12 +19663,12 @@ static int p_forClose(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L645;
+	if (strncmp(p, ")", 1) != 0) goto L700;
 	p += 1;
-	actionLogPush(202, entry, p);	/* ACTION AFTER forClose */
+	actionLogPush(210, entry, p);	/* ACTION AFTER forClose */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L645:	p = entry; actionLogLen = entryLog;
+L700:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17646,21 +19680,21 @@ static int p_forInit(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_forDecl()) goto L648;
-	goto L647;
-L648:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_forInitItem()) goto L649;
-L650:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_forComma()) goto L651;
-	if (!p_forInitItem()) goto L651;
-	sp--; goto L650;
-L651:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	goto L647;
-L649:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L646;
-L647:	sp--;
+	if (!p_forDecl()) goto L703;
+	goto L702;
+L703:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_forInitItem()) goto L704;
+L705:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_forComma()) goto L706;
+	if (!p_forInitItem()) goto L706;
+	sp--; goto L705;
+L706:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	goto L702;
+L704:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L701;
+L702:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L646:	p = entry; actionLogLen = entryLog;
+L701:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17672,27 +19706,27 @@ static int p_forDecl(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_constKw()) goto L653;
-	sp--; goto L654;
-L653:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L654:	;
+	if (!p_constKw()) goto L708;
+	sp--; goto L709;
+L708:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L709:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_volatileKw()) goto L655;
-	sp--; goto L656;
-L655:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L656:	;
-	if (!p_type()) goto L652;
-	if (!p_varDeclarator()) goto L652;
-L657:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_volatileKw()) goto L710;
+	sp--; goto L711;
+L710:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L711:	;
+	if (!p_type()) goto L707;
+	if (!p_varDeclarator()) goto L707;
+L712:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L658;
+	if (strncmp(p, ",", 1) != 0) goto L713;
 	p += 1;
-	if (!p_varDeclarator()) goto L658;
-	sp--; goto L657;
-L658:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_varDeclarator()) goto L713;
+	sp--; goto L712;
+L713:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L652:	p = entry; actionLogLen = entryLog;
+L707:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17704,22 +19738,22 @@ static int p_forInitItem(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_target()) goto L661;
-	if (!p_assignop()) goto L661;
-	if (!p_expr()) goto L661;
-	goto L660;
-L661:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_postIncDec()) goto L662;
-	goto L660;
-L662:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_preIncDec()) goto L663;
-	goto L660;
-L663:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L659;
-L660:	sp--;
-	actionLogPush(205, entry, p);	/* ACTION AFTER forInitItem */
+	if (!p_target()) goto L716;
+	if (!p_assignop()) goto L716;
+	if (!p_expr()) goto L716;
+	goto L715;
+L716:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_postIncDec()) goto L717;
+	goto L715;
+L717:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_preIncDec()) goto L718;
+	goto L715;
+L718:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L714;
+L715:	sp--;
+	actionLogPush(213, entry, p);	/* ACTION AFTER forInitItem */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L659:	p = entry; actionLogLen = entryLog;
+L714:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17731,11 +19765,11 @@ static int p_forComma(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L664;
+	if (strncmp(p, ",", 1) != 0) goto L719;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L664:	p = entry; actionLogLen = entryLog;
+L719:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17746,11 +19780,11 @@ static int p_forCond(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_expr()) goto L665;
-	actionLogPush(207, entry, p);	/* ACTION AFTER forCond */
+	if (!p_expr()) goto L720;
+	actionLogPush(215, entry, p);	/* ACTION AFTER forCond */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L665:	p = entry; actionLogLen = entryLog;
+L720:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17761,15 +19795,15 @@ static int p_forStep(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_forStepItem()) goto L666;
-L667:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_forComma()) goto L668;
-	if (!p_forStepItem()) goto L668;
-	sp--; goto L667;
-L668:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_forStepItem()) goto L721;
+L722:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_forComma()) goto L723;
+	if (!p_forStepItem()) goto L723;
+	sp--; goto L722;
+L723:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L666:	p = entry; actionLogLen = entryLog;
+L721:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17781,22 +19815,46 @@ static int p_forStepItem(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_target()) goto L671;
-	if (!p_assignop()) goto L671;
-	if (!p_expr()) goto L671;
-	goto L670;
-L671:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_postIncDec()) goto L672;
-	goto L670;
-L672:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_preIncDec()) goto L673;
-	goto L670;
-L673:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L669;
-L670:	sp--;
-	actionLogPush(209, entry, p);	/* ACTION AFTER forStepItem */
+	if (!p_target()) goto L726;
+	if (!p_assignop()) goto L726;
+	if (!p_expr()) goto L726;
+	goto L725;
+L726:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_postIncDec()) goto L727;
+	goto L725;
+L727:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_preIncDec()) goto L728;
+	goto L725;
+L728:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L724;
+L725:	sp--;
+	actionLogPush(217, entry, p);	/* ACTION AFTER forStepItem */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L669:	p = entry; actionLogLen = entryLog;
+L724:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* commaStmt */
+static int p_commaStmt(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	if (!p_forStepItem()) goto L729;
+	if (!p_forComma()) goto L729;
+	if (!p_forStepItem()) goto L729;
+L730:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_forComma()) goto L731;
+	if (!p_forStepItem()) goto L731;
+	sp--; goto L730;
+L731:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	ws();
+	if (strncmp(p, ";", 1) != 0) goto L729;
+	p += 1;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L729:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17807,10 +19865,10 @@ static int p_forBody(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_statement()) goto L674;
+	if (!p_statement()) goto L732;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L674:	p = entry; actionLogLen = entryLog;
+L732:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17821,21 +19879,21 @@ static int p_doStmt(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_doKw()) goto L675;
-	if (!p_doBody()) goto L675;
-	if (!p_doWhileTok()) goto L675;
+	if (!p_doKw()) goto L733;
+	if (!p_doBody()) goto L733;
+	if (!p_doWhileTok()) goto L733;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L675;
+	if (strncmp(p, "(", 1) != 0) goto L733;
 	p += 1;
-	if (!p_doCond()) goto L675;
+	if (!p_doCond()) goto L733;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L675;
+	if (strncmp(p, ")", 1) != 0) goto L733;
 	p += 1;
-	if (!p_doClose()) goto L675;
-	actionLogPush(211, entry, p);	/* ACTION AFTER doStmt */
+	if (!p_doClose()) goto L733;
+	actionLogPush(220, entry, p);	/* ACTION AFTER doStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L675:	p = entry; actionLogLen = entryLog;
+L733:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17847,13 +19905,13 @@ static int p_doKw(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "do", 2) != 0) goto L676;
-	if (idch((unsigned char)p[2])) goto L676;
+	if (strncmp(p, "do", 2) != 0) goto L734;
+	if (idch((unsigned char)p[2])) goto L734;
 	p += 2;
-	actionLogPush(212, entry, p);	/* ACTION AFTER doKw */
+	actionLogPush(221, entry, p);	/* ACTION AFTER doKw */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L676:	p = entry; actionLogLen = entryLog;
+L734:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17865,13 +19923,13 @@ static int p_doWhileTok(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "while", 5) != 0) goto L677;
-	if (idch((unsigned char)p[5])) goto L677;
+	if (strncmp(p, "while", 5) != 0) goto L735;
+	if (idch((unsigned char)p[5])) goto L735;
 	p += 5;
-	actionLogPush(213, entry, p);	/* ACTION AFTER doWhileTok */
+	actionLogPush(222, entry, p);	/* ACTION AFTER doWhileTok */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L677:	p = entry; actionLogLen = entryLog;
+L735:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17882,11 +19940,11 @@ static int p_doCond(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_expr()) goto L678;
-	actionLogPush(214, entry, p);	/* ACTION AFTER doCond */
+	if (!p_expr()) goto L736;
+	actionLogPush(223, entry, p);	/* ACTION AFTER doCond */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L678:	p = entry; actionLogLen = entryLog;
+L736:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17898,11 +19956,11 @@ static int p_doClose(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L679;
+	if (strncmp(p, ";", 1) != 0) goto L737;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L679:	p = entry; actionLogLen = entryLog;
+L737:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17913,10 +19971,10 @@ static int p_doBody(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_statement()) goto L680;
+	if (!p_statement()) goto L738;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L680:	p = entry; actionLogLen = entryLog;
+L738:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17928,16 +19986,16 @@ static int p_breakStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "break", 5) != 0) goto L681;
-	if (idch((unsigned char)p[5])) goto L681;
+	if (strncmp(p, "break", 5) != 0) goto L739;
+	if (idch((unsigned char)p[5])) goto L739;
 	p += 5;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L681;
+	if (strncmp(p, ";", 1) != 0) goto L739;
 	p += 1;
-	actionLogPush(217, entry, p);	/* ACTION AFTER breakStmt */
+	actionLogPush(226, entry, p);	/* ACTION AFTER breakStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L681:	p = entry; actionLogLen = entryLog;
+L739:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17949,16 +20007,16 @@ static int p_continueStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "continue", 8) != 0) goto L682;
-	if (idch((unsigned char)p[8])) goto L682;
+	if (strncmp(p, "continue", 8) != 0) goto L740;
+	if (idch((unsigned char)p[8])) goto L740;
 	p += 8;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L682;
+	if (strncmp(p, ";", 1) != 0) goto L740;
 	p += 1;
-	actionLogPush(218, entry, p);	/* ACTION AFTER continueStmt */
+	actionLogPush(227, entry, p);	/* ACTION AFTER continueStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L682:	p = entry; actionLogLen = entryLog;
+L740:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17970,18 +20028,18 @@ static int p_gotoStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "goto", 4) != 0) goto L683;
-	if (idch((unsigned char)p[4])) goto L683;
+	if (strncmp(p, "goto", 4) != 0) goto L741;
+	if (idch((unsigned char)p[4])) goto L741;
 	p += 4;
 	ws();
-	if (!p_ident()) goto L683;
+	if (!p_ident()) goto L741;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L683;
+	if (strncmp(p, ";", 1) != 0) goto L741;
 	p += 1;
-	actionLogPush(219, entry, p);	/* ACTION AFTER gotoStmt */
+	actionLogPush(228, entry, p);	/* ACTION AFTER gotoStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L683:	p = entry; actionLogLen = entryLog;
+L741:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -17993,14 +20051,14 @@ static int p_labelStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L684;
+	if (!p_ident()) goto L742;
 	ws();
-	if (strncmp(p, ":", 1) != 0) goto L684;
+	if (strncmp(p, ":", 1) != 0) goto L742;
 	p += 1;
-	actionLogPush(220, entry, p);	/* ACTION AFTER labelStmt */
+	actionLogPush(229, entry, p);	/* ACTION AFTER labelStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L684:	p = entry; actionLogLen = entryLog;
+L742:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18011,10 +20069,10 @@ static int p_expr(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_conditionalExpr()) goto L685;
+	if (!p_conditionalExpr()) goto L743;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L685:	p = entry; actionLogLen = entryLog;
+L743:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18025,19 +20083,19 @@ static int p_conditionalExpr(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_orExpr()) goto L686;
+	if (!p_orExpr()) goto L744;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_qmark()) goto L687;
-	if (!p_conditionalTrue()) goto L687;
-	if (!p_colon()) goto L687;
-	if (!p_conditionalFalse()) goto L687;
-	sp--; goto L688;
-L687:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L688:	;
-	actionLogPush(222, entry, p);	/* ACTION AFTER conditionalExpr */
+	if (!p_qmark()) goto L745;
+	if (!p_conditionalTrue()) goto L745;
+	if (!p_colon()) goto L745;
+	if (!p_conditionalFalse()) goto L745;
+	sp--; goto L746;
+L745:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L746:	;
+	actionLogPush(231, entry, p);	/* ACTION AFTER conditionalExpr */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L686:	p = entry; actionLogLen = entryLog;
+L744:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18049,12 +20107,12 @@ static int p_parenOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L689;
+	if (strncmp(p, "(", 1) != 0) goto L747;
 	p += 1;
-	actionLogPush(223, entry, p);	/* ACTION AFTER parenOpen */
+	actionLogPush(232, entry, p);	/* ACTION AFTER parenOpen */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L689:	p = entry; actionLogLen = entryLog;
+L747:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18066,12 +20124,12 @@ static int p_parenClose(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L690;
+	if (strncmp(p, ")", 1) != 0) goto L748;
 	p += 1;
-	actionLogPush(224, entry, p);	/* ACTION AFTER parenClose */
+	actionLogPush(233, entry, p);	/* ACTION AFTER parenClose */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L690:	p = entry; actionLogLen = entryLog;
+L748:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18082,16 +20140,16 @@ static int p_commaExpr(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_commaItem()) goto L691;
-L692:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_commaTok()) goto L693;
-	if (!p_commaItem()) goto L693;
-	sp--; goto L692;
-L693:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(225, entry, p);	/* ACTION AFTER commaExpr */
+	if (!p_commaItem()) goto L749;
+L750:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_commaTok()) goto L751;
+	if (!p_commaItem()) goto L751;
+	sp--; goto L750;
+L751:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(234, entry, p);	/* ACTION AFTER commaExpr */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L691:	p = entry; actionLogLen = entryLog;
+L749:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18103,12 +20161,12 @@ static int p_commaTok(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L694;
+	if (strncmp(p, ",", 1) != 0) goto L752;
 	p += 1;
-	actionLogPush(226, entry, p);	/* ACTION AFTER commaTok */
+	actionLogPush(235, entry, p);	/* ACTION AFTER commaTok */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L694:	p = entry; actionLogLen = entryLog;
+L752:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18120,16 +20178,16 @@ static int p_commaItem(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_commaAssign()) goto L697;
-	goto L696;
-L697:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_commaValue()) goto L698;
-	goto L696;
-L698:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L695;
-L696:	sp--;
+	if (!p_commaAssign()) goto L755;
+	goto L754;
+L755:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_commaValue()) goto L756;
+	goto L754;
+L756:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L753;
+L754:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L695:	p = entry; actionLogLen = entryLog;
+L753:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18140,13 +20198,13 @@ static int p_commaAssign(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_target()) goto L699;
-	if (!p_assignop()) goto L699;
-	if (!p_expr()) goto L699;
-	actionLogPush(228, entry, p);	/* ACTION AFTER commaAssign */
+	if (!p_target()) goto L757;
+	if (!p_assignop()) goto L757;
+	if (!p_expr()) goto L757;
+	actionLogPush(237, entry, p);	/* ACTION AFTER commaAssign */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L699:	p = entry; actionLogLen = entryLog;
+L757:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18157,11 +20215,11 @@ static int p_commaValue(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_expr()) goto L700;
-	actionLogPush(229, entry, p);	/* ACTION AFTER commaValue */
+	if (!p_expr()) goto L758;
+	actionLogPush(238, entry, p);	/* ACTION AFTER commaValue */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L700:	p = entry; actionLogLen = entryLog;
+L758:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18173,12 +20231,12 @@ static int p_qmark(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "?", 1) != 0) goto L701;
+	if (strncmp(p, "?", 1) != 0) goto L759;
 	p += 1;
-	actionLogPush(230, entry, p);	/* ACTION AFTER qmark */
+	actionLogPush(239, entry, p);	/* ACTION AFTER qmark */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L701:	p = entry; actionLogLen = entryLog;
+L759:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18189,10 +20247,10 @@ static int p_conditionalTrue(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_expr()) goto L702;
+	if (!p_expr()) goto L760;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L702:	p = entry; actionLogLen = entryLog;
+L760:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18204,12 +20262,12 @@ static int p_colon(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, ":", 1) != 0) goto L703;
+	if (strncmp(p, ":", 1) != 0) goto L761;
 	p += 1;
-	actionLogPush(232, entry, p);	/* ACTION AFTER colon */
+	actionLogPush(241, entry, p);	/* ACTION AFTER colon */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L703:	p = entry; actionLogLen = entryLog;
+L761:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18220,10 +20278,10 @@ static int p_conditionalFalse(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_conditionalExpr()) goto L704;
+	if (!p_conditionalExpr()) goto L762;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L704:	p = entry; actionLogLen = entryLog;
+L762:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18234,17 +20292,17 @@ static int p_orExpr(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_andExpr()) goto L705;
+	if (!p_andExpr()) goto L763;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_orop()) goto L706;
-	if (!p_orExpr()) goto L706;
-	sp--; goto L707;
-L706:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L707:	;
-	actionLogPush(234, entry, p);	/* ACTION AFTER orExpr */
+	if (!p_orop()) goto L764;
+	if (!p_orExpr()) goto L764;
+	sp--; goto L765;
+L764:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L765:	;
+	actionLogPush(243, entry, p);	/* ACTION AFTER orExpr */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L705:	p = entry; actionLogLen = entryLog;
+L763:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18256,12 +20314,12 @@ static int p_orop(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "||", 2) != 0) goto L708;
+	if (strncmp(p, "||", 2) != 0) goto L766;
 	p += 2;
-	actionLogPush(235, entry, p);	/* ACTION AFTER orop */
+	actionLogPush(244, entry, p);	/* ACTION AFTER orop */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L708:	p = entry; actionLogLen = entryLog;
+L766:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18272,17 +20330,17 @@ static int p_andExpr(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_bitOrExpr()) goto L709;
+	if (!p_bitOrExpr()) goto L767;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_andop()) goto L710;
-	if (!p_andExpr()) goto L710;
-	sp--; goto L711;
-L710:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L711:	;
-	actionLogPush(236, entry, p);	/* ACTION AFTER andExpr */
+	if (!p_andop()) goto L768;
+	if (!p_andExpr()) goto L768;
+	sp--; goto L769;
+L768:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L769:	;
+	actionLogPush(245, entry, p);	/* ACTION AFTER andExpr */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L709:	p = entry; actionLogLen = entryLog;
+L767:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18294,12 +20352,12 @@ static int p_andop(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "&&", 2) != 0) goto L712;
+	if (strncmp(p, "&&", 2) != 0) goto L770;
 	p += 2;
-	actionLogPush(237, entry, p);	/* ACTION AFTER andop */
+	actionLogPush(246, entry, p);	/* ACTION AFTER andop */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L712:	p = entry; actionLogLen = entryLog;
+L770:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18310,17 +20368,17 @@ static int p_bitOrExpr(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_bitXorExpr()) goto L713;
+	if (!p_bitXorExpr()) goto L771;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_bitorop()) goto L714;
-	if (!p_bitOrExpr()) goto L714;
-	sp--; goto L715;
-L714:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L715:	;
-	actionLogPush(238, entry, p);	/* ACTION AFTER bitOrExpr */
+	if (!p_bitorop()) goto L772;
+	if (!p_bitOrExpr()) goto L772;
+	sp--; goto L773;
+L772:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L773:	;
+	actionLogPush(247, entry, p);	/* ACTION AFTER bitOrExpr */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L713:	p = entry; actionLogLen = entryLog;
+L771:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18332,14 +20390,14 @@ static int p_bitorop(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "|", 1) != 0) goto L716;
-	if (strncmp(p, "||", 2) == 0) goto L716;	/* Longest-Match */
-	if (strncmp(p, "|=", 2) == 0) goto L716;	/* Longest-Match */
+	if (strncmp(p, "|", 1) != 0) goto L774;
+	if (strncmp(p, "||", 2) == 0) goto L774;	/* Longest-Match */
+	if (strncmp(p, "|=", 2) == 0) goto L774;	/* Longest-Match */
 	p += 1;
-	actionLogPush(239, entry, p);	/* ACTION AFTER bitorop */
+	actionLogPush(248, entry, p);	/* ACTION AFTER bitorop */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L716:	p = entry; actionLogLen = entryLog;
+L774:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18350,17 +20408,17 @@ static int p_bitXorExpr(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_bitAndExpr()) goto L717;
+	if (!p_bitAndExpr()) goto L775;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_bitxorop()) goto L718;
-	if (!p_bitXorExpr()) goto L718;
-	sp--; goto L719;
-L718:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L719:	;
-	actionLogPush(240, entry, p);	/* ACTION AFTER bitXorExpr */
+	if (!p_bitxorop()) goto L776;
+	if (!p_bitXorExpr()) goto L776;
+	sp--; goto L777;
+L776:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L777:	;
+	actionLogPush(249, entry, p);	/* ACTION AFTER bitXorExpr */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L717:	p = entry; actionLogLen = entryLog;
+L775:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18372,13 +20430,13 @@ static int p_bitxorop(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "^", 1) != 0) goto L720;
-	if (strncmp(p, "^=", 2) == 0) goto L720;	/* Longest-Match */
+	if (strncmp(p, "^", 1) != 0) goto L778;
+	if (strncmp(p, "^=", 2) == 0) goto L778;	/* Longest-Match */
 	p += 1;
-	actionLogPush(241, entry, p);	/* ACTION AFTER bitxorop */
+	actionLogPush(250, entry, p);	/* ACTION AFTER bitxorop */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L720:	p = entry; actionLogLen = entryLog;
+L778:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18389,17 +20447,17 @@ static int p_bitAndExpr(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_comparison()) goto L721;
+	if (!p_comparison()) goto L779;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_bitandop()) goto L722;
-	if (!p_bitAndExpr()) goto L722;
-	sp--; goto L723;
-L722:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L723:	;
-	actionLogPush(242, entry, p);	/* ACTION AFTER bitAndExpr */
+	if (!p_bitandop()) goto L780;
+	if (!p_bitAndExpr()) goto L780;
+	sp--; goto L781;
+L780:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L781:	;
+	actionLogPush(251, entry, p);	/* ACTION AFTER bitAndExpr */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L721:	p = entry; actionLogLen = entryLog;
+L779:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18411,14 +20469,14 @@ static int p_bitandop(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "&", 1) != 0) goto L724;
-	if (strncmp(p, "&&", 2) == 0) goto L724;	/* Longest-Match */
-	if (strncmp(p, "&=", 2) == 0) goto L724;	/* Longest-Match */
+	if (strncmp(p, "&", 1) != 0) goto L782;
+	if (strncmp(p, "&&", 2) == 0) goto L782;	/* Longest-Match */
+	if (strncmp(p, "&=", 2) == 0) goto L782;	/* Longest-Match */
 	p += 1;
-	actionLogPush(243, entry, p);	/* ACTION AFTER bitandop */
+	actionLogPush(252, entry, p);	/* ACTION AFTER bitandop */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L724:	p = entry; actionLogLen = entryLog;
+L782:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18429,17 +20487,17 @@ static int p_comparison(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_shiftExpr()) goto L725;
+	if (!p_shiftExpr()) goto L783;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_relop()) goto L726;
-	if (!p_shiftExpr()) goto L726;
-	sp--; goto L727;
-L726:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L727:	;
-	actionLogPush(244, entry, p);	/* ACTION AFTER comparison */
+	if (!p_relop()) goto L784;
+	if (!p_shiftExpr()) goto L784;
+	sp--; goto L785;
+L784:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L785:	;
+	actionLogPush(253, entry, p);	/* ACTION AFTER comparison */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L725:	p = entry; actionLogLen = entryLog;
+L783:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18450,15 +20508,15 @@ static int p_shiftExpr(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_addExpr()) goto L728;
-L729:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_shiftop()) goto L730;
-	if (!p_shiftRhs()) goto L730;
-	sp--; goto L729;
-L730:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_addExpr()) goto L786;
+L787:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_shiftop()) goto L788;
+	if (!p_shiftRhs()) goto L788;
+	sp--; goto L787;
+L788:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L728:	p = entry; actionLogLen = entryLog;
+L786:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18469,11 +20527,11 @@ static int p_shiftRhs(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_addExpr()) goto L731;
-	actionLogPush(246, entry, p);	/* ACTION AFTER shiftRhs */
+	if (!p_addExpr()) goto L789;
+	actionLogPush(255, entry, p);	/* ACTION AFTER shiftRhs */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L731:	p = entry; actionLogLen = entryLog;
+L789:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18486,22 +20544,22 @@ static int p_shiftop(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "<<", 2) != 0) goto L734;
-	if (strncmp(p, "<<=", 3) == 0) goto L734;	/* Longest-Match */
+	if (strncmp(p, "<<", 2) != 0) goto L792;
+	if (strncmp(p, "<<=", 3) == 0) goto L792;	/* Longest-Match */
 	p += 2;
-	goto L733;
-L734:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L791;
+L792:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, ">>", 2) != 0) goto L735;
-	if (strncmp(p, ">>=", 3) == 0) goto L735;	/* Longest-Match */
+	if (strncmp(p, ">>", 2) != 0) goto L793;
+	if (strncmp(p, ">>=", 3) == 0) goto L793;	/* Longest-Match */
 	p += 2;
-	goto L733;
-L735:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L732;
-L733:	sp--;
-	actionLogPush(247, entry, p);	/* ACTION AFTER shiftop */
+	goto L791;
+L793:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L790;
+L791:	sp--;
+	actionLogPush(256, entry, p);	/* ACTION AFTER shiftop */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L732:	p = entry; actionLogLen = entryLog;
+L790:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18514,46 +20572,46 @@ static int p_relop(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "<=", 2) != 0) goto L738;
+	if (strncmp(p, "<=", 2) != 0) goto L796;
 	p += 2;
-	goto L737;
-L738:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L795;
+L796:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, ">=", 2) != 0) goto L739;
+	if (strncmp(p, ">=", 2) != 0) goto L797;
 	p += 2;
-	goto L737;
-L739:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L795;
+L797:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "==", 2) != 0) goto L740;
+	if (strncmp(p, "==", 2) != 0) goto L798;
 	p += 2;
-	goto L737;
-L740:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L795;
+L798:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "!=", 2) != 0) goto L741;
+	if (strncmp(p, "!=", 2) != 0) goto L799;
 	p += 2;
-	goto L737;
-L741:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L795;
+L799:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "<", 1) != 0) goto L742;
-	if (strncmp(p, "<=", 2) == 0) goto L742;	/* Longest-Match */
-	if (strncmp(p, "<<", 2) == 0) goto L742;	/* Longest-Match */
-	if (strncmp(p, "<<=", 3) == 0) goto L742;	/* Longest-Match */
+	if (strncmp(p, "<", 1) != 0) goto L800;
+	if (strncmp(p, "<=", 2) == 0) goto L800;	/* Longest-Match */
+	if (strncmp(p, "<<", 2) == 0) goto L800;	/* Longest-Match */
+	if (strncmp(p, "<<=", 3) == 0) goto L800;	/* Longest-Match */
 	p += 1;
-	goto L737;
-L742:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L795;
+L800:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, ">", 1) != 0) goto L743;
-	if (strncmp(p, ">=", 2) == 0) goto L743;	/* Longest-Match */
-	if (strncmp(p, ">>", 2) == 0) goto L743;	/* Longest-Match */
-	if (strncmp(p, ">>=", 3) == 0) goto L743;	/* Longest-Match */
+	if (strncmp(p, ">", 1) != 0) goto L801;
+	if (strncmp(p, ">=", 2) == 0) goto L801;	/* Longest-Match */
+	if (strncmp(p, ">>", 2) == 0) goto L801;	/* Longest-Match */
+	if (strncmp(p, ">>=", 3) == 0) goto L801;	/* Longest-Match */
 	p += 1;
-	goto L737;
-L743:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L736;
-L737:	sp--;
-	actionLogPush(248, entry, p);	/* ACTION AFTER relop */
+	goto L795;
+L801:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L794;
+L795:	sp--;
+	actionLogPush(257, entry, p);	/* ACTION AFTER relop */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L736:	p = entry; actionLogLen = entryLog;
+L794:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18564,15 +20622,15 @@ static int p_addExpr(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_term()) goto L744;
-L745:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_addop()) goto L746;
-	if (!p_term()) goto L746;
-	sp--; goto L745;
-L746:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_term()) goto L802;
+L803:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_addop()) goto L804;
+	if (!p_term()) goto L804;
+	sp--; goto L803;
+L804:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L744:	p = entry; actionLogLen = entryLog;
+L802:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18585,25 +20643,25 @@ static int p_addop(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "+", 1) != 0) goto L749;
-	if (strncmp(p, "+=", 2) == 0) goto L749;	/* Longest-Match */
-	if (strncmp(p, "++", 2) == 0) goto L749;	/* Longest-Match */
+	if (strncmp(p, "+", 1) != 0) goto L807;
+	if (strncmp(p, "+=", 2) == 0) goto L807;	/* Longest-Match */
+	if (strncmp(p, "++", 2) == 0) goto L807;	/* Longest-Match */
 	p += 1;
-	goto L748;
-L749:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L806;
+L807:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "-", 1) != 0) goto L750;
-	if (strncmp(p, "-=", 2) == 0) goto L750;	/* Longest-Match */
-	if (strncmp(p, "->", 2) == 0) goto L750;	/* Longest-Match */
-	if (strncmp(p, "--", 2) == 0) goto L750;	/* Longest-Match */
+	if (strncmp(p, "-", 1) != 0) goto L808;
+	if (strncmp(p, "-=", 2) == 0) goto L808;	/* Longest-Match */
+	if (strncmp(p, "->", 2) == 0) goto L808;	/* Longest-Match */
+	if (strncmp(p, "--", 2) == 0) goto L808;	/* Longest-Match */
 	p += 1;
-	goto L748;
-L750:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L747;
-L748:	sp--;
-	actionLogPush(250, entry, p);	/* ACTION AFTER addop */
+	goto L806;
+L808:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L805;
+L806:	sp--;
+	actionLogPush(259, entry, p);	/* ACTION AFTER addop */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L747:	p = entry; actionLogLen = entryLog;
+L805:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18614,16 +20672,16 @@ static int p_term(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_factor()) goto L751;
-L752:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_mulop()) goto L753;
-	if (!p_factor()) goto L753;
-	sp--; goto L752;
-L753:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(251, entry, p);	/* ACTION AFTER term */
+	if (!p_factor()) goto L809;
+L810:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_mulop()) goto L811;
+	if (!p_factor()) goto L811;
+	sp--; goto L810;
+L811:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(260, entry, p);	/* ACTION AFTER term */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L751:	p = entry; actionLogLen = entryLog;
+L809:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18636,28 +20694,28 @@ static int p_mulop(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L756;
-	if (strncmp(p, "*=", 2) == 0) goto L756;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L814;
+	if (strncmp(p, "*=", 2) == 0) goto L814;	/* Longest-Match */
 	p += 1;
-	goto L755;
-L756:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L813;
+L814:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "/", 1) != 0) goto L757;
-	if (strncmp(p, "/=", 2) == 0) goto L757;	/* Longest-Match */
+	if (strncmp(p, "/", 1) != 0) goto L815;
+	if (strncmp(p, "/=", 2) == 0) goto L815;	/* Longest-Match */
 	p += 1;
-	goto L755;
-L757:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L813;
+L815:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "%", 1) != 0) goto L758;
-	if (strncmp(p, "%=", 2) == 0) goto L758;	/* Longest-Match */
+	if (strncmp(p, "%", 1) != 0) goto L816;
+	if (strncmp(p, "%=", 2) == 0) goto L816;	/* Longest-Match */
 	p += 1;
-	goto L755;
-L758:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L754;
-L755:	sp--;
-	actionLogPush(252, entry, p);	/* ACTION AFTER mulop */
+	goto L813;
+L816:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L812;
+L813:	sp--;
+	actionLogPush(261, entry, p);	/* ACTION AFTER mulop */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L754:	p = entry; actionLogLen = entryLog;
+L812:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18669,91 +20727,326 @@ static int p_factor(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_sizeofExpr()) goto L761;
-	goto L760;
-L761:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_vaArgExpr()) goto L762;
-	goto L760;
-L762:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_castExpr()) goto L763;
-	goto L760;
-L763:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_preIncDec()) goto L764;
-	goto L760;
-L764:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_postIncDec()) goto L765;
-	goto L760;
-L765:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_parenOpen()) goto L766;
-	if (!p_commaExpr()) goto L766;
-	if (!p_parenClose()) goto L766;
+	if (!p_sizeofExpr()) goto L819;
+	goto L818;
+L819:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_offsetofExpr()) goto L820;
+	goto L818;
+L820:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_vaArgExpr()) goto L821;
+	goto L818;
+L821:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_compoundLit()) goto L822;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_postfixIndex()) goto L767;
-	sp--; goto L768;
-L767:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L768:	;
-	goto L760;
-L766:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_call()) goto L769;
+	if (!p_postfixIndex()) goto L823;
+	sp--; goto L824;
+L823:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L824:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_postfixIndex()) goto L770;
-	sp--; goto L771;
-L770:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L771:	;
+	if (!p_callMember()) goto L825;
+	sp--; goto L826;
+L825:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L826:	;
+	goto L818;
+L822:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_castExpr()) goto L827;
+	goto L818;
+L827:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_preIncDec()) goto L828;
+	goto L818;
+L828:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_postIncDec()) goto L829;
+	goto L818;
+L829:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_parenOpen()) goto L830;
+	if (!p_commaExpr()) goto L830;
+	if (!p_parenClose()) goto L830;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_callMember()) goto L772;
-	sp--; goto L773;
-L772:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L773:	;
-	goto L760;
-L769:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_indirectCall()) goto L774;
-	goto L760;
-L774:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_boolLit()) goto L775;
-	goto L760;
-L775:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_addressRef()) goto L776;
-	goto L760;
-L776:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_derefRef()) goto L777;
-	goto L760;
-L777:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_varRef()) goto L778;
-	goto L760;
-L778:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	ws();
-	if (!p_charLit()) goto L779;
-	goto L760;
-L779:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	ws();
-	if (!p_floatLit()) goto L780;
-	goto L760;
-L780:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	ws();
-	if (!p_number()) goto L781;
-	goto L760;
-L781:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	ws();
-	if (!p_stringLit()) goto L782;
+	if (!p_postfixIndex()) goto L831;
+	sp--; goto L832;
+L831:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L832:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_postfixIndex()) goto L783;
-	sp--; goto L784;
-L783:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L784:	;
-	goto L760;
-L782:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_posFactor()) goto L785;
-	goto L760;
-L785:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_negFactor()) goto L786;
-	goto L760;
-L786:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L759;
-L760:	sp--;
-	actionLogPush(253, entry, p);	/* ACTION AFTER factor */
+	if (!p_callMember()) goto L833;
+	sp--; goto L834;
+L833:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L834:	;
+	goto L818;
+L830:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_call()) goto L835;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_postfixIndex()) goto L836;
+	sp--; goto L837;
+L836:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L837:	;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_callMember()) goto L838;
+	sp--; goto L839;
+L838:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L839:	;
+	goto L818;
+L835:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_indirectCall()) goto L840;
+	goto L818;
+L840:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_boolLit()) goto L841;
+	goto L818;
+L841:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_compoundLitAddr()) goto L842;
+	goto L818;
+L842:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_addressRef()) goto L843;
+	goto L818;
+L843:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_derefRef()) goto L844;
+	goto L818;
+L844:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_varRef()) goto L845;
+	goto L818;
+L845:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_charLit()) goto L846;
+	goto L818;
+L846:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_floatLit()) goto L847;
+	goto L818;
+L847:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_number()) goto L848;
+	goto L818;
+L848:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_stringLit()) goto L849;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_postfixIndex()) goto L850;
+	sp--; goto L851;
+L850:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L851:	;
+	goto L818;
+L849:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_posFactor()) goto L852;
+	goto L818;
+L852:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_negFactor()) goto L853;
+	goto L818;
+L853:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L817;
+L818:	sp--;
+	actionLogPush(262, entry, p);	/* ACTION AFTER factor */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L759:	p = entry; actionLogLen = entryLog;
+L817:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* compoundLit */
+static int p_compoundLit(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (strncmp(p, "(", 1) != 0) goto L854;
+	p += 1;
+	if (!p_compoundLitType()) goto L854;
+	ws();
+	if (strncmp(p, ")", 1) != 0) goto L854;
+	p += 1;
+	if (!p_clitList()) goto L854;
+	actionLogPush(263, entry, p);	/* ACTION AFTER compoundLit */
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L854:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* clitList */
+static int p_clitList(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (strncmp(p, "{", 1) != 0) goto L855;
+	p += 1;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_clitItem()) goto L856;
+L858:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_clitMore()) goto L859;
+	sp--; goto L858;
+L859:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L857;
+L856:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L857:	;
+	ws();
+	if (strncmp(p, "}", 1) != 0) goto L855;
+	p += 1;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L855:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* clitMore */
+static int p_clitMore(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (strncmp(p, ",", 1) != 0) goto L860;
+	p += 1;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_clitItem()) goto L861;
+	sp--; goto L862;
+L861:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L862:	;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L860:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* clitItem */
+static int p_clitItem(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_clitDesig()) goto L865;
+	if (!p_clitNested()) goto L865;
+	goto L864;
+L865:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_clitNested()) goto L866;
+	goto L864;
+L866:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_clitDesig()) goto L867;
+	if (!p_expr()) goto L867;
+	goto L864;
+L867:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_expr()) goto L868;
+	goto L864;
+L868:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L863;
+L864:	sp--;
+	actionLogPush(266, entry, p);	/* ACTION AFTER clitItem */
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L863:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* clitDesig */
+static int p_clitDesig(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (strncmp(p, "[", 1) != 0) goto L871;
+	p += 1;
+	if (!p_constSize()) goto L871;
+	ws();
+	if (strncmp(p, "]", 1) != 0) goto L871;
+	p += 1;
+	ws();
+	if (strncmp(p, "=", 1) != 0) goto L871;
+	if (strncmp(p, "==", 2) == 0) goto L871;	/* Longest-Match */
+	p += 1;
+	goto L870;
+L871:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (strncmp(p, ".", 1) != 0) goto L872;
+	if (strncmp(p, "...", 3) == 0) goto L872;	/* Longest-Match */
+	p += 1;
+	ws();
+	if (!p_ident()) goto L872;
+	ws();
+	if (strncmp(p, "=", 1) != 0) goto L872;
+	if (strncmp(p, "==", 2) == 0) goto L872;	/* Longest-Match */
+	p += 1;
+	goto L870;
+L872:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L869;
+L870:	sp--;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L869:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* clitNested */
+static int p_clitNested(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	if (!p_initList()) goto L873;
+	actionLogPush(268, entry, p);	/* ACTION AFTER clitNested */
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L873:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* compoundLitType */
+static int p_compoundLitType(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+L875:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_castQualKw()) goto L876;
+	sp--; goto L875;
+L876:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_type()) goto L874;
+	if (!p_pointerDecl()) goto L874;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (strncmp(p, "[", 1) != 0) goto L877;
+	p += 1;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_constSize()) goto L879;
+	sp--; goto L880;
+L879:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L880:	;
+	ws();
+	if (strncmp(p, "]", 1) != 0) goto L877;
+	p += 1;
+	sp--; goto L878;
+L877:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L878:	;
+	actionLogPush(269, entry, p);	/* ACTION AFTER compoundLitType */
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L874:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* compoundLitAddr */
+static int p_compoundLitAddr(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (strncmp(p, "&", 1) != 0) goto L881;
+	if (strncmp(p, "&&", 2) == 0) goto L881;	/* Longest-Match */
+	if (strncmp(p, "&=", 2) == 0) goto L881;	/* Longest-Match */
+	p += 1;
+	if (!p_compoundLit()) goto L881;
+	actionLogPush(270, entry, p);	/* ACTION AFTER compoundLitAddr */
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L881:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18764,11 +21057,11 @@ static int p_postfixIndex(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_index()) goto L787;
-	actionLogPush(254, entry, p);	/* ACTION AFTER postfixIndex */
+	if (!p_index()) goto L882;
+	actionLogPush(271, entry, p);	/* ACTION AFTER postfixIndex */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L787:	p = entry; actionLogLen = entryLog;
+L882:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18778,16 +21071,16 @@ static int p_stringLit(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_stringPiece()) goto L788;
-L789:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_stringSep()) goto L790;
-	if (!p_stringPiece()) goto L790;
-	sp--; goto L789;
-L790:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(255, entry, p);	/* ACTION AFTER stringLit */
+	if (!p_stringPiece()) goto L883;
+L884:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_stringSep()) goto L885;
+	if (!p_stringPiece()) goto L885;
+	sp--; goto L884;
+L885:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(272, entry, p);	/* ACTION AFTER stringLit */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L788:	p = entry; actionLogLen = entryLog;
+L883:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18797,17 +21090,17 @@ static int p_stringPiece(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (strncmp(p, "\"", 1) != 0) goto L791;
+	if (strncmp(p, "\"", 1) != 0) goto L886;
 	p += 1;
-L792:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_character()) goto L793;
-	sp--; goto L792;
-L793:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	if (strncmp(p, "\"", 1) != 0) goto L791;
+L887:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_character()) goto L888;
+	sp--; goto L887;
+L888:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (strncmp(p, "\"", 1) != 0) goto L886;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L791:	p = entry; actionLogLen = entryLog;
+L886:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18817,13 +21110,13 @@ static int p_stringSep(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-L795:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_stringSpace()) goto L796;
-	sp--; goto L795;
-L796:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L890:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_stringSpace()) goto L891;
+	sp--; goto L890;
+L891:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L794:	p = entry; actionLogLen = entryLog;
+L889:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18834,26 +21127,26 @@ static int p_stringSpace(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (strncmp(p, " ", 1) != 0) goto L799;
+	if (strncmp(p, " ", 1) != 0) goto L894;
 	p += 1;
-	goto L798;
-L799:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "\x09", 1) != 0) goto L800;
+	goto L893;
+L894:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "\x09", 1) != 0) goto L895;
 	p += 1;
-	goto L798;
-L800:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "\x0d", 1) != 0) goto L801;
+	goto L893;
+L895:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "\x0d", 1) != 0) goto L896;
 	p += 1;
-	goto L798;
-L801:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "\x0a", 1) != 0) goto L802;
+	goto L893;
+L896:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "\x0a", 1) != 0) goto L897;
 	p += 1;
-	goto L798;
-L802:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L797;
-L798:	sp--;
+	goto L893;
+L897:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L892;
+L893:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L797:	p = entry; actionLogLen = entryLog;
+L892:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18863,15 +21156,15 @@ static int p_charLit(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (strncmp(p, "'", 1) != 0) goto L803;
+	if (strncmp(p, "'", 1) != 0) goto L898;
 	p += 1;
-	if (!p_charLitBody()) goto L803;
-	if (strncmp(p, "'", 1) != 0) goto L803;
+	if (!p_charLitBody()) goto L898;
+	if (strncmp(p, "'", 1) != 0) goto L898;
 	p += 1;
-	actionLogPush(259, entry, p);	/* ACTION AFTER charLit */
+	actionLogPush(276, entry, p);	/* ACTION AFTER charLit */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L803:	p = entry; actionLogLen = entryLog;
+L898:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18882,16 +21175,16 @@ static int p_charLitBody(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_charLitEscape()) goto L806;
-	goto L805;
-L806:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_charLitPlain()) goto L807;
-	goto L805;
-L807:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L804;
-L805:	sp--;
+	if (!p_charLitEscape()) goto L901;
+	goto L900;
+L901:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_charLitPlain()) goto L902;
+	goto L900;
+L902:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L899;
+L900:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L804:	p = entry; actionLogLen = entryLog;
+L899:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18901,12 +21194,12 @@ static int p_charLitEscape(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (strncmp(p, "\\", 1) != 0) goto L808;
+	if (strncmp(p, "\\", 1) != 0) goto L903;
 	p += 1;
-	if (!p_charLitEscChar()) goto L808;
+	if (!p_charLitEscChar()) goto L903;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L808:	p = entry; actionLogLen = entryLog;
+L903:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18917,60 +21210,60 @@ static int p_charLitEscChar(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_octEscape()) goto L811;
-	goto L810;
-L811:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_hexEscape()) goto L812;
-	goto L810;
-L812:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "n", 1) != 0) goto L813;
+	if (!p_octEscape()) goto L906;
+	goto L905;
+L906:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_hexEscape()) goto L907;
+	goto L905;
+L907:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "n", 1) != 0) goto L908;
 	p += 1;
-	goto L810;
-L813:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "t", 1) != 0) goto L814;
+	goto L905;
+L908:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "t", 1) != 0) goto L909;
 	p += 1;
-	goto L810;
-L814:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "r", 1) != 0) goto L815;
+	goto L905;
+L909:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "r", 1) != 0) goto L910;
 	p += 1;
-	goto L810;
-L815:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "a", 1) != 0) goto L816;
+	goto L905;
+L910:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "a", 1) != 0) goto L911;
 	p += 1;
-	goto L810;
-L816:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "b", 1) != 0) goto L817;
+	goto L905;
+L911:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "b", 1) != 0) goto L912;
 	p += 1;
-	goto L810;
-L817:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "f", 1) != 0) goto L818;
+	goto L905;
+L912:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "f", 1) != 0) goto L913;
 	p += 1;
-	goto L810;
-L818:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "v", 1) != 0) goto L819;
+	goto L905;
+L913:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "v", 1) != 0) goto L914;
 	p += 1;
-	goto L810;
-L819:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "'", 1) != 0) goto L820;
+	goto L905;
+L914:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "'", 1) != 0) goto L915;
 	p += 1;
-	goto L810;
-L820:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "\"", 1) != 0) goto L821;
+	goto L905;
+L915:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "\"", 1) != 0) goto L916;
 	p += 1;
-	goto L810;
-L821:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "?", 1) != 0) goto L822;
+	goto L905;
+L916:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "?", 1) != 0) goto L917;
 	p += 1;
-	goto L810;
-L822:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "\\", 1) != 0) goto L823;
+	goto L905;
+L917:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "\\", 1) != 0) goto L918;
 	p += 1;
-	goto L810;
-L823:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L809;
-L810:	sp--;
+	goto L905;
+L918:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L904;
+L905:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L809:	p = entry; actionLogLen = entryLog;
+L904:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -18980,23 +21273,23 @@ static int p_octEscape(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x37) goto L824;
+	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x37) goto L919;
 	p++;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x37) goto L825;
+	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x37) goto L920;
 	p++;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x37) goto L827;
+	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x37) goto L922;
 	p++;
-	sp--; goto L828;
-L827:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L828:	;
-	sp--; goto L826;
-L825:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L826:	;
+	sp--; goto L923;
+L922:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L923:	;
+	sp--; goto L921;
+L920:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L921:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L824:	p = entry; actionLogLen = entryLog;
+L919:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19007,50 +21300,50 @@ static int p_hexEscape(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (strncmp(p, "x", 1) != 0) goto L831;
+	if (strncmp(p, "x", 1) != 0) goto L926;
 	p += 1;
-	goto L830;
-L831:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "X", 1) != 0) goto L832;
+	goto L925;
+L926:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "X", 1) != 0) goto L927;
 	p += 1;
-	goto L830;
-L832:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L829;
-L830:	sp--;
+	goto L925;
+L927:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L924;
+L925:	sp--;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x39) goto L834;
+	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x39) goto L929;
 	p++;
-	goto L833;
-L834:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x61 || (unsigned char)*p > 0x66) goto L835;
+	goto L928;
+L929:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x61 || (unsigned char)*p > 0x66) goto L930;
 	p++;
-	goto L833;
-L835:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x41 || (unsigned char)*p > 0x46) goto L836;
+	goto L928;
+L930:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x41 || (unsigned char)*p > 0x46) goto L931;
 	p++;
-	goto L833;
-L836:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L829;
-L833:	sp--;
+	goto L928;
+L931:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L924;
+L928:	sp--;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x39) goto L840;
+	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x39) goto L935;
 	p++;
-	goto L839;
-L840:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x61 || (unsigned char)*p > 0x66) goto L841;
+	goto L934;
+L935:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x61 || (unsigned char)*p > 0x66) goto L936;
 	p++;
-	goto L839;
-L841:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x41 || (unsigned char)*p > 0x46) goto L842;
+	goto L934;
+L936:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x41 || (unsigned char)*p > 0x46) goto L937;
 	p++;
-	goto L839;
-L842:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L837;
-L839:	sp--;
-	sp--; goto L838;
-L837:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L838:	;
+	goto L934;
+L937:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L932;
+L934:	sp--;
+	sp--; goto L933;
+L932:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L933:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L829:	p = entry; actionLogLen = entryLog;
+L924:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19061,22 +21354,22 @@ static int p_charLitPlain(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if ((unsigned char)*p < 0x20 || (unsigned char)*p > 0x26) goto L845;
+	if ((unsigned char)*p < 0x20 || (unsigned char)*p > 0x26) goto L940;
 	p++;
-	goto L844;
-L845:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x28 || (unsigned char)*p > 0x5B) goto L846;
+	goto L939;
+L940:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x28 || (unsigned char)*p > 0x5B) goto L941;
 	p++;
-	goto L844;
-L846:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x5D || (unsigned char)*p > 0x7E) goto L847;
+	goto L939;
+L941:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x5D || (unsigned char)*p > 0x7E) goto L942;
 	p++;
-	goto L844;
-L847:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L843;
-L844:	sp--;
+	goto L939;
+L942:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L938;
+L939:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L843:	p = entry; actionLogLen = entryLog;
+L938:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19087,21 +21380,21 @@ static int p_character(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_strEscape()) goto L850;
-	goto L849;
-L850:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x20 || (unsigned char)*p > 0x21) goto L851;
+	if (!p_strEscape()) goto L945;
+	goto L944;
+L945:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x20 || (unsigned char)*p > 0x21) goto L946;
 	p++;
-	goto L849;
-L851:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x23 || (unsigned char)*p > 0x7E) goto L852;
+	goto L944;
+L946:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x23 || (unsigned char)*p > 0x7E) goto L947;
 	p++;
-	goto L849;
-L852:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L848;
-L849:	sp--;
+	goto L944;
+L947:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L943;
+L944:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L848:	p = entry; actionLogLen = entryLog;
+L943:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19111,12 +21404,12 @@ static int p_strEscape(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (strncmp(p, "\\", 1) != 0) goto L853;
+	if (strncmp(p, "\\", 1) != 0) goto L948;
 	p += 1;
-	if (!p_strEscChar()) goto L853;
+	if (!p_strEscChar()) goto L948;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L853:	p = entry; actionLogLen = entryLog;
+L948:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19126,11 +21419,11 @@ static int p_strEscChar(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if ((unsigned char)*p < 0x20 || (unsigned char)*p > 0x7E) goto L854;
+	if ((unsigned char)*p < 0x20 || (unsigned char)*p > 0x7E) goto L949;
 	p++;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L854:	p = entry; actionLogLen = entryLog;
+L949:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19143,30 +21436,30 @@ static int p_negFactor(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "-", 1) != 0) goto L857;
-	if (strncmp(p, "-=", 2) == 0) goto L857;	/* Longest-Match */
-	if (strncmp(p, "->", 2) == 0) goto L857;	/* Longest-Match */
-	if (strncmp(p, "--", 2) == 0) goto L857;	/* Longest-Match */
+	if (strncmp(p, "-", 1) != 0) goto L952;
+	if (strncmp(p, "-=", 2) == 0) goto L952;	/* Longest-Match */
+	if (strncmp(p, "->", 2) == 0) goto L952;	/* Longest-Match */
+	if (strncmp(p, "--", 2) == 0) goto L952;	/* Longest-Match */
 	p += 1;
-	goto L856;
-L857:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L951;
+L952:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "!", 1) != 0) goto L858;
-	if (strncmp(p, "!=", 2) == 0) goto L858;	/* Longest-Match */
+	if (strncmp(p, "!", 1) != 0) goto L953;
+	if (strncmp(p, "!=", 2) == 0) goto L953;	/* Longest-Match */
 	p += 1;
-	goto L856;
-L858:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L951;
+L953:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "~", 1) != 0) goto L859;
+	if (strncmp(p, "~", 1) != 0) goto L954;
 	p += 1;
-	goto L856;
-L859:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L855;
-L856:	sp--;
-	if (!p_factor()) goto L855;
-	actionLogPush(269, entry, p);	/* ACTION AFTER negFactor */
+	goto L951;
+L954:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L950;
+L951:	sp--;
+	if (!p_factor()) goto L950;
+	actionLogPush(286, entry, p);	/* ACTION AFTER negFactor */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L855:	p = entry; actionLogLen = entryLog;
+L950:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19178,15 +21471,15 @@ static int p_posFactor(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "+", 1) != 0) goto L860;
-	if (strncmp(p, "+=", 2) == 0) goto L860;	/* Longest-Match */
-	if (strncmp(p, "++", 2) == 0) goto L860;	/* Longest-Match */
+	if (strncmp(p, "+", 1) != 0) goto L955;
+	if (strncmp(p, "+=", 2) == 0) goto L955;	/* Longest-Match */
+	if (strncmp(p, "++", 2) == 0) goto L955;	/* Longest-Match */
 	p += 1;
-	if (!p_factor()) goto L860;
-	actionLogPush(270, entry, p);	/* ACTION AFTER posFactor */
+	if (!p_factor()) goto L955;
+	actionLogPush(287, entry, p);	/* ACTION AFTER posFactor */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L860:	p = entry; actionLogLen = entryLog;
+L955:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19198,35 +21491,35 @@ static int p_addressRef(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "&", 1) != 0) goto L861;
-	if (strncmp(p, "&&", 2) == 0) goto L861;	/* Longest-Match */
-	if (strncmp(p, "&=", 2) == 0) goto L861;	/* Longest-Match */
+	if (strncmp(p, "&", 1) != 0) goto L956;
+	if (strncmp(p, "&&", 2) == 0) goto L956;	/* Longest-Match */
+	if (strncmp(p, "&=", 2) == 0) goto L956;	/* Longest-Match */
 	p += 1;
 	ws();
-	if (!p_ident()) goto L861;
+	if (!p_ident()) goto L956;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L862;
-	sp--; goto L863;
-L862:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L863:	;
+	if (!p_index()) goto L957;
+	sp--; goto L958;
+L957:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L958:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_member()) goto L864;
+	if (!p_member()) goto L959;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L866;
-	sp--; goto L867;
-L866:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L867:	;
-L868:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_member()) goto L869;
-	sp--; goto L868;
-L869:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L865;
-L864:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L865:	;
-	actionLogPush(271, entry, p);	/* ACTION AFTER addressRef */
+	if (!p_index()) goto L961;
+	sp--; goto L962;
+L961:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L962:	;
+L963:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_member()) goto L964;
+	sp--; goto L963;
+L964:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L960;
+L959:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L960:	;
+	actionLogPush(288, entry, p);	/* ACTION AFTER addressRef */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L861:	p = entry; actionLogLen = entryLog;
+L956:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19238,29 +21531,29 @@ static int p_sizeofExpr(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "sizeof", 6) != 0) goto L870;
-	if (idch((unsigned char)p[6])) goto L870;
+	if (strncmp(p, "sizeof", 6) != 0) goto L965;
+	if (idch((unsigned char)p[6])) goto L965;
 	p += 6;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L872;
+	if (strncmp(p, "(", 1) != 0) goto L967;
 	p += 1;
-	if (!p_sizeofArg()) goto L872;
+	if (!p_sizeofArg()) goto L967;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L872;
+	if (strncmp(p, ")", 1) != 0) goto L967;
 	p += 1;
-	goto L871;
-L872:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_sizeofPostfix()) goto L873;
-	goto L871;
-L873:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_sizeofVarName()) goto L874;
-	goto L871;
-L874:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L870;
-L871:	sp--;
+	goto L966;
+L967:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_sizeofPostfix()) goto L968;
+	goto L966;
+L968:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_sizeofVarName()) goto L969;
+	goto L966;
+L969:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L965;
+L966:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L870:	p = entry; actionLogLen = entryLog;
+L965:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19272,23 +21565,135 @@ static int p_sizeofArg(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_sizeofType()) goto L877;
-	goto L876;
-L877:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_sizeofPostfix()) goto L878;
-	goto L876;
-L878:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_sizeofVarName()) goto L879;
-	goto L876;
-L879:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_sizeofType()) goto L972;
+	goto L971;
+L972:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_sizeofQualName()) goto L973;
+	goto L971;
+L973:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_sizeofPostfix()) goto L974;
+	goto L971;
+L974:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_sizeofVarName()) goto L975;
+	goto L971;
+L975:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (!p_sizeofStringLit()) goto L880;
-	goto L876;
-L880:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L875;
-L876:	sp--;
+	if (!p_sizeofStringLit()) goto L976;
+	goto L971;
+L976:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L970;
+L971:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L875:	p = entry; actionLogLen = entryLog;
+L970:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* sizeofQualName */
+static int p_sizeofQualName(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	if (!p_castQualKw()) goto L977;
+L978:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_castQualKw()) goto L979;
+	sp--; goto L978;
+L979:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_sizeofVarName()) goto L977;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L977:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* offsetofExpr */
+static int p_offsetofExpr(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (strncmp(p, "offsetof", 8) != 0) goto L980;
+	if (idch((unsigned char)p[8])) goto L980;
+	p += 8;
+	ws();
+	if (strncmp(p, "(", 1) != 0) goto L980;
+	p += 1;
+	if (!p_offsetofType()) goto L980;
+	ws();
+	if (strncmp(p, ",", 1) != 0) goto L980;
+	p += 1;
+	ws();
+	if (!p_ident()) goto L980;
+L981:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (strncmp(p, ".", 1) != 0) goto L982;
+	if (strncmp(p, "...", 3) == 0) goto L982;	/* Longest-Match */
+	p += 1;
+	ws();
+	if (!p_ident()) goto L982;
+	sp--; goto L981;
+L982:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	ws();
+	if (strncmp(p, ")", 1) != 0) goto L980;
+	p += 1;
+	actionLogPush(292, entry, p);	/* ACTION AFTER offsetofExpr */
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L980:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* offsetofType */
+static int p_offsetofType(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_offsetofTag()) goto L985;
+	ws();
+	if (!p_ident()) goto L985;
+	goto L984;
+L985:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_ident()) goto L986;
+	goto L984;
+L986:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L983;
+L984:	sp--;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L983:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* offsetofTag */
+static int p_offsetofTag(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (strncmp(p, "struct", 6) != 0) goto L989;
+	if (idch((unsigned char)p[6])) goto L989;
+	p += 6;
+	goto L988;
+L989:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (strncmp(p, "union", 5) != 0) goto L990;
+	if (idch((unsigned char)p[5])) goto L990;
+	p += 5;
+	goto L988;
+L990:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L987;
+L988:	sp--;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L987:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19299,24 +21704,24 @@ static int p_sizeofPostfix(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-L882:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+L992:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L883;
-	if (strncmp(p, "*=", 2) == 0) goto L883;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L993;
+	if (strncmp(p, "*=", 2) == 0) goto L993;	/* Longest-Match */
 	p += 1;
-	sp--; goto L882;
-L883:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L992;
+L993:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (!p_ident()) goto L881;
-	if (!p_sizeofSuffix()) goto L881;
-L884:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_sizeofSuffix()) goto L885;
-	sp--; goto L884;
-L885:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(274, entry, p);	/* ACTION AFTER sizeofPostfix */
+	if (!p_ident()) goto L991;
+	if (!p_sizeofSuffix()) goto L991;
+L994:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_sizeofSuffix()) goto L995;
+	sp--; goto L994;
+L995:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(295, entry, p);	/* ACTION AFTER sizeofPostfix */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L881:	p = entry; actionLogLen = entryLog;
+L991:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19329,33 +21734,33 @@ static int p_sizeofSuffix(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "->", 2) != 0) goto L888;
+	if (strncmp(p, "->", 2) != 0) goto L998;
 	p += 2;
 	ws();
-	if (!p_ident()) goto L888;
-	goto L887;
-L888:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_ident()) goto L998;
+	goto L997;
+L998:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, ".", 1) != 0) goto L889;
-	if (strncmp(p, "...", 3) == 0) goto L889;	/* Longest-Match */
+	if (strncmp(p, ".", 1) != 0) goto L999;
+	if (strncmp(p, "...", 3) == 0) goto L999;	/* Longest-Match */
 	p += 1;
 	ws();
-	if (!p_ident()) goto L889;
-	goto L887;
-L889:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_ident()) goto L999;
+	goto L997;
+L999:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L890;
+	if (strncmp(p, "[", 1) != 0) goto L1000;
 	p += 1;
-	if (!p_ceCond()) goto L890;
+	if (!p_ceCond()) goto L1000;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L890;
+	if (strncmp(p, "]", 1) != 0) goto L1000;
 	p += 1;
-	goto L887;
-L890:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L886;
-L887:	sp--;
+	goto L997;
+L1000:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L996;
+L997:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L886:	p = entry; actionLogLen = entryLog;
+L996:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19366,12 +21771,16 @@ static int p_sizeofType(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_sizeofBaseType()) goto L891;
-	if (!p_pointerDecl()) goto L891;
-	actionLogPush(276, entry, p);	/* ACTION AFTER sizeofType */
+L1002:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_castQualKw()) goto L1003;
+	sp--; goto L1002;
+L1003:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_sizeofBaseType()) goto L1001;
+	if (!p_pointerDecl()) goto L1001;
+	actionLogPush(297, entry, p);	/* ACTION AFTER sizeofType */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L891:	p = entry; actionLogLen = entryLog;
+L1001:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19384,94 +21793,107 @@ static int p_sizeofBaseType(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "unsigned", 8) != 0) goto L894;
-	if (idch((unsigned char)p[8])) goto L894;
+	if (strncmp(p, "unsigned", 8) != 0) goto L1006;
+	if (idch((unsigned char)p[8])) goto L1006;
 	p += 8;
-	if (!p_unsignedInt()) goto L894;
-	goto L893;
-L894:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_unsignedInt()) goto L1006;
+	goto L1005;
+L1006:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "int", 3) != 0) goto L895;
-	if (idch((unsigned char)p[3])) goto L895;
+	if (strncmp(p, "signed", 6) != 0) goto L1007;
+	if (idch((unsigned char)p[6])) goto L1007;
+	p += 6;
+	if (!p_unsignedInt()) goto L1007;
+	goto L1005;
+L1007:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (strncmp(p, "int", 3) != 0) goto L1008;
+	if (idch((unsigned char)p[3])) goto L1008;
 	p += 3;
-	goto L893;
-L895:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_longLongType()) goto L896;
-	goto L893;
-L896:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1005;
+L1008:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_longLongType()) goto L1009;
+	goto L1005;
+L1009:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_longIntType()) goto L1010;
+	goto L1005;
+L1010:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "long", 4) != 0) goto L897;
-	if (idch((unsigned char)p[4])) goto L897;
+	if (strncmp(p, "long", 4) != 0) goto L1011;
+	if (idch((unsigned char)p[4])) goto L1011;
 	p += 4;
-	goto L893;
-L897:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1005;
+L1011:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "char", 4) != 0) goto L898;
-	if (idch((unsigned char)p[4])) goto L898;
+	if (strncmp(p, "char", 4) != 0) goto L1012;
+	if (idch((unsigned char)p[4])) goto L1012;
 	p += 4;
-	goto L893;
-L898:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1005;
+L1012:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_shortIntType()) goto L1013;
+	goto L1005;
+L1013:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "short", 5) != 0) goto L899;
-	if (idch((unsigned char)p[5])) goto L899;
+	if (strncmp(p, "short", 5) != 0) goto L1014;
+	if (idch((unsigned char)p[5])) goto L1014;
 	p += 5;
-	goto L893;
-L899:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1005;
+L1014:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "_Bool", 5) != 0) goto L900;
-	if (idch((unsigned char)p[5])) goto L900;
+	if (strncmp(p, "_Bool", 5) != 0) goto L1015;
+	if (idch((unsigned char)p[5])) goto L1015;
 	p += 5;
-	goto L893;
-L900:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1005;
+L1015:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "bool", 4) != 0) goto L901;
-	if (idch((unsigned char)p[4])) goto L901;
+	if (strncmp(p, "bool", 4) != 0) goto L1016;
+	if (idch((unsigned char)p[4])) goto L1016;
 	p += 4;
-	goto L893;
-L901:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1005;
+L1016:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "double", 6) != 0) goto L902;
-	if (idch((unsigned char)p[6])) goto L902;
+	if (strncmp(p, "double", 6) != 0) goto L1017;
+	if (idch((unsigned char)p[6])) goto L1017;
 	p += 6;
-	goto L893;
-L902:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1005;
+L1017:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "float", 5) != 0) goto L903;
-	if (idch((unsigned char)p[5])) goto L903;
+	if (strncmp(p, "float", 5) != 0) goto L1018;
+	if (idch((unsigned char)p[5])) goto L1018;
 	p += 5;
-	goto L893;
-L903:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1005;
+L1018:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "struct", 6) != 0) goto L904;
-	if (idch((unsigned char)p[6])) goto L904;
+	if (strncmp(p, "struct", 6) != 0) goto L1019;
+	if (idch((unsigned char)p[6])) goto L1019;
 	p += 6;
-	if (!p_structTypeRef()) goto L904;
-	goto L893;
-L904:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_structTypeRef()) goto L1019;
+	goto L1005;
+L1019:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "union", 5) != 0) goto L905;
-	if (idch((unsigned char)p[5])) goto L905;
+	if (strncmp(p, "union", 5) != 0) goto L1020;
+	if (idch((unsigned char)p[5])) goto L1020;
 	p += 5;
-	if (!p_unionTypeRef()) goto L905;
-	goto L893;
-L905:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_unionTypeRef()) goto L1020;
+	goto L1005;
+L1020:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "enum", 4) != 0) goto L906;
-	if (idch((unsigned char)p[4])) goto L906;
+	if (strncmp(p, "enum", 4) != 0) goto L1021;
+	if (idch((unsigned char)p[4])) goto L1021;
 	p += 4;
-	if (!p_enumTypeRef()) goto L906;
-	goto L893;
-L906:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_enumTypeRef()) goto L1021;
+	goto L1005;
+L1021:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "void", 4) != 0) goto L907;
-	if (idch((unsigned char)p[4])) goto L907;
+	if (strncmp(p, "void", 4) != 0) goto L1022;
+	if (idch((unsigned char)p[4])) goto L1022;
 	p += 4;
-	goto L893;
-L907:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L892;
-L893:	sp--;
+	goto L1005;
+L1022:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1004;
+L1005:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L892:	p = entry; actionLogLen = entryLog;
+L1004:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19482,19 +21904,19 @@ static int p_sizeofVarName(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-L909:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+L1024:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L910;
-	if (strncmp(p, "*=", 2) == 0) goto L910;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L1025;
+	if (strncmp(p, "*=", 2) == 0) goto L1025;	/* Longest-Match */
 	p += 1;
-	sp--; goto L909;
-L910:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1024;
+L1025:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	ws();
-	if (!p_ident()) goto L908;
-	actionLogPush(278, entry, p);	/* ACTION AFTER sizeofVarName */
+	if (!p_ident()) goto L1023;
+	actionLogPush(299, entry, p);	/* ACTION AFTER sizeofVarName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L908:	p = entry; actionLogLen = entryLog;
+L1023:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19504,16 +21926,16 @@ static int p_sizeofStringLit(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_stringPiece()) goto L911;
-L912:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_stringSep()) goto L913;
-	if (!p_stringPiece()) goto L913;
-	sp--; goto L912;
-L913:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(279, entry, p);	/* ACTION AFTER sizeofStringLit */
+	if (!p_stringPiece()) goto L1026;
+L1027:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_stringSep()) goto L1028;
+	if (!p_stringPiece()) goto L1028;
+	sp--; goto L1027;
+L1028:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(300, entry, p);	/* ACTION AFTER sizeofStringLit */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L911:	p = entry; actionLogLen = entryLog;
+L1026:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19525,17 +21947,17 @@ static int p_castExpr(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L914;
+	if (strncmp(p, "(", 1) != 0) goto L1029;
 	p += 1;
-	if (!p_castType()) goto L914;
+	if (!p_castType()) goto L1029;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L914;
+	if (strncmp(p, ")", 1) != 0) goto L1029;
 	p += 1;
-	if (!p_castOperand()) goto L914;
-	actionLogPush(280, entry, p);	/* ACTION AFTER castExpr */
+	if (!p_castOperand()) goto L1029;
+	actionLogPush(301, entry, p);	/* ACTION AFTER castExpr */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L914:	p = entry; actionLogLen = entryLog;
+L1029:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19546,17 +21968,17 @@ static int p_castType(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-L916:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_castQualKw()) goto L917;
-	sp--; goto L916;
-L917:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	if (!p_type()) goto L915;
-	if (!p_pointerDecl()) goto L915;
-	if (!tc_castcheck(entry, p)) goto L915;	/* CHECK AFTER castType */
-	actionLogPush(281, entry, p);	/* ACTION AFTER castType */
+L1031:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_castQualKw()) goto L1032;
+	sp--; goto L1031;
+L1032:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_type()) goto L1030;
+	if (!p_pointerDecl()) goto L1030;
+	if (!tc_castcheck(entry, p)) goto L1030;	/* CHECK AFTER castType */
+	actionLogPush(302, entry, p);	/* ACTION AFTER castType */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L915:	p = entry; actionLogLen = entryLog;
+L1030:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19569,21 +21991,21 @@ static int p_castQualKw(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "const", 5) != 0) goto L920;
-	if (idch((unsigned char)p[5])) goto L920;
+	if (strncmp(p, "const", 5) != 0) goto L1035;
+	if (idch((unsigned char)p[5])) goto L1035;
 	p += 5;
-	goto L919;
-L920:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1034;
+L1035:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "volatile", 8) != 0) goto L921;
-	if (idch((unsigned char)p[8])) goto L921;
+	if (strncmp(p, "volatile", 8) != 0) goto L1036;
+	if (idch((unsigned char)p[8])) goto L1036;
 	p += 8;
-	goto L919;
-L921:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L918;
-L919:	sp--;
+	goto L1034;
+L1036:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1033;
+L1034:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L918:	p = entry; actionLogLen = entryLog;
+L1033:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19595,82 +22017,106 @@ static int p_castOperand(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_sizeofExpr()) goto L924;
-	goto L923;
-L924:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_vaArgExpr()) goto L925;
-	goto L923;
-L925:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_castExpr()) goto L926;
-	goto L923;
-L926:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_negFactor()) goto L927;
-	goto L923;
-L927:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_preIncDec()) goto L928;
-	goto L923;
-L928:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_postIncDec()) goto L929;
-	goto L923;
-L929:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_parenOpen()) goto L930;
-	if (!p_commaExpr()) goto L930;
-	if (!p_parenClose()) goto L930;
-	goto L923;
-L930:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_call()) goto L931;
+	if (!p_sizeofExpr()) goto L1039;
+	goto L1038;
+L1039:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_offsetofExpr()) goto L1040;
+	goto L1038;
+L1040:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_vaArgExpr()) goto L1041;
+	goto L1038;
+L1041:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_compoundLit()) goto L1042;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_postfixIndex()) goto L932;
-	sp--; goto L933;
-L932:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L933:	;
+	if (!p_postfixIndex()) goto L1043;
+	sp--; goto L1044;
+L1043:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1044:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_callMember()) goto L934;
-	sp--; goto L935;
-L934:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L935:	;
-	goto L923;
-L931:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_indirectCall()) goto L936;
-	goto L923;
-L936:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_boolLit()) goto L937;
-	goto L923;
-L937:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_addressRef()) goto L938;
-	goto L923;
-L938:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_derefRef()) goto L939;
-	goto L923;
-L939:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_varRef()) goto L940;
-	goto L923;
-L940:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	ws();
-	if (!p_charLit()) goto L941;
-	goto L923;
-L941:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	ws();
-	if (!p_floatLit()) goto L942;
-	goto L923;
-L942:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	ws();
-	if (!p_number()) goto L943;
-	goto L923;
-L943:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	ws();
-	if (!p_stringLit()) goto L944;
+	if (!p_callMember()) goto L1045;
+	sp--; goto L1046;
+L1045:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1046:	;
+	goto L1038;
+L1042:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_castExpr()) goto L1047;
+	goto L1038;
+L1047:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_negFactor()) goto L1048;
+	goto L1038;
+L1048:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_preIncDec()) goto L1049;
+	goto L1038;
+L1049:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_postIncDec()) goto L1050;
+	goto L1038;
+L1050:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_parenOpen()) goto L1051;
+	if (!p_commaExpr()) goto L1051;
+	if (!p_parenClose()) goto L1051;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_postfixIndex()) goto L945;
-	sp--; goto L946;
-L945:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L946:	;
-	goto L923;
-L944:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L922;
-L923:	sp--;
+	if (!p_callMember()) goto L1052;
+	sp--; goto L1053;
+L1052:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1053:	;
+	goto L1038;
+L1051:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_call()) goto L1054;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_postfixIndex()) goto L1055;
+	sp--; goto L1056;
+L1055:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1056:	;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_callMember()) goto L1057;
+	sp--; goto L1058;
+L1057:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1058:	;
+	goto L1038;
+L1054:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_indirectCall()) goto L1059;
+	goto L1038;
+L1059:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_boolLit()) goto L1060;
+	goto L1038;
+L1060:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_compoundLitAddr()) goto L1061;
+	goto L1038;
+L1061:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_addressRef()) goto L1062;
+	goto L1038;
+L1062:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_derefRef()) goto L1063;
+	goto L1038;
+L1063:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_varRef()) goto L1064;
+	goto L1038;
+L1064:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_charLit()) goto L1065;
+	goto L1038;
+L1065:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_floatLit()) goto L1066;
+	goto L1038;
+L1066:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_number()) goto L1067;
+	goto L1038;
+L1067:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	ws();
+	if (!p_stringLit()) goto L1068;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_postfixIndex()) goto L1069;
+	sp--; goto L1070;
+L1069:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1070:	;
+	goto L1038;
+L1068:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1037;
+L1038:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L922:	p = entry; actionLogLen = entryLog;
+L1037:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19682,28 +22128,28 @@ static int p_preIncDec(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_incdecOp()) goto L949;
-	if (!p_derefIncTarget()) goto L949;
-	goto L948;
-L949:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_incdecOp()) goto L950;
-	if (!p_memberIncTarget()) goto L950;
-	goto L948;
-L950:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_incdecOp()) goto L951;
-	if (!p_indexIncTarget()) goto L951;
-	goto L948;
-L951:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_incdecOp()) goto L952;
+	if (!p_incdecOp()) goto L1073;
+	if (!p_derefIncTarget()) goto L1073;
+	goto L1072;
+L1073:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_incdecOp()) goto L1074;
+	if (!p_memberIncTarget()) goto L1074;
+	goto L1072;
+L1074:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_incdecOp()) goto L1075;
+	if (!p_indexIncTarget()) goto L1075;
+	goto L1072;
+L1075:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_incdecOp()) goto L1076;
 	ws();
-	if (!p_ident()) goto L952;
-	goto L948;
-L952:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L947;
-L948:	sp--;
-	actionLogPush(284, entry, p);	/* ACTION AFTER preIncDec */
+	if (!p_ident()) goto L1076;
+	goto L1072;
+L1076:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1071;
+L1072:	sp--;
+	actionLogPush(305, entry, p);	/* ACTION AFTER preIncDec */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L947:	p = entry; actionLogLen = entryLog;
+L1071:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19715,28 +22161,28 @@ static int p_postIncDec(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_derefIncTarget()) goto L955;
-	if (!p_incdecOp()) goto L955;
-	goto L954;
-L955:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_memberIncTarget()) goto L956;
-	if (!p_incdecOp()) goto L956;
-	goto L954;
-L956:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_indexIncTarget()) goto L957;
-	if (!p_incdecOp()) goto L957;
-	goto L954;
-L957:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_derefIncTarget()) goto L1079;
+	if (!p_incdecOp()) goto L1079;
+	goto L1078;
+L1079:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_memberIncTarget()) goto L1080;
+	if (!p_incdecOp()) goto L1080;
+	goto L1078;
+L1080:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_indexIncTarget()) goto L1081;
+	if (!p_incdecOp()) goto L1081;
+	goto L1078;
+L1081:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (!p_ident()) goto L958;
-	if (!p_incdecOp()) goto L958;
-	goto L954;
-L958:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L953;
-L954:	sp--;
-	actionLogPush(285, entry, p);	/* ACTION AFTER postIncDec */
+	if (!p_ident()) goto L1082;
+	if (!p_incdecOp()) goto L1082;
+	goto L1078;
+L1082:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1077;
+L1078:	sp--;
+	actionLogPush(306, entry, p);	/* ACTION AFTER postIncDec */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L953:	p = entry; actionLogLen = entryLog;
+L1077:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19748,16 +22194,16 @@ static int p_memberIncTarget(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L959;
-	if (!p_member()) goto L959;
+	if (!p_ident()) goto L1083;
+	if (!p_member()) goto L1083;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L960;
-	sp--; goto L961;
-L960:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L961:	;
+	if (!p_index()) goto L1084;
+	sp--; goto L1085;
+L1084:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1085:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L959:	p = entry; actionLogLen = entryLog;
+L1083:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19769,11 +22215,11 @@ static int p_indexIncTarget(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L962;
-	if (!p_index()) goto L962;
+	if (!p_ident()) goto L1086;
+	if (!p_index()) goto L1086;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L962:	p = entry; actionLogLen = entryLog;
+L1086:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19785,20 +22231,20 @@ static int p_derefIncTarget(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L963;
+	if (strncmp(p, "(", 1) != 0) goto L1087;
 	p += 1;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L963;
-	if (strncmp(p, "*=", 2) == 0) goto L963;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L1087;
+	if (strncmp(p, "*=", 2) == 0) goto L1087;	/* Longest-Match */
 	p += 1;
 	ws();
-	if (!p_ident()) goto L963;
+	if (!p_ident()) goto L1087;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L963;
+	if (strncmp(p, ")", 1) != 0) goto L1087;
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L963:	p = entry; actionLogLen = entryLog;
+L1087:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19811,19 +22257,19 @@ static int p_incdecOp(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "++", 2) != 0) goto L966;
+	if (strncmp(p, "++", 2) != 0) goto L1090;
 	p += 2;
-	goto L965;
-L966:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1089;
+L1090:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "--", 2) != 0) goto L967;
+	if (strncmp(p, "--", 2) != 0) goto L1091;
 	p += 2;
-	goto L965;
-L967:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L964;
-L965:	sp--;
+	goto L1089;
+L1091:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1088;
+L1089:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L964:	p = entry; actionLogLen = entryLog;
+L1088:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19835,23 +22281,23 @@ static int p_incDecStmt(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_preIncDec()) goto L970;
+	if (!p_preIncDec()) goto L1094;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L970;
+	if (strncmp(p, ";", 1) != 0) goto L1094;
 	p += 1;
-	goto L969;
-L970:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_postIncDec()) goto L971;
+	goto L1093;
+L1094:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_postIncDec()) goto L1095;
 	ws();
-	if (strncmp(p, ";", 1) != 0) goto L971;
+	if (strncmp(p, ";", 1) != 0) goto L1095;
 	p += 1;
-	goto L969;
-L971:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L968;
-L969:	sp--;
-	actionLogPush(290, entry, p);	/* ACTION AFTER incDecStmt */
+	goto L1093;
+L1095:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1092;
+L1093:	sp--;
+	actionLogPush(311, entry, p);	/* ACTION AFTER incDecStmt */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L968:	p = entry; actionLogLen = entryLog;
+L1092:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19863,14 +22309,14 @@ static int p_derefRef(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L972;
-	if (strncmp(p, "*=", 2) == 0) goto L972;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L1096;
+	if (strncmp(p, "*=", 2) == 0) goto L1096;	/* Longest-Match */
 	p += 1;
-	if (!p_factor()) goto L972;
-	actionLogPush(291, entry, p);	/* ACTION AFTER derefRef */
+	if (!p_factor()) goto L1096;
+	actionLogPush(312, entry, p);	/* ACTION AFTER derefRef */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L972:	p = entry; actionLogLen = entryLog;
+L1096:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19881,18 +22327,18 @@ static int p_call(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_funcName()) goto L973;
+	if (!p_funcName()) goto L1097;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L973;
+	if (strncmp(p, "(", 1) != 0) goto L1097;
 	p += 1;
-	if (!p_argList()) goto L973;
+	if (!p_argList()) goto L1097;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L973;
+	if (strncmp(p, ")", 1) != 0) goto L1097;
 	p += 1;
-	actionLogPush(292, entry, p);	/* ACTION AFTER call */
+	actionLogPush(313, entry, p);	/* ACTION AFTER call */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L973:	p = entry; actionLogLen = entryLog;
+L1097:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19903,16 +22349,16 @@ static int p_callMember(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_member()) goto L974;
+	if (!p_member()) goto L1098;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L975;
-	sp--; goto L976;
-L975:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L976:	;
-	actionLogPush(293, entry, p);	/* ACTION AFTER callMember */
+	if (!p_index()) goto L1099;
+	sp--; goto L1100;
+L1099:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1100:	;
+	actionLogPush(314, entry, p);	/* ACTION AFTER callMember */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L974:	p = entry; actionLogLen = entryLog;
+L1098:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19923,16 +22369,16 @@ static int p_indirectCall(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_varRef()) goto L977;
-	if (!p_indCallOpen()) goto L977;
-	if (!p_argList()) goto L977;
+	if (!p_varRef()) goto L1101;
+	if (!p_indCallOpen()) goto L1101;
+	if (!p_argList()) goto L1101;
 	ws();
-	if (strncmp(p, ")", 1) != 0) goto L977;
+	if (strncmp(p, ")", 1) != 0) goto L1101;
 	p += 1;
-	actionLogPush(294, entry, p);	/* ACTION AFTER indirectCall */
+	actionLogPush(315, entry, p);	/* ACTION AFTER indirectCall */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L977:	p = entry; actionLogLen = entryLog;
+L1101:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19944,12 +22390,12 @@ static int p_indCallOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "(", 1) != 0) goto L978;
+	if (strncmp(p, "(", 1) != 0) goto L1102;
 	p += 1;
-	actionLogPush(295, entry, p);	/* ACTION AFTER indCallOpen */
+	actionLogPush(316, entry, p);	/* ACTION AFTER indCallOpen */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L978:	p = entry; actionLogLen = entryLog;
+L1102:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19961,20 +22407,20 @@ static int p_argList(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_arg()) goto L980;
-L982:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_arg()) goto L1104;
+L1106:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ",", 1) != 0) goto L983;
+	if (strncmp(p, ",", 1) != 0) goto L1107;
 	p += 1;
-	if (!p_arg()) goto L983;
-	sp--; goto L982;
-L983:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L981;
-L980:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L981:	;
+	if (!p_arg()) goto L1107;
+	sp--; goto L1106;
+L1107:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1105;
+L1104:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1105:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L979:	p = entry; actionLogLen = entryLog;
+L1103:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -19985,11 +22431,11 @@ static int p_arg(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_expr()) goto L984;
-	actionLogPush(297, entry, p);	/* ACTION AFTER arg */
+	if (!p_expr()) goto L1108;
+	actionLogPush(318, entry, p);	/* ACTION AFTER arg */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L984:	p = entry; actionLogLen = entryLog;
+L1108:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20001,16 +22447,37 @@ static int p_target(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_directTarget()) goto L987;
-	goto L986;
-L987:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_indirectTarget()) goto L988;
-	goto L986;
-L988:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L985;
-L986:	sp--;
+	if (!p_directTarget()) goto L1111;
+	goto L1110;
+L1111:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_indirectTarget()) goto L1112;
+	goto L1110;
+L1112:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_parenTarget()) goto L1113;
+	goto L1110;
+L1113:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1109;
+L1110:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L985:	p = entry; actionLogLen = entryLog;
+L1109:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* parenTarget */
+static int p_parenTarget(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	if (!p_parenOpen()) goto L1114;
+	if (!p_commaExpr()) goto L1114;
+	if (!p_parenClose()) goto L1114;
+	if (!p_member()) goto L1114;
+	actionLogPush(320, entry, p);	/* ACTION AFTER parenTarget */
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L1114:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20022,47 +22489,47 @@ static int p_directTarget(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L989;
+	if (!p_ident()) goto L1115;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L990;
-L992:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L993;
-	sp--; goto L992;
-L993:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L991;
-L990:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L991:	;
+	if (!p_index()) goto L1116;
+L1118:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_index()) goto L1119;
+	sp--; goto L1118;
+L1119:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1117;
+L1116:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1117:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_member()) goto L994;
+	if (!p_member()) goto L1120;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L996;
-L998:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L999;
-	sp--; goto L998;
-L999:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L997;
-L996:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L997:	;
-L1000:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_member()) goto L1001;
+	if (!p_index()) goto L1122;
+L1124:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_index()) goto L1125;
+	sp--; goto L1124;
+L1125:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1123;
+L1122:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1123:	;
+L1126:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_member()) goto L1127;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L1002;
-L1004:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L1005;
-	sp--; goto L1004;
-L1005:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L1003;
-L1002:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L1003:	;
-	sp--; goto L1000;
-L1001:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L995;
-L994:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L995:	;
-	actionLogPush(299, entry, p);	/* ACTION AFTER directTarget */
+	if (!p_index()) goto L1128;
+L1130:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_index()) goto L1131;
+	sp--; goto L1130;
+L1131:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1129;
+L1128:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1129:	;
+	sp--; goto L1126;
+L1127:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1121;
+L1120:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1121:	;
+	actionLogPush(321, entry, p);	/* ACTION AFTER directTarget */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L989:	p = entry; actionLogLen = entryLog;
+L1115:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20074,14 +22541,14 @@ static int p_indirectTarget(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L1006;
-	if (strncmp(p, "*=", 2) == 0) goto L1006;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L1132;
+	if (strncmp(p, "*=", 2) == 0) goto L1132;	/* Longest-Match */
 	p += 1;
-	if (!p_factor()) goto L1006;
-	actionLogPush(300, entry, p);	/* ACTION AFTER indirectTarget */
+	if (!p_factor()) goto L1132;
+	actionLogPush(322, entry, p);	/* ACTION AFTER indirectTarget */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1006:	p = entry; actionLogLen = entryLog;
+L1132:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20093,47 +22560,47 @@ static int p_varRef(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L1007;
+	if (!p_ident()) goto L1133;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L1008;
-L1010:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L1011;
-	sp--; goto L1010;
-L1011:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L1009;
-L1008:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L1009:	;
+	if (!p_index()) goto L1134;
+L1136:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_index()) goto L1137;
+	sp--; goto L1136;
+L1137:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1135;
+L1134:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1135:	;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_member()) goto L1012;
+	if (!p_member()) goto L1138;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L1014;
-L1016:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L1017;
-	sp--; goto L1016;
-L1017:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L1015;
-L1014:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L1015:	;
-L1018:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_member()) goto L1019;
+	if (!p_index()) goto L1140;
+L1142:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_index()) goto L1143;
+	sp--; goto L1142;
+L1143:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1141;
+L1140:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1141:	;
+L1144:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_member()) goto L1145;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L1020;
-L1022:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_index()) goto L1023;
-	sp--; goto L1022;
-L1023:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L1021;
-L1020:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L1021:	;
-	sp--; goto L1018;
-L1019:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L1013;
-L1012:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L1013:	;
-	actionLogPush(301, entry, p);	/* ACTION AFTER varRef */
+	if (!p_index()) goto L1146;
+L1148:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_index()) goto L1149;
+	sp--; goto L1148;
+L1149:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1147;
+L1146:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1147:	;
+	sp--; goto L1144;
+L1145:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1139;
+L1138:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1139:	;
+	actionLogPush(323, entry, p);	/* ACTION AFTER varRef */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1007:	p = entry; actionLogLen = entryLog;
+L1133:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20144,15 +22611,15 @@ static int p_index(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_indexOpen()) goto L1024;
-	if (!p_expr()) goto L1024;
+	if (!p_indexOpen()) goto L1150;
+	if (!p_expr()) goto L1150;
 	ws();
-	if (strncmp(p, "]", 1) != 0) goto L1024;
+	if (strncmp(p, "]", 1) != 0) goto L1150;
 	p += 1;
-	actionLogPush(302, entry, p);	/* ACTION AFTER index */
+	actionLogPush(324, entry, p);	/* ACTION AFTER index */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1024:	p = entry; actionLogLen = entryLog;
+L1150:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20164,12 +22631,12 @@ static int p_indexOpen(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "[", 1) != 0) goto L1025;
+	if (strncmp(p, "[", 1) != 0) goto L1151;
 	p += 1;
-	actionLogPush(303, entry, p);	/* ACTION AFTER indexOpen */
+	actionLogPush(325, entry, p);	/* ACTION AFTER indexOpen */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1025:	p = entry; actionLogLen = entryLog;
+L1151:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20182,22 +22649,22 @@ static int p_member(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, ".", 1) != 0) goto L1028;
-	if (strncmp(p, "...", 3) == 0) goto L1028;	/* Longest-Match */
+	if (strncmp(p, ".", 1) != 0) goto L1154;
+	if (strncmp(p, "...", 3) == 0) goto L1154;	/* Longest-Match */
 	p += 1;
-	if (!p_fieldName()) goto L1028;
-	goto L1027;
-L1028:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_fieldName()) goto L1154;
+	goto L1153;
+L1154:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "->", 2) != 0) goto L1029;
+	if (strncmp(p, "->", 2) != 0) goto L1155;
 	p += 2;
-	if (!p_fieldName()) goto L1029;
-	goto L1027;
-L1029:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1026;
-L1027:	sp--;
+	if (!p_fieldName()) goto L1155;
+	goto L1153;
+L1155:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1152;
+L1153:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1026:	p = entry; actionLogLen = entryLog;
+L1152:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20209,11 +22676,11 @@ static int p_defName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L1030;
-	actionLogPush(305, entry, p);	/* ACTION AFTER defName */
+	if (!p_ident()) goto L1156;
+	actionLogPush(327, entry, p);	/* ACTION AFTER defName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1030:	p = entry; actionLogLen = entryLog;
+L1156:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20225,10 +22692,10 @@ static int p_paramName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L1031;
+	if (!p_ident()) goto L1157;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1031:	p = entry; actionLogLen = entryLog;
+L1157:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20240,11 +22707,11 @@ static int p_localName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L1032;
-	actionLogPush(307, entry, p);	/* ACTION AFTER localName */
+	if (!p_ident()) goto L1158;
+	actionLogPush(329, entry, p);	/* ACTION AFTER localName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1032:	p = entry; actionLogLen = entryLog;
+L1158:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20256,10 +22723,10 @@ static int p_globalName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L1033;
+	if (!p_ident()) goto L1159;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1033:	p = entry; actionLogLen = entryLog;
+L1159:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20271,11 +22738,11 @@ static int p_funcName(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L1034;
-	actionLogPush(309, entry, p);	/* ACTION AFTER funcName */
+	if (!p_ident()) goto L1160;
+	actionLogPush(331, entry, p);	/* ACTION AFTER funcName */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1034:	p = entry; actionLogLen = entryLog;
+L1160:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20288,114 +22755,120 @@ static int p_type(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "unsigned", 8) != 0) goto L1037;
-	if (idch((unsigned char)p[8])) goto L1037;
+	if (strncmp(p, "unsigned", 8) != 0) goto L1163;
+	if (idch((unsigned char)p[8])) goto L1163;
 	p += 8;
-	if (!p_unsignedInt()) goto L1037;
-	goto L1036;
-L1037:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_unsignedInt()) goto L1163;
+	goto L1162;
+L1163:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "signed", 6) != 0) goto L1038;
-	if (idch((unsigned char)p[6])) goto L1038;
+	if (strncmp(p, "signed", 6) != 0) goto L1164;
+	if (idch((unsigned char)p[6])) goto L1164;
 	p += 6;
-	if (!p_unsignedInt()) goto L1038;
-	goto L1036;
-L1038:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_unsignedInt()) goto L1164;
+	goto L1162;
+L1164:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "int", 3) != 0) goto L1039;
-	if (idch((unsigned char)p[3])) goto L1039;
+	if (strncmp(p, "int", 3) != 0) goto L1165;
+	if (idch((unsigned char)p[3])) goto L1165;
 	p += 3;
-	goto L1036;
-L1039:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_longLongType()) goto L1040;
-	goto L1036;
-L1040:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_longDoubleType()) goto L1041;
-	goto L1036;
-L1041:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1162;
+L1165:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_longLongType()) goto L1166;
+	goto L1162;
+L1166:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_longDoubleType()) goto L1167;
+	goto L1162;
+L1167:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_longIntType()) goto L1168;
+	goto L1162;
+L1168:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "long", 4) != 0) goto L1042;
-	if (idch((unsigned char)p[4])) goto L1042;
+	if (strncmp(p, "long", 4) != 0) goto L1169;
+	if (idch((unsigned char)p[4])) goto L1169;
 	p += 4;
-	goto L1036;
-L1042:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1162;
+L1169:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_shortIntType()) goto L1170;
+	goto L1162;
+L1170:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "short", 5) != 0) goto L1043;
-	if (idch((unsigned char)p[5])) goto L1043;
+	if (strncmp(p, "short", 5) != 0) goto L1171;
+	if (idch((unsigned char)p[5])) goto L1171;
 	p += 5;
-	goto L1036;
-L1043:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1162;
+L1171:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "char", 4) != 0) goto L1044;
-	if (idch((unsigned char)p[4])) goto L1044;
+	if (strncmp(p, "char", 4) != 0) goto L1172;
+	if (idch((unsigned char)p[4])) goto L1172;
 	p += 4;
-	goto L1036;
-L1044:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1162;
+L1172:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "_Bool", 5) != 0) goto L1045;
-	if (idch((unsigned char)p[5])) goto L1045;
+	if (strncmp(p, "_Bool", 5) != 0) goto L1173;
+	if (idch((unsigned char)p[5])) goto L1173;
 	p += 5;
-	goto L1036;
-L1045:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1162;
+L1173:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "bool", 4) != 0) goto L1046;
-	if (idch((unsigned char)p[4])) goto L1046;
+	if (strncmp(p, "bool", 4) != 0) goto L1174;
+	if (idch((unsigned char)p[4])) goto L1174;
 	p += 4;
-	goto L1036;
-L1046:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1162;
+L1174:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "double", 6) != 0) goto L1047;
-	if (idch((unsigned char)p[6])) goto L1047;
+	if (strncmp(p, "double", 6) != 0) goto L1175;
+	if (idch((unsigned char)p[6])) goto L1175;
 	p += 6;
-	goto L1036;
-L1047:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1162;
+L1175:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "float", 5) != 0) goto L1048;
-	if (idch((unsigned char)p[5])) goto L1048;
+	if (strncmp(p, "float", 5) != 0) goto L1176;
+	if (idch((unsigned char)p[5])) goto L1176;
 	p += 5;
-	goto L1036;
-L1048:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1162;
+L1176:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "va_list", 7) != 0) goto L1049;
-	if (idch((unsigned char)p[7])) goto L1049;
+	if (strncmp(p, "va_list", 7) != 0) goto L1177;
+	if (idch((unsigned char)p[7])) goto L1177;
 	p += 7;
-	goto L1036;
-L1049:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1162;
+L1177:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "struct", 6) != 0) goto L1050;
-	if (idch((unsigned char)p[6])) goto L1050;
+	if (strncmp(p, "struct", 6) != 0) goto L1178;
+	if (idch((unsigned char)p[6])) goto L1178;
 	p += 6;
-	if (!p_structTypeRef()) goto L1050;
-	goto L1036;
-L1050:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_structTypeRef()) goto L1178;
+	goto L1162;
+L1178:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "union", 5) != 0) goto L1051;
-	if (idch((unsigned char)p[5])) goto L1051;
+	if (strncmp(p, "union", 5) != 0) goto L1179;
+	if (idch((unsigned char)p[5])) goto L1179;
 	p += 5;
-	if (!p_unionTypeRef()) goto L1051;
-	goto L1036;
-L1051:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_unionTypeRef()) goto L1179;
+	goto L1162;
+L1179:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "enum", 4) != 0) goto L1052;
-	if (idch((unsigned char)p[4])) goto L1052;
+	if (strncmp(p, "enum", 4) != 0) goto L1180;
+	if (idch((unsigned char)p[4])) goto L1180;
 	p += 4;
-	if (!p_enumTypeRef()) goto L1052;
-	goto L1036;
-L1052:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_enumTypeRef()) goto L1180;
+	goto L1162;
+L1180:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "void", 4) != 0) goto L1053;
-	if (idch((unsigned char)p[4])) goto L1053;
+	if (strncmp(p, "void", 4) != 0) goto L1181;
+	if (idch((unsigned char)p[4])) goto L1181;
 	p += 4;
-	goto L1036;
-L1053:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_typedefRef()) goto L1054;
-	goto L1036;
-L1054:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1035;
-L1036:	sp--;
-	actionLogPush(310, entry, p);	/* ACTION AFTER type */
+	goto L1162;
+L1181:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_typedefRef()) goto L1182;
+	goto L1162;
+L1182:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1161;
+L1162:	sp--;
+	actionLogPush(332, entry, p);	/* ACTION AFTER type */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1035:	p = entry; actionLogLen = entryLog;
+L1161:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20407,16 +22880,16 @@ static int p_longDoubleType(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "long", 4) != 0) goto L1055;
-	if (idch((unsigned char)p[4])) goto L1055;
+	if (strncmp(p, "long", 4) != 0) goto L1183;
+	if (idch((unsigned char)p[4])) goto L1183;
 	p += 4;
 	ws();
-	if (strncmp(p, "double", 6) != 0) goto L1055;
-	if (idch((unsigned char)p[6])) goto L1055;
+	if (strncmp(p, "double", 6) != 0) goto L1183;
+	if (idch((unsigned char)p[6])) goto L1183;
 	p += 6;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1055:	p = entry; actionLogLen = entryLog;
+L1183:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20428,17 +22901,67 @@ static int p_longLongType(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "long", 4) != 0) goto L1056;
-	if (idch((unsigned char)p[4])) goto L1056;
+	if (strncmp(p, "long", 4) != 0) goto L1184;
+	if (idch((unsigned char)p[4])) goto L1184;
 	p += 4;
 	ws();
-	if (strncmp(p, "long", 4) != 0) goto L1056;
-	if (idch((unsigned char)p[4])) goto L1056;
+	if (strncmp(p, "long", 4) != 0) goto L1184;
+	if (idch((unsigned char)p[4])) goto L1184;
 	p += 4;
-	actionLogPush(312, entry, p);	/* ACTION AFTER longLongType */
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	ws();
+	if (strncmp(p, "int", 3) != 0) goto L1185;
+	if (idch((unsigned char)p[3])) goto L1185;
+	p += 3;
+	sp--; goto L1186;
+L1185:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1186:	;
+	actionLogPush(334, entry, p);	/* ACTION AFTER longLongType */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1056:	p = entry; actionLogLen = entryLog;
+L1184:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* longIntType */
+static int p_longIntType(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (strncmp(p, "long", 4) != 0) goto L1187;
+	if (idch((unsigned char)p[4])) goto L1187;
+	p += 4;
+	ws();
+	if (strncmp(p, "int", 3) != 0) goto L1187;
+	if (idch((unsigned char)p[3])) goto L1187;
+	p += 3;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L1187:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* shortIntType */
+static int p_shortIntType(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	ws();
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	ws();
+	if (strncmp(p, "short", 5) != 0) goto L1188;
+	if (idch((unsigned char)p[5])) goto L1188;
+	p += 5;
+	ws();
+	if (strncmp(p, "int", 3) != 0) goto L1188;
+	if (idch((unsigned char)p[3])) goto L1188;
+	p += 3;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L1188:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20450,10 +22973,10 @@ static int p_unionTypeRef(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L1057;
+	if (!p_ident()) goto L1189;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1057:	p = entry; actionLogLen = entryLog;
+L1189:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20465,10 +22988,10 @@ static int p_structTypeRef(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L1058;
+	if (!p_ident()) goto L1190;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1058:	p = entry; actionLogLen = entryLog;
+L1190:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20480,10 +23003,10 @@ static int p_enumTypeRef(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L1059;
+	if (!p_ident()) goto L1191;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1059:	p = entry; actionLogLen = entryLog;
+L1191:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20495,10 +23018,10 @@ static int p_typedefRef(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (!p_ident()) goto L1060;
+	if (!p_ident()) goto L1192;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1060:	p = entry; actionLogLen = entryLog;
+L1192:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20509,18 +23032,18 @@ static int p_pointerDecl(void) {
 	ws();
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-L1062:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_pointerStar()) goto L1063;
-L1064:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_ptrQualKw()) goto L1065;
-	sp--; goto L1064;
-L1065:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	sp--; goto L1062;
-L1063:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	actionLogPush(317, entry, p);	/* ACTION AFTER pointerDecl */
+L1194:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_pointerStar()) goto L1195;
+L1196:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_ptrQualKw()) goto L1197;
+	sp--; goto L1196;
+L1197:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sp--; goto L1194;
+L1195:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	actionLogPush(341, entry, p);	/* ACTION AFTER pointerDecl */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1061:	p = entry; actionLogLen = entryLog;
+L1193:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20532,12 +23055,12 @@ static int p_pointerStar(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	ws();
-	if (strncmp(p, "*", 1) != 0) goto L1066;
-	if (strncmp(p, "*=", 2) == 0) goto L1066;	/* Longest-Match */
+	if (strncmp(p, "*", 1) != 0) goto L1198;
+	if (strncmp(p, "*=", 2) == 0) goto L1198;	/* Longest-Match */
 	p += 1;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1066:	p = entry; actionLogLen = entryLog;
+L1198:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20550,27 +23073,27 @@ static int p_ptrQualKw(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "const", 5) != 0) goto L1069;
-	if (idch((unsigned char)p[5])) goto L1069;
+	if (strncmp(p, "const", 5) != 0) goto L1201;
+	if (idch((unsigned char)p[5])) goto L1201;
 	p += 5;
-	goto L1068;
-L1069:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1200;
+L1201:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "volatile", 8) != 0) goto L1070;
-	if (idch((unsigned char)p[8])) goto L1070;
+	if (strncmp(p, "volatile", 8) != 0) goto L1202;
+	if (idch((unsigned char)p[8])) goto L1202;
 	p += 8;
-	goto L1068;
-L1070:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1200;
+L1202:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "restrict", 8) != 0) goto L1071;
-	if (idch((unsigned char)p[8])) goto L1071;
+	if (strncmp(p, "restrict", 8) != 0) goto L1203;
+	if (idch((unsigned char)p[8])) goto L1203;
 	p += 8;
-	goto L1068;
-L1071:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1067;
-L1068:	sp--;
+	goto L1200;
+L1203:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1199;
+L1200:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1067:	p = entry; actionLogLen = entryLog;
+L1199:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20583,33 +23106,42 @@ static int p_unsignedInt(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "int", 3) != 0) goto L1074;
-	if (idch((unsigned char)p[3])) goto L1074;
+	if (strncmp(p, "int", 3) != 0) goto L1206;
+	if (idch((unsigned char)p[3])) goto L1206;
 	p += 3;
-	goto L1073;
-L1074:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1205;
+L1206:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "char", 4) != 0) goto L1075;
-	if (idch((unsigned char)p[4])) goto L1075;
+	if (strncmp(p, "char", 4) != 0) goto L1207;
+	if (idch((unsigned char)p[4])) goto L1207;
 	p += 4;
-	goto L1073;
-L1075:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1205;
+L1207:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_longLongType()) goto L1208;
+	goto L1205;
+L1208:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_longIntType()) goto L1209;
+	goto L1205;
+L1209:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "long", 4) != 0) goto L1076;
-	if (idch((unsigned char)p[4])) goto L1076;
+	if (strncmp(p, "long", 4) != 0) goto L1210;
+	if (idch((unsigned char)p[4])) goto L1210;
 	p += 4;
-	goto L1073;
-L1076:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1205;
+L1210:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_shortIntType()) goto L1211;
+	goto L1205;
+L1211:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "short", 5) != 0) goto L1077;
-	if (idch((unsigned char)p[5])) goto L1077;
+	if (strncmp(p, "short", 5) != 0) goto L1212;
+	if (idch((unsigned char)p[5])) goto L1212;
 	p += 5;
-	goto L1073;
-L1077:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1072;
-L1073:	sp--;
+	goto L1205;
+L1212:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1204;
+L1205:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1072:	p = entry; actionLogLen = entryLog;
+L1204:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20622,22 +23154,22 @@ static int p_boolLit(void) {
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	ws();
-	if (strncmp(p, "true", 4) != 0) goto L1080;
-	if (idch((unsigned char)p[4])) goto L1080;
+	if (strncmp(p, "true", 4) != 0) goto L1215;
+	if (idch((unsigned char)p[4])) goto L1215;
 	p += 4;
-	goto L1079;
-L1080:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	goto L1214;
+L1215:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
 	ws();
-	if (strncmp(p, "false", 5) != 0) goto L1081;
-	if (idch((unsigned char)p[5])) goto L1081;
+	if (strncmp(p, "false", 5) != 0) goto L1216;
+	if (idch((unsigned char)p[5])) goto L1216;
 	p += 5;
-	goto L1079;
-L1081:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1078;
-L1079:	sp--;
-	actionLogPush(321, entry, p);	/* ACTION AFTER boolLit */
+	goto L1214;
+L1216:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1213;
+L1214:	sp--;
+	actionLogPush(345, entry, p);	/* ACTION AFTER boolLit */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1078:	p = entry; actionLogLen = entryLog;
+L1213:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20647,21 +23179,21 @@ static int p_ident(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_letter()) goto L1082;
-L1083:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_letter()) goto L1217;
+L1218:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_letter()) goto L1086;
-	goto L1085;
-L1086:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_digit()) goto L1087;
-	goto L1085;
-L1087:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1084;
-L1085:	sp--;
-	sp--; goto L1083;
-L1084:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_letter()) goto L1221;
+	goto L1220;
+L1221:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_digit()) goto L1222;
+	goto L1220;
+L1222:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1219;
+L1220:	sp--;
+	sp--; goto L1218;
+L1219:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1082:	p = entry; actionLogLen = entryLog;
+L1217:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20672,22 +23204,22 @@ static int p_number(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_hexNumber()) goto L1090;
-	goto L1089;
-L1090:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_decNumber()) goto L1091;
-	goto L1089;
-L1091:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1088;
-L1089:	sp--;
+	if (!p_hexNumber()) goto L1225;
+	goto L1224;
+L1225:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_decNumber()) goto L1226;
+	goto L1224;
+L1226:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1223;
+L1224:	sp--;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_integerSuffix()) goto L1092;
-	sp--; goto L1093;
-L1092:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L1093:	;
-	actionLogPush(323, entry, p);	/* ACTION AFTER number */
+	if (!p_integerSuffix()) goto L1227;
+	sp--; goto L1228;
+L1227:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1228:	;
+	actionLogPush(347, entry, p);	/* ACTION AFTER number */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1088:	p = entry; actionLogLen = entryLog;
+L1223:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20698,94 +23230,94 @@ static int p_integerSuffix(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (strncmp(p, "u", 1) != 0) goto L1096;
+	if (strncmp(p, "u", 1) != 0) goto L1231;
 	p += 1;
-	if (strncmp(p, "l", 1) != 0) goto L1096;
+	if (strncmp(p, "l", 1) != 0) goto L1231;
 	p += 1;
-	if (strncmp(p, "l", 1) != 0) goto L1096;
+	if (strncmp(p, "l", 1) != 0) goto L1231;
 	p += 1;
-	goto L1095;
-L1096:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "U", 1) != 0) goto L1097;
+	goto L1230;
+L1231:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "U", 1) != 0) goto L1232;
 	p += 1;
-	if (strncmp(p, "L", 1) != 0) goto L1097;
+	if (strncmp(p, "L", 1) != 0) goto L1232;
 	p += 1;
-	if (strncmp(p, "L", 1) != 0) goto L1097;
+	if (strncmp(p, "L", 1) != 0) goto L1232;
 	p += 1;
-	goto L1095;
-L1097:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "l", 1) != 0) goto L1098;
+	goto L1230;
+L1232:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "l", 1) != 0) goto L1233;
 	p += 1;
-	if (strncmp(p, "l", 1) != 0) goto L1098;
+	if (strncmp(p, "l", 1) != 0) goto L1233;
 	p += 1;
-	if (strncmp(p, "u", 1) != 0) goto L1098;
+	if (strncmp(p, "u", 1) != 0) goto L1233;
 	p += 1;
-	goto L1095;
-L1098:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "L", 1) != 0) goto L1099;
+	goto L1230;
+L1233:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "L", 1) != 0) goto L1234;
 	p += 1;
-	if (strncmp(p, "L", 1) != 0) goto L1099;
+	if (strncmp(p, "L", 1) != 0) goto L1234;
 	p += 1;
-	if (strncmp(p, "U", 1) != 0) goto L1099;
+	if (strncmp(p, "U", 1) != 0) goto L1234;
 	p += 1;
-	goto L1095;
-L1099:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "u", 1) != 0) goto L1100;
+	goto L1230;
+L1234:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "u", 1) != 0) goto L1235;
 	p += 1;
-	if (strncmp(p, "l", 1) != 0) goto L1100;
+	if (strncmp(p, "l", 1) != 0) goto L1235;
 	p += 1;
-	goto L1095;
-L1100:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "U", 1) != 0) goto L1101;
+	goto L1230;
+L1235:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "U", 1) != 0) goto L1236;
 	p += 1;
-	if (strncmp(p, "L", 1) != 0) goto L1101;
+	if (strncmp(p, "L", 1) != 0) goto L1236;
 	p += 1;
-	goto L1095;
-L1101:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "l", 1) != 0) goto L1102;
+	goto L1230;
+L1236:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "l", 1) != 0) goto L1237;
 	p += 1;
-	if (strncmp(p, "l", 1) != 0) goto L1102;
+	if (strncmp(p, "l", 1) != 0) goto L1237;
 	p += 1;
-	goto L1095;
-L1102:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "L", 1) != 0) goto L1103;
+	goto L1230;
+L1237:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "L", 1) != 0) goto L1238;
 	p += 1;
-	if (strncmp(p, "L", 1) != 0) goto L1103;
+	if (strncmp(p, "L", 1) != 0) goto L1238;
 	p += 1;
-	goto L1095;
-L1103:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "l", 1) != 0) goto L1104;
+	goto L1230;
+L1238:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "l", 1) != 0) goto L1239;
 	p += 1;
-	if (strncmp(p, "u", 1) != 0) goto L1104;
+	if (strncmp(p, "u", 1) != 0) goto L1239;
 	p += 1;
-	goto L1095;
-L1104:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "L", 1) != 0) goto L1105;
+	goto L1230;
+L1239:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "L", 1) != 0) goto L1240;
 	p += 1;
-	if (strncmp(p, "U", 1) != 0) goto L1105;
+	if (strncmp(p, "U", 1) != 0) goto L1240;
 	p += 1;
-	goto L1095;
-L1105:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "u", 1) != 0) goto L1106;
+	goto L1230;
+L1240:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "u", 1) != 0) goto L1241;
 	p += 1;
-	goto L1095;
-L1106:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "U", 1) != 0) goto L1107;
+	goto L1230;
+L1241:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "U", 1) != 0) goto L1242;
 	p += 1;
-	goto L1095;
-L1107:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "l", 1) != 0) goto L1108;
+	goto L1230;
+L1242:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "l", 1) != 0) goto L1243;
 	p += 1;
-	goto L1095;
-L1108:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "L", 1) != 0) goto L1109;
+	goto L1230;
+L1243:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "L", 1) != 0) goto L1244;
 	p += 1;
-	goto L1095;
-L1109:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1094;
-L1095:	sp--;
+	goto L1230;
+L1244:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1229;
+L1230:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1094:	p = entry; actionLogLen = entryLog;
+L1229:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20795,17 +23327,17 @@ static int p_hexNumber(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (strncmp(p, "0", 1) != 0) goto L1110;
+	if (strncmp(p, "0", 1) != 0) goto L1245;
 	p += 1;
-	if (!p_hexMark()) goto L1110;
-	if (!p_hexDigit()) goto L1110;
-L1111:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_hexDigit()) goto L1112;
-	sp--; goto L1111;
-L1112:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_hexMark()) goto L1245;
+	if (!p_hexDigit()) goto L1245;
+L1246:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_hexDigit()) goto L1247;
+	sp--; goto L1246;
+L1247:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1110:	p = entry; actionLogLen = entryLog;
+L1245:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20816,18 +23348,18 @@ static int p_hexMark(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (strncmp(p, "x", 1) != 0) goto L1115;
+	if (strncmp(p, "x", 1) != 0) goto L1250;
 	p += 1;
-	goto L1114;
-L1115:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "X", 1) != 0) goto L1116;
+	goto L1249;
+L1250:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "X", 1) != 0) goto L1251;
 	p += 1;
-	goto L1114;
-L1116:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1113;
-L1114:	sp--;
+	goto L1249;
+L1251:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1248;
+L1249:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1113:	p = entry; actionLogLen = entryLog;
+L1248:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20838,21 +23370,21 @@ static int p_hexDigit(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_digit()) goto L1119;
-	goto L1118;
-L1119:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x61 || (unsigned char)*p > 0x66) goto L1120;
+	if (!p_digit()) goto L1254;
+	goto L1253;
+L1254:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x61 || (unsigned char)*p > 0x66) goto L1255;
 	p++;
-	goto L1118;
-L1120:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x41 || (unsigned char)*p > 0x46) goto L1121;
+	goto L1253;
+L1255:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x41 || (unsigned char)*p > 0x46) goto L1256;
 	p++;
-	goto L1118;
-L1121:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1117;
-L1118:	sp--;
+	goto L1253;
+L1256:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1252;
+L1253:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1117:	p = entry; actionLogLen = entryLog;
+L1252:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20862,14 +23394,14 @@ static int p_decNumber(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_digit()) goto L1122;
-L1123:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_digit()) goto L1124;
-	sp--; goto L1123;
-L1124:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_digit()) goto L1257;
+L1258:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_digit()) goto L1259;
+	sp--; goto L1258;
+L1259:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1122:	p = entry; actionLogLen = entryLog;
+L1257:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20879,16 +23411,33 @@ static int p_floatLit(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (!p_digit()) goto L1125;
-L1126:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_digit()) goto L1127;
-	sp--; goto L1126;
-L1127:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-	if (!p_floatTail()) goto L1125;
-	actionLogPush(329, entry, p);	/* ACTION AFTER floatLit */
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_digit()) goto L1262;
+L1263:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_digit()) goto L1264;
+	sp--; goto L1263;
+L1264:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_floatTail()) goto L1262;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_floatSuffix()) goto L1265;
+	sp--; goto L1266;
+L1265:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1266:	;
+	goto L1261;
+L1262:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_floatLead()) goto L1267;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_floatSuffix()) goto L1268;
+	sp--; goto L1269;
+L1268:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1269:	;
+	goto L1261;
+L1267:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1260;
+L1261:	sp--;
+	actionLogPush(353, entry, p);	/* ACTION AFTER floatLit */
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1125:	p = entry; actionLogLen = entryLog;
+L1260:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20899,16 +23448,16 @@ static int p_floatTail(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_floatDotTail()) goto L1130;
-	goto L1129;
-L1130:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (!p_floatExp()) goto L1131;
-	goto L1129;
-L1131:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1128;
-L1129:	sp--;
+	if (!p_floatDotTail()) goto L1272;
+	goto L1271;
+L1272:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (!p_floatExp()) goto L1273;
+	goto L1271;
+L1273:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1270;
+L1271:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1128:	p = entry; actionLogLen = entryLog;
+L1270:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20918,20 +23467,20 @@ static int p_floatDotTail(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if (strncmp(p, ".", 1) != 0) goto L1132;
+	if (strncmp(p, ".", 1) != 0) goto L1274;
 	p += 1;
-L1133:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_digit()) goto L1134;
-	sp--; goto L1133;
-L1134:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1275:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_digit()) goto L1276;
+	sp--; goto L1275;
+L1276:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_floatExp()) goto L1135;
-	sp--; goto L1136;
-L1135:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L1136:	;
+	if (!p_floatExp()) goto L1277;
+	sp--; goto L1278;
+L1277:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1278:	;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1132:	p = entry; actionLogLen = entryLog;
+L1274:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20942,28 +23491,28 @@ static int p_floatExp(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (strncmp(p, "e", 1) != 0) goto L1139;
+	if (strncmp(p, "e", 1) != 0) goto L1281;
 	p += 1;
-	goto L1138;
-L1139:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "E", 1) != 0) goto L1140;
+	goto L1280;
+L1281:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "E", 1) != 0) goto L1282;
 	p += 1;
-	goto L1138;
-L1140:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1137;
-L1138:	sp--;
+	goto L1280;
+L1282:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1279;
+L1280:	sp--;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_floatExpSign()) goto L1141;
-	sp--; goto L1142;
-L1141:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
-L1142:	;
-	if (!p_digit()) goto L1137;
-L1143:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (!p_digit()) goto L1144;
-	sp--; goto L1143;
-L1144:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	if (!p_floatExpSign()) goto L1283;
+	sp--; goto L1284;
+L1283:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1284:	;
+	if (!p_digit()) goto L1279;
+L1285:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_digit()) goto L1286;
+	sp--; goto L1285;
+L1286:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1137:	p = entry; actionLogLen = entryLog;
+L1279:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20974,18 +23523,72 @@ static int p_floatExpSign(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if (strncmp(p, "+", 1) != 0) goto L1147;
+	if (strncmp(p, "+", 1) != 0) goto L1289;
 	p += 1;
-	goto L1146;
-L1147:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "-", 1) != 0) goto L1148;
+	goto L1288;
+L1289:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "-", 1) != 0) goto L1290;
 	p += 1;
-	goto L1146;
-L1148:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1145;
-L1146:	sp--;
+	goto L1288;
+L1290:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1287;
+L1288:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1145:	p = entry; actionLogLen = entryLog;
+L1287:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* floatLead (lexical) */
+static int p_floatLead(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	if (strncmp(p, ".", 1) != 0) goto L1291;
+	p += 1;
+	if (!p_digit()) goto L1291;
+L1292:	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_digit()) goto L1293;
+	sp--; goto L1292;
+L1293:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (!p_floatExp()) goto L1294;
+	sp--; goto L1295;
+L1294:	sp--; p = sv[sp]; actionLogLen = svLog[sp];
+L1295:	;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L1291:	p = entry; actionLogLen = entryLog;
+	return 0;
+}
+
+/* floatSuffix (lexical) */
+static int p_floatSuffix(void) {
+	const char* sv[64]; int svLog[64]; int sp;
+	const char* entry; int entryLog;
+	sp = 0; entry = p; entryLog = actionLogLen;
+	(void)sv; (void)svLog; (void)sp; (void)entryLog;
+	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
+	if (strncmp(p, "f", 1) != 0) goto L1298;
+	p += 1;
+	goto L1297;
+L1298:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "F", 1) != 0) goto L1299;
+	p += 1;
+	goto L1297;
+L1299:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "l", 1) != 0) goto L1300;
+	p += 1;
+	goto L1297;
+L1300:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "L", 1) != 0) goto L1301;
+	p += 1;
+	goto L1297;
+L1301:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1296;
+L1297:	sp--;
+	if (p > parserFarthest) parserFarthest = p;
+	return 1;
+L1296:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -20996,22 +23599,22 @@ static int p_letter(void) {
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
 	sv[sp] = p; svLog[sp] = actionLogLen; sp++;
-	if ((unsigned char)*p < 0x61 || (unsigned char)*p > 0x7A) goto L1151;
+	if ((unsigned char)*p < 0x61 || (unsigned char)*p > 0x7A) goto L1304;
 	p++;
-	goto L1150;
-L1151:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if ((unsigned char)*p < 0x41 || (unsigned char)*p > 0x5A) goto L1152;
+	goto L1303;
+L1304:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if ((unsigned char)*p < 0x41 || (unsigned char)*p > 0x5A) goto L1305;
 	p++;
-	goto L1150;
-L1152:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
-	if (strncmp(p, "_", 1) != 0) goto L1153;
+	goto L1303;
+L1305:	p = sv[sp-1]; actionLogLen = svLog[sp-1];
+	if (strncmp(p, "_", 1) != 0) goto L1306;
 	p += 1;
-	goto L1150;
-L1153:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1149;
-L1150:	sp--;
+	goto L1303;
+L1306:	sp--; p = sv[sp]; actionLogLen = svLog[sp]; goto L1302;
+L1303:	sp--;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1149:	p = entry; actionLogLen = entryLog;
+L1302:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
@@ -21021,26 +23624,35 @@ static int p_digit(void) {
 	const char* entry; int entryLog;
 	sp = 0; entry = p; entryLog = actionLogLen;
 	(void)sv; (void)svLog; (void)sp; (void)entryLog;
-	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x39) goto L1154;
+	if ((unsigned char)*p < 0x30 || (unsigned char)*p > 0x39) goto L1307;
 	p++;
 	if (p > parserFarthest) parserFarthest = p;
 	return 1;
-L1154:	p = entry; actionLogLen = entryLog;
+L1307:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
-#define INPUT_FILE_MAX 524288
+#define INPUT_FILE_CHUNK 524288
 static char* inputFileBuf;
 
 int main(int argc, char** argv) {
-	FILE* inputFile; size_t inputLen;
+	FILE* inputFile; size_t inputLen; size_t inputCap; size_t inputGot; char* inputGrow;
 	if (argc < 2) { fprintf(stderr, "usage: %s <input>\n", argv[0]); return 2; }
 	if (*argv[1] == '@') {
 		inputFile = fopen(argv[1] + 1, "r");
 		if (!inputFile) { fprintf(stderr, "can't open %s\n", argv[1] + 1); return 2; }
-		inputFileBuf = realloc(0, INPUT_FILE_MAX);
+		inputCap = INPUT_FILE_CHUNK;
+		inputFileBuf = realloc(0, inputCap);
 		if (!inputFileBuf) { fclose(inputFile); fprintf(stderr, "out of memory\n"); return 2; }
-		inputLen = fread(inputFileBuf, 1, INPUT_FILE_MAX - 1, inputFile);
+		inputLen = 0;
+		for (;;) {
+			inputGot = fread(inputFileBuf + inputLen, 1, inputCap - 1 - inputLen, inputFile);
+			inputLen = inputLen + inputGot;
+			if (inputLen < inputCap - 1) break;
+			inputGrow = realloc(inputFileBuf, inputCap * 2);
+			if (!inputGrow) { fclose(inputFile); fprintf(stderr, "out of memory\n"); return 2; }
+			inputFileBuf = inputGrow; inputCap = inputCap * 2;
+		}
 		fclose(inputFile); inputFileBuf[inputLen] = '\0'; p = inputFileBuf;
 	} else p = argv[1];
 	parserInputStart = p;

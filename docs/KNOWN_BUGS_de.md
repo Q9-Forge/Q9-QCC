@@ -2,7 +2,7 @@
 
 *English version: [KNOWN_BUGS.md](KNOWN_BUGS.md)*
 
-Stand: 2026-12-05. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
+Stand: 2026-12-08. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
 heißt: `qcir` endet mit `FAIL` oder liefert ein falsches Ergebnis ohne Meldung; diese Fälle
 sind am dringendsten. Seit 2026-12-04 nennt ein `FAIL` wenigstens die Stelle: qcc meldet
 `Datei:Zeile: syntax error near '...'` für die Quelldatei. Einen Grund nennt es weiterhin nicht,
@@ -10,54 +10,22 @@ deshalb bleiben diese Einträge **still**.
 
 | # | Konstrukt | Testfall | Ergebnis | Art |
 |---|---|---|---|---|
-| 1 | Komma-Operator als Anweisung | `i = 1, j = 2;` | `FAIL` | **still** |
-| 2 | Funktionszeiger als globale Variable | `int (*gfp)(int);` auf Dateiebene | `FAIL` | **still** |
-| 3 | Funktionszeiger als Struct-Feld | `struct S { int (*fp)(int); };` | `FAIL` | **still** |
 | 6 | `static struct` als lokale Variable | `static struct S s;` in einer Funktion | Meldung „static struct locals not yet supported“ | gemeldet |
 | 7 | `++`/`--` auf ein Element über einen Zeiger | `p[1]++` mit `int *p` | Meldung | gemeldet |
 | 8 | Gleichnamige `static`-Locals in zwei Funktionen | `int f(void){ static int c; return c; } int g(void){ static int c; return c; }` | Meldung „duplicate global 'c'“ | gemeldet |
 | 9 | typedef auf eine erst später definierte Struktur | `typedef struct V V; struct V { int a; };` | Meldung „unknown struct or union 'V'“ | gemeldet |
-| 10 | Member-Zugriff auf einen geklammerten Cast | `((struct S *) p)->a` | `FAIL` | **still** |
 | 11 | `sizeof` mit nicht konstantem Index | `sizeof(p[i++])` | Meldung „unknown function 'sizeof'“ | gemeldet |
 | 12 | Statische lokale Variable, deren Initialisierer mit einer Konstanten beginnt | `static int x = 5 + 3;` in einer Funktion | `FAIL` (die Zahl allein passt auf die Konstanten-Alternative, die nicht zurücksetzt) | **still** |
-| 13 | Aufzählung ohne Namen | `enum { E = 3 };` | `FAIL` | **still** |
-| 16 | Initialisierungsliste für ein Array aus Strukturen | `typedef struct { const char *n; int f; } P; static const P t[] = { {"a", 1}, {"b", 2} };` | Meldung „nested initializer list is not supported for this array in this version“; auch eine flache Liste `{ "a", 1, "b", 2 }` wird abgelehnt | gemeldet |
-| 17 | Ausdruck mit Operator in einer Array-Initialisierung | `static const int f[] = { 0, 1 \| 2 };` | `FAIL`; einfache Zahlen gehen (`{ 0, 3 }`) | **still** |
-| 18 | `offsetof` | `offsetof(struct S, m)` | fehlt in `stddef.h`; die übliche Definition `((size_t)&((T *)0)->m)` scheitert an 10 | gemeldet |
-| 19 | Zweidimensionales Array als Parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` hat den Typ `char` statt `char *` („argument expects char*, got char“) | gemeldet |
-| 20 | `unsigned long long` | `unsigned long long v = 1;` | `FAIL`; `long long` geht. Auf Q9-ARM64 (LP64) haben `unsigned long` und `uint64_t` 64 Bit, werden aber mit Vorzeichen verglichen, geteilt und geschoben | **still** |
-| 21 | `const` in einem Typnamen | `sizeof(const char *)`, `sizeof(const char)` | `FAIL`; `sizeof(char *)` geht | **still** |
 | 23 | Selbstbezug in einem Struktur-typedef | `typedef struct N { struct N *next; } N;` | Meldung „unknown struct or union 'N'“ | gemeldet |
 | 26 | `stdlib.h` deklariert die Speicherfunktionen ohne `void *` | `free(p)` mit `struct S *p` | Meldung „argument expects char*, got struct S*“: `malloc`/`calloc`/`realloc` liefern `char *`, `free`/`realloc` nehmen `char *` (C89: `void *`) | gemeldet |
 | 29 | Member eines indizierten Members über einen Zeiger | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | Meldung „chained member access is not supported in this form“; `&a[i].m[k]` endet mit `FAIL` | gemeldet |
 | 31 | Zeiger-Cast nach `long long` | `(long long)p` | 68k/x86: Meldung „cannot cast a pointer to long long“; Umweg `memcpy(&v, &p, sizeof(p))`. Auf Q9-ARM64 behoben (LP64, P2Q/Q2P) | gemeldet |
-| 32 | `long long`- und `double`-Parameter und -Ergebnisse laufen über globale Variablen | `static int f(long long v)` in zwei Objektdateien eines Programms | nur noch 68k/x86 (Q9-ARM64 übergibt sie seit LP64 als Wert): doppeltes globales Symbol `__llArg_0` (auch `__dblArg_N`, `__llRet`); die Globals machen solche Funktionen außerdem nicht wiedereintrittsfähig. Umweg: Zeiger übergeben | gemeldet |
-| 34 | Adresskonstante in einer Initialisierung | `int *p = &v;`, `int *q = &t[1];`, `int *r = t;`, `fnptr f = add;` | Q9-ARM64: für einen einzelnen globalen Zeiger seit 05.12.2026 unterstützt; in Feld- und Struktur-Initialisierungen noch offen. 68k/x86: Meldung „address constant in an initializer is only supported on Q9-ARM64 in this version“ | gemeldet |
-| 37 | Zeiger-Feld doppelt indiziert | `const char *u[2] = {"a", "b"}; u[1][0]` | Meldung „array is not two-dimensional“; Umweg `const char *v = u[1]; v[0]` | gemeldet |
 
 ## Hinweise
-
-**1 Komma-Operator als Anweisung.** Im `for`-Kopf funktioniert er
-(`for (i = 0, j = n; ...; i++, j--)`). Eine Änderung, die die Zuweisungsaktion von
-`assignStmt` nach `assignItem` verlegte, machte die Anweisungsform möglich und ließ die
-Suite grün, brach aber den selbst übersetzten Compiler auf dem 68030: Nach einer
-Kettenzuweisung verlor die nächste einfache Zuweisung ihren Store. Kleinster Testfall für
-diese Nebenwirkung: `char a; char b; char c; int main(){ a = b = 0; c = 1; putint(c); }`
-gibt mit der Änderung 0 statt 1 aus. Die Ursache liegt im Zusammenspiel von Aktionsprotokoll
-und Backtracking (siehe [PARSEC_ARCHITECTURE.md](../Q9-PARSEC/docs/PARSEC_ARCHITECTURE.md),
-Abschnitt 5.3); die Änderung wurde zurückgenommen. `runtests.sh` hält die Fälle fest, die
-richtig bleiben müssen.
-
-**2, 3 Funktionszeiger.** Lokale Variablen und Parameter gehen (`int (*fp)(int);`).
-Umweg für globale Variablen und Struct-Felder: ein typedef,
-`typedef int (*FP)(int); FP gfp;`.
 
 **8 Gleichnamige `static`-Locals.** Ein lokales `static` wird als globale Variable unter
 seinem eigenen Namen angelegt; ein zweites gleichnamiges in einer anderen Funktion ist
 deshalb ein Duplikat. Umweg: verschiedene Namen.
-
-**10 Member-Zugriff auf einen Cast.** `((T *) p)->a` endet still mit `FAIL`. Umweg: eine
-Zeigervariable, `T *q = (T *) p; q->a`.
 
 **16–23 Gefunden beim Übersetzen von `qirarm64` mit QCC (2026-12-03).** Der Quelltext des
 Backends wurde so geändert, dass er sie umgeht (`qcc_arm64_backend_c.cpp` 0.61): parallele
@@ -65,16 +33,13 @@ Arrays statt der CPU-Tabelle (16, 17), `sizeof(ArenaChunk)` statt `offsetof` (18
 flacher Argumentpuffer (19), die zwei 32-Bit-Hälften direkt ausgegeben (20),
 `sizeof(char *)` (21), `memcpy` für Strukturzuweisungen (22), das typedef nach der Struktur
 (23) und `(char *)`-Casts für `free`/`realloc` (26). Jede Umgehung trägt einen Kommentar mit
-ihrer Nummer; sie wird entfernt, sobald der Eintrag behoben ist. Plan für 16 und 17: die
-Initialisierungsdaten feldweise anlegen (Auffüllbytes, Zeiger in Zielgröße: 4 Byte auf 68k
-und x86, 8 Byte auf ARM64) und konstante Ausdrücke in Initialisierungen auswerten.
+ihrer Nummer; sie wird entfernt, sobald der Eintrag behoben ist. 16 und 17 sind seit 08.12.2026 behoben (siehe „Behoben“).
 
 **20, 28, 29 in qrarm64 und qlarm64.** Beide Werkzeuge halten 64-Bit-Werte in `int64_t` mit
 den Hilfen in `Q9-BACKEND-ARM64/include/q9_rof64.h` (`I64_LOW32`, `I64_SHR1`, `U32_TO_I64`, …),
 lesen Zahlen selbst statt mit `strtoll` und nutzen einen Zwischenzeiger für `p->a[i].m` (29).
-`LL`/`ULL` gehen seit 05.12.2026 (28). Sobald QCC auch `unsigned long long` kann (20), zurück
-zu `uint64_t` und die Hilfen entfernen. `Q9-DEFS/include/stdint.h` definiert `uint64_t` nur auf
-ARM64, als `unsigned long`, das QCC noch mit Vorzeichen rechnet.
+`LL`/`ULL` gehen seit 05.12.2026 (28). Seit QCC `unsigned long long` kann (20, 08.12.2026),
+können die Hilfen auf `uint64_t` zurückgehen; das steht noch aus.
 
 **22 Strukturzuweisung über einen Zeiger.** Betrifft alle Backends und ist still.
 Umgehung: `memcpy(&a[i], &s, sizeof(s))`. Testfall mit erwarteter Ausgabe:
@@ -82,6 +47,75 @@ Umgehung: `memcpy(&a[i], &s, sizeof(s))`. Testfall mit erwarteter Ausgabe:
 des Namens.
 
 ## Behoben
+
+- **19 und Zeiger auf Felder** (08.12.2026, Zweig `feature/qcc-dynamic-tables`): `T (*p)[N]`
+  als globale Variable (vorher: `FAIL`); `p[i]` mit weniger Indizes als Dimensionen ist die
+  Adresse der Zeile i (vorher: ein Ladebefehl für ein Element mit dem Elementtyp, das ist auch 19
+  bei einem zweidimensionalen Parameter `char b[8][32]`); `p[i] + 1` rückt um die verbleibende
+  Zeile weiter; Zeilen von Strukturen mit Elementzugriff (`p[i][j].a`, auch als Zuweisungsziel);
+  eine Zeile als Zuweisungsziel und zu viele Indizes werden gemeldet. Tests:
+  `Q9-QCLIB/68k/tests/ptrarray.c` (68030-Emulator, identisch zum Host), acht Prüfungen in
+  `runtests.sh`.
+- **37 und kleinere Grenzen** (08.12.2026, Zweig `feature/qcc-small-limits`): ein Feld von
+  Zeigern mit zwei Indizes, `u[1][0]`, lesend und als Zuweisungsziel (37); Gleitkomma-Literale mit den Suffixen `f`/`F`
+  (float, mit `FROUND` gerundet) und `l`/`L` sowie mit führendem Punkt (`.5`); Zeichenketten über
+  256 Byte (in wachsende Puffer dekodiert), auch aneinandergereihte Literale als Initialisierer
+  einer globalen Variable; Compound Literals mit Laufzeitwerten in den Elementen
+  (`(struct S){ .x = i + 1 }`, Aufrufe, verschachtelte Literale); `unsigned int` <-> `double` ohne
+  Vorzeichen (4294967295U wurde zu -1.0; jetzt `U2Q`/`Q2D` und `D2Q`/`Q2I`). Tests:
+  `Q9-QCLIB/68k/tests/limits.c`, `clit.c` 0.12 (68030-Emulator und ARM64 unter QEMU, identisch
+  zum Host-Compiler).
+
+- **32 `long long` und `double` als Wert** (08.12.2026, Zweig `feature/qcc-ll-dbl-byvalue`):
+  Auf 68k und x86 laufen diese Parameter und Ergebnisse nicht mehr über die globalen Puffer
+  `__llArg_N`, `__dblArg_N`, `__llRet` und `__dblRet` (in jeder Objektdatei definiert, nicht
+  reentrant). Eine QCC-Funktion, die nicht variadisch ist, und ein Funktionszeiger nehmen sie
+  als Wert: 68k nach dem Bytefenster der ABI (d0:d1 oder Stack, Ergebnis in d0:d1), x86 über den
+  Stack des Aufrufers (Ergebnis in edx:eax). Die IR trägt das Typfeld wie in LP64 (siehe
+  IR_OPCODES_de.md). Nur variadische QCC-Funktionen behalten die Puffer. Nebenbei: Ein Argument
+  eines Aufrufs über einen Funktionszeiger wird in den Parametertyp umgewandelt (`qf(300)` mit
+  `long long`-Parameter), und die 68k-Bibliothek übersetzt `llabs`/`strtoll`/`strtoull` wie ARM64.
+  Tests: `Q9-QCLIB/68k/tests/byvalue.c` (68030-Emulator und ARM64 unter QEMU, identisch zum
+  Host), `Q9-QCLIB/x86/tests/int64.c` Prüfungen 23-26 (QEMU).
+
+- **1, 2, 3, 10, 18, 21 Formen, die still scheiterten** (08.12.2026, Zweig
+  `feature/qcc-silent-bugs`): der Komma-Operator als Anweisung, `i = 1, j = 2;` und `i++, j--;`
+  (1; eine eigene Anweisungsform nach `assignStmt`, die Zuweisungsaktionen bleiben unverändert);
+  Funktionszeiger als globale Variablen, auch `static` und mit Initialisierer (2), und als
+  Struct-Felder (3), beide auch mit `const` vor dem Rückgabetyp; Member-Zugriff auf einen
+  geklammerten Ausdruck, `((struct S *)p)->a`, `(*q).a`, auch als Zuweisungsziel und auf
+  Bitfeldern (10); `offsetof(Typ, Member)` eingebaut wie `sizeof`, auch durch eingebettete
+  Strukturen `a.b` (18); `sizeof(const char *)`, `sizeof(volatile int)` und `sizeof(const T)` mit
+  einem typedef-Namen (21). Tests: `Q9-QCLIB/68k/tests/kbsilent.c` (68030-Emulator und ARM64
+  unter QEMU, identisch zum Host-Compiler).
+
+- **13, 16, 17, 34 Initialisierer und Aufzählungen** (08.12.2026, Zweig
+  `feature/qcc-c99-pkg3-init`, Paket 3 der C99-Arbeiten): `enum { A, B, };` (ohne Namen, mit
+  Endkomma) und Aufzählungswerte als ganzzahlige Konstantenausdrücke (`1 << 3`, `A + 1`, `'x'`,
+  `sizeof`) (13); globale Arrays von Strukturen mit verschachtelten Listen, `[i] = { .. }`-
+  Designatoren und flachen Listen (16); ganzzahlige Konstantenausdrücke als Initialisierer von
+  Globalen, Listenelementen und statischen lokalen Listen (17); Adresskonstanten `&v`, `&t[i]`,
+  Array- und Funktionsnamen für Zeiger, Zeiger-Arrays und Zeigerfelder von Strukturen auf 68k und
+  ARM64 (34). String-Literale und Adressen in Strukturfeldern nutzen den neuen IR-Befehl
+  `GINITADDRAT`; qir68k schreibt solche Blöcke mit `dc.b`/`dc.l` in die initialisierte vsect,
+  qrarm64 versteht `.quad sym+N`. Offen: das x86-Backend (keine Daten-Initialisierer dieser Art),
+  Struktur- und Array-Felder innerhalb einer Initialisiererliste, KNOWN_BUGS 12 (statische lokale
+  Variable mit Ausdruck). Tests: `Q9-QCLIB/68k/tests/c99init.c` (68030-Emulator und ARM64-QEMU,
+  identisch zum Host-Compiler), qcir-Smoke-Fälle, qccvm-Fälle in `runtests.sh`.
+
+- **20, 38, 39 `unsigned long long`, `long long`-Argumente externer Aufrufe, vorzeichenlose
+  Erweiterung** (08.12.2026, Zweig `feature/qcc-c99-pkg2-ull`, Paket 2 der C99-Arbeiten):
+  `unsigned long long` (und `unsigned long` in LP64) ist der Basistyp `Q`; Vergleich, Division,
+  Rest und Rechtsschieben nutzen `QCMPU*`, `QUDIV`, `QUMOD`, `QUSHR`, die Umwandlungen
+  `UQ2D`/`D2UQ`, und ein `unsigned int` wird mit `U2Q` erweitert (mit Nullen; 39). `CALLEXT`
+  gibt einem `long long` in ILP32 die Breite 8, damit funktioniert `printf("%lld", v)` auf 68k
+  (38). qir68k hat eine vorzeichenlose 64-Bit-Division (auch Divisoren ab 2^63) und `D2Q`/`D2UQ`
+  über den vollen Bereich. `uint64_t` ist auf 68k und x86 jetzt `unsigned long long`. Offen: Das
+  x86-Backend rechnet seit 08.12.2026 ebenfalls mit 64 Bit (die x86-Bibliothek hat noch kein
+strtoll/strtoull/llabs, ihr fehlt `errno`). Offen: `long long`-Parameter und -Ergebnisse von
+  QCC-Funktionen laufen auf 68k/x86 weiter über Puffer (32). Tests:
+  `Q9-BACKEND-68K/q9-qir68k/tests/test_int64.sh`, `Q9-QCLIB/68k/tests/c99.c` (68030-Emulator und
+  ARM64-QEMU, identisch zur Host-libc), qcir-Smoke-Fälle.
 
 - **Nativ übersetzen im ARM64-Gast: qcir stürzte ab** (05.12.2026, Zweig `feature/arm64-lp64`):
   `qcc -o /dd/CMDS/nativehello /dd/nativehello.c` endete nach qcpp mit „qcc: qcir failed“

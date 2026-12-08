@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.66
+ * Version:     0.74
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -66,6 +66,21 @@
  * 26-12-07| 0.64| C99 flexible array members and struct tail layout                     | lucy
  * 26-12-07| 0.65| C99 array designated initializers ([idx] = val) and trailing comma    | gud
  * 26-12-07| 0.66| C99 struct designated initializers (.field = val)                     | gud
+ * 26-12-07| 0.67| C99 compound literals ((type){ ... }) and address-of &(type){ ... }   | gud
+ * 26-12-08| 0.68| Compound literals as cast operands; float values, bit fields, unions  | ada
+ * 26-12-08| 0.69| C99 unsigned long long ('Q'); optional int after short/long/long long;   | ada
+ *         |     | signed/unsigned long long                                                |
+ * 26-12-08| 0.70| C99 initializers: constant expressions, address constants, arrays of     | ada
+ *         |     | structures, GINITADDRAT; enums: trailing comma, no tag, constant values  |
+ * 26-12-08| 0.71| Function pointers as global variables and structure fields (KNOWN_BUGS   | ada
+ *         |     | 2, 3); member access on a parenthesized expression "((T *)p)->a",        |
+ *         |     | also as an assignment target (KNOWN_BUGS 10)                             |
+ *         |     | sizeof(const T) (KNOWN_BUGS 21); offsetof(type, member) (KNOWN_BUGS 18)  |
+ *         |     | comma operator as a statement (KNOWN_BUGS 1)                             |
+ * 26-12-08| 0.72| Floating-point literals with suffix f/F/l/L and with a leading dot (.5)  | ada
+ * 26-12-08| 0.73| Compound literals with run-time values (items are expressions)           | ada
+ * 26-12-08| 0.74| Pointer to array as a global variable; p[i] of a pointer to array is the | ada
+ *         |     | address of row i                                                         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -221,9 +236,12 @@ ellipsisTok     = "..." .
 /* EXPLICIT VALUES (C89 3.5.2.2): "enum E { A = 5, B };" -- B is then 6.
    The constants themselves are evaluated from the RAW TEXT as before
    (tc_enumdecl); the grammar only has to be able to read the form. */
-enumDecl  = "enum" ident "{" enumItem { "," enumItem } "}" ";" .
+/* C99 6.7.2.2: a comma may follow the last enumerator; its value is an integer constant
+   expression (tcParseEnumBody evaluates it from the raw text). The tag is optional
+   (KNOWN_BUGS 13): "enum { A, B };" only defines the constants. */
+enumDecl  = "enum" [ ident ] "{" enumItem { "," enumItem } [ "," ] "}" ";" .
 enumItem  = ident [ "=" enumValue ] .
-enumValue = globalNeg | globalNumber .
+enumValue = ceCond .
 
 structDecl  = "struct" structName structTail .
 /* SEPARATE FORWARD DECLARATION (2026-09-16): "struct N;" without a body
@@ -275,7 +293,12 @@ structName  = ident .
    only affects fields: tc_fieldconst sets it, the declarators of the line
    consume it ("const int a, b;" hits both), and tc_fieldconstend clears it
    after the whole structField line. tcPendingConst stays untouched. */
-structField = [ fieldConstKw ] [ volatileKw ] type structDeclarator { "," structDeclarator } ";" .
+structField = fnPtrField | [ fieldConstKw ] [ volatileKw ] type structDeclarator { "," structDeclarator } ";" .
+/* FUNCTION POINTER AS A STRUCTURE FIELD (2026-12-08, KNOWN_BUGS 3):
+   "struct S { int (*fp)(int); };". tc_fnptrfield builds the signature and creates the field
+   through tc_structfield, as a field of a function pointer typedef. */
+fnPtrField     = { castQualKw } type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrFieldName ")" fnPtrParams ";" .
+fnPtrFieldName = ident .
 fieldConstKw = "const" .
 /* Second dimension ("char args[6][64];"). An access "x.args[i]" then
    yields the POINTER to row i (base + i*row length), not an element -- see
@@ -345,7 +368,7 @@ typedefType = anonStructType | anonUnionType | anonEnumType | type .
    struct, is PARSED AND DISCARDED (enumTagName has no action): the typedef
    target name serves as the internal name. An enum is an int in QCC; the
    action sets the type accordingly and enters the constants. */
-anonEnumType = "enum" [ enumTagName ] anonEnumOpen enumItem { "," enumItem } "}" .
+anonEnumType = "enum" [ enumTagName ] anonEnumOpen enumItem { "," enumItem } [ "," ] "}" .
 enumTagName  = ident .
 anonEnumOpen = "{" .
 /* Optional struct tag in a typedef ("typedef struct TCType { ... }
@@ -377,7 +400,15 @@ typedefTargetName = ident .
    since "extern" is an unambiguous first token.
    An array dimension is allowed (2026-12-01): "extern unsigned long T[];"
    names the array of another file, see tc_externglobaldecl. */
-globalDecl       = externGlobalDecl | plainGlobalDecl .
+globalDecl       = externGlobalDecl | fnPtrGlobalDecl | plainGlobalDecl .
+/* FUNCTION POINTER AS A GLOBAL VARIABLE (2026-12-08, KNOWN_BUGS 2): "int (*gfp)(int);",
+   "static int (*tab)(int) = twice;". The same form as fnPtrVarDecl, plus "static" and an
+   initializer. tc_fnptrglobal registers the signature as a hidden typedef and hands the
+   declaration to the ordinary global path, so initializers and "static" work as for a
+   typedef name. It comes before plainGlobalDecl, which would fail at the pointer
+   parenthesis. */
+fnPtrGlobalDecl  = [ staticKw ] { castQualKw } type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrGlobalName ")" fnPtrParams [ "=" globalInit ] ";" .
+fnPtrGlobalName  = ident .
 /* "extern const T x;" (2026-12-01): retConstKw instead of constKw, because
    tc_const would leave tcPendingConst set for the next local; the raw-text
    action reads the qualifier itself. */
@@ -394,7 +425,11 @@ externGlobalDecl = "extern" [ retConstKw ] [ volatileKw ] type pointerDecl globa
    Without this grammar change "char *a, *b;" would already have been a
    parse error here, BEFORE tc_globalend ever got its turn. */
 plainGlobalDecl  = [ staticKw ] [ constKw ] [ volatileKw ] type globalDeclarator { "," globalDeclarator } ";" .
-globalDeclarator = pointerDecl globalName [ arraySize { arraySizeN } ] [ "=" globalInit ] .
+globalDeclarator = ptrArrayGlobal | pointerDecl globalName [ arraySize { arraySizeN } ] [ "=" globalInit ] .
+/* POINTER TO ARRAY AS A GLOBAL VARIABLE (2026-12-08): "static char (*names)[32];" -- the global
+   sibling of ptrArrayDecl, the form a growing table of rows needs. tc_globalend (tcGlobalOne)
+   reads it from the raw text like every other global declarator; no initializer. */
+ptrArrayGlobal   = "(" "*" globalName ")" arraySizeN { arraySizeN } .
 constKw   = "const" .
 /* volatileKw deliberately has NO action -- and here, unlike the former
    fieldConstKw (2026-09-07), that is not a silent bug but verified to be
@@ -422,12 +457,17 @@ staticKw  = "static" .
    produce unused garbage. tc_globalend recognizes/decodes the literal
    itself by scanning the raw text (see there), just as for
    globalNumber/globalBool. */
-globalInit = globalValue | initList | globalStringInit | globalAddrInit .
+/* Since 2026-12-08 an integer constant expression ("1 << 4", "A + 1", 'x', sizeof) is a
+   valid initializer too (C89 3.4); it comes after the floating-point forms, which would
+   otherwise be cut at the dot, and before globalAddrInit, which would take only the first
+   name of "A + 1". */
+globalInit = globalFloatInit | initList | globalStringInit | ceCond | globalAddrInit .
+globalFloatInit = [ "-" ] globalFloat .
 /* Address constant (2026-12-05): "&v", "&t[3]", an array name or a function name as the
    initializer of a global pointer. Read from the raw text by tcGlobalOne, like the other forms;
    supported in LP64 (Q9-ARM64) so far. */
 globalAddrInit = [ "&" ] ident [ "[" constSize "]" ] .
-globalStringInit = "\042" { character } "\042" .
+globalStringInit = stringPiece { stringSep stringPiece } .
 /* Array size as a constant expression ("char buf[64 + 40];") -- common
    in C and used 16 times in the bootstrap target. The expression is
    evaluated by tcConstArrayLen from the raw text (the declaration actions
@@ -450,7 +490,7 @@ ceBinOp    = "||" | "&&" | "==" | "!=" | "<=" | ">=" | "<<" | ">>"
            | "|" | "^" | "&" | "<" | ">" | "+" | "-" | "*" | "/" | "%" .
 ceUnary    = { ceUnOp } cePrimary .
 ceUnOp     = "-" | "+" | "~" | "!" .
-cePrimary  = "(" ceCond ")" | ceSizeof | globalNumber | ident .
+cePrimary  = "(" ceCond ")" | ceSizeof | caseChar | globalNumber | ident .
 ceSizeof   = "sizeof" "(" ceTypeWord { ceTypeWord } { "*" } ")" .
 ceTypeWord = ident .
 /* HEX, SUFFIXES AND FLOATING POINT IN THE GLOBAL INITIALIZER
@@ -461,7 +501,7 @@ ceTypeWord = ident .
    which tc_floatlit could put a PUSHD. The form only has to be READ here
    so that tcGlobalOne can report it instead of aborting silently. */
 globalValue = globalFloat | globalNumber | globalNeg | globalBool .
-globalFloat = digit { digit } floatTail .
+globalFloat = digit { digit } floatTail [ floatSuffix ] | floatLead [ floatSuffix ] .
 globalBool  = "true" | "false" .
 globalNeg   = "-" ( globalFloat | globalNumber ) .
 globalNumber = ( hexNumber | decNumber ) [ integerSuffix ] .
@@ -629,6 +669,7 @@ unlabeledStmt = ifStmt
           | callStmt
           | incDecStmt
           | assignStmt
+          | commaStmt
           | fnPtrVarDecl
           | staticVarDecl
           | varDecl .
@@ -640,7 +681,7 @@ unlabeledStmt = ifStmt
    The signature is registered as for the typedef; the variable itself is
    created by the same routine as every other local (tc_local), so that slot
    allocation, const handling and call checking apply unchanged. */
-fnPtrVarDecl = type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrVarName ")" fnPtrParams ";" .
+fnPtrVarDecl = { castQualKw } type pointerDecl fnPtrOpen "*" { pointerStar } fnPtrVarName ")" fnPtrParams ";" .
 fnPtrVarName = ident .
 
 /* "static" local variables: a constant initializer (globalValue, the same
@@ -776,7 +817,12 @@ initFieldDesig = "." ident "=" .
    it. The list is evaluated as RAW TEXT anyway (tcInitList); the grammar
    only has to be able to read the form. The row length is taken into
    account there, and too deep a nesting is reported. */
-initValue = initFloat | initNumber | initNeg | initBool | initString | initList .
+/* Since 2026-12-08 every integer constant expression and an address constant ("&v",
+   "&t[2]", an array or a function name) may stand in a list (C89 3.5.7); tcInitList
+   evaluates the raw text. */
+initValue = initFloat | initNegFloat | initString | initList | initAddrOf | ceCond .
+initNegFloat = "-" initFloat .
+initAddrOf = "&" ident [ "[" constSize "]" ] .
 initString = "\042" { character } "\042" .
 initBool  = "true" | "false" .
 initNeg   = "-" ( initFloat | initNumber ) .
@@ -785,7 +831,7 @@ initNeg   = "-" ( initFloat | initNumber ) .
    only has to be READABLE here so that "double t[3] = {1.0, 2.0};" gets a
    message instead of silently failing in the parser -- the case is not
    implemented yet (see tcGlobalOne). */
-initFloat = digit { digit } floatTail .
+initFloat = digit { digit } floatTail [ floatSuffix ] | floatLead [ floatSuffix ] .
 /* HEX AND SUFFIXES IN INITIALIZERS (2026-09-16): initNumber read only
    decimal digits -- "unsigned long t[] = { 0x7FF00000UL };" therefore
    failed SILENTLY, although the same number is read in every expression.
@@ -883,6 +929,12 @@ forComma  = "," .
 forCond   = expr .
 forStep   = forStepItem { forComma forStepItem } .
 forStepItem = target assignop expr | postIncDec | preIncDec .
+/* COMMA OPERATOR AS A STATEMENT (2026-12-08, KNOWN_BUGS 1): "i = 1, j = 2;", "i++, j--;".
+   The items of the for header (forStepItem, action tc_forstep) with a ";" at the end. It
+   stands AFTER assignStmt in unlabeledStmt and is tried only when assignStmt failed, so
+   assignStmt and its actions stay exactly as they are (an earlier attempt that changed
+   them broke the self-hosted compiler, see KNOWN_BUGS). */
+commaStmt = forStepItem forComma forStepItem { forComma forStepItem } ";" .
 forBody   = statement .
 
 doStmt    = doKw doBody doWhileTok "(" doCond ")" doClose .
@@ -968,14 +1020,17 @@ mulop     = "*" | "/" | "%" .
    keyword -- no side effect on other forms as there (see the comment at
    posFactor below). */
 factor    = sizeofExpr
+          | offsetofExpr
           | vaArgExpr
+          | compoundLit [ postfixIndex ] [ callMember ]
           | castExpr
           | preIncDec
           | postIncDec
-          | parenOpen commaExpr parenClose [ postfixIndex ]
+          | parenOpen commaExpr parenClose [ postfixIndex ] [ callMember ]
           | call [ postfixIndex ] [ callMember ]
           | indirectCall
           | boolLit
+          | compoundLitAddr
           | addressRef
           | derefRef
           | varRef
@@ -985,6 +1040,20 @@ factor    = sizeofExpr
           | stringLit [ postfixIndex ]
           | posFactor
           | negFactor .
+
+/* C99 compound literals (2026-12-07): "(struct P){ .x = 1 }", "(int[]){ 1, 2 }",
+   "&(struct P){ 1, 2 }". compoundLitType deliberately does NOT reuse castType so
+   tc_castcapture does not touch tcCastStack during backtracking to castExpr. */
+compoundLit     = "(" compoundLitType ")" clitList .
+/* Items are expressions since 2026-12-08 (run-time values: "(struct S){ .x = i + 1 }"); tc_clititem
+   converts each to the type of its field or element, tc_compoundlit builds the literal. */
+clitList        = "{" [ clitItem { clitMore } ] "}" .
+clitMore        = "," [ clitItem ] .
+clitItem        = clitDesig clitNested | clitNested | clitDesig expr | expr .
+clitDesig       = "[" constSize "]" "=" | "." ident "=" .
+clitNested      = initList .
+compoundLitType = { castQualKw } type pointerDecl [ "[" [ constSize ] "]" ] .
+compoundLitAddr = "&" compoundLit .
 
 /* Direct indexing without an intermediate variable (2026-07-24):
    "func()[i]" and "hello"[i]" may now be indexed DIRECTLY, without first
@@ -1089,7 +1158,16 @@ sizeofExpr = "sizeof" ( "(" sizeofArg ")" | sizeofPostfix | sizeofVarName ) .
 /* "sizeof x" WITHOUT parentheses (2026-09-16) is valid in C89 and failed
    silently. Only the variable form -- "sizeof int" without parentheses
    does not exist in C; a type name always needs them. */
-sizeofArg  = sizeofType | sizeofPostfix | sizeofVarName | sizeofStringLit .
+sizeofArg  = sizeofType | sizeofQualName | sizeofPostfix | sizeofVarName | sizeofStringLit .
+/* "sizeof(const T)" with a typedef name (2026-12-08, KNOWN_BUGS 21): the qualifier has no
+   effect on the size; sizeofVarName reads the name. */
+sizeofQualName = castQualKw { castQualKw } sizeofVarName .
+/* offsetof(type, member) (2026-12-08, KNOWN_BUGS 18): built in, like sizeof, because the
+   usual macro "((size_t)&((T *)0)->m)" needs a constant address computation. The member may
+   be a chain "a.b" through embedded structures; the result is the constant k+nP. */
+offsetofExpr   = "offsetof" "(" offsetofType "," ident { "." ident } ")" .
+offsetofType   = offsetofTag ident | ident .
+offsetofTag    = "struct" | "union" .
 sizeofPostfix = { "*" } ident sizeofSuffix { sizeofSuffix } .
 sizeofSuffix  = "->" ident | "." ident | "[" ceCond "]" .
 /* REAL BUG FOUND + FIXED (2026-09-01, measured): sizeofType used to go
@@ -1103,7 +1181,7 @@ sizeofSuffix  = "->" ident | "." ident | "[" ceCond "]" .
    identifier goes to sizeofVarName, which resolves variable AND typedef
    names; sizeof(ActionLogEntry) thus stays possible (the bootstrap needs
    exactly that). */
-sizeofType = sizeofBaseType pointerDecl .
+sizeofType = { castQualKw } sizeofBaseType pointerDecl .
 /* ADDENDUM 2026-09-09 -- "short" added (see type/unsignedInt further
    down): the same extension, so that sizeof(short)/sizeof(unsigned short)
    do not bypass this separate copy of the type list.
@@ -1114,7 +1192,7 @@ sizeofType = sizeofBaseType pointerDecl .
    "(long long)x" as a cast already went through the full "type" rule --
    two independent copies of the same type list, the same class of error as
    when double was added ("the type text is read in several places"). */
-sizeofBaseType = "unsigned" unsignedInt | "int" | longLongType | "long" | "char" | "short" | "_Bool" | "bool" | "double" | "float" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" .
+sizeofBaseType = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType | longIntType | "long" | "char" | shortIntType | "short" | "_Bool" | "bool" | "double" | "float" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" .
 sizeofVarName = { "*" } ident .
 /* sizeof on a string literal is a constant char array size including the
    terminating null byte. A rule of its own carrying an action instead of
@@ -1138,15 +1216,18 @@ castQualKw = "const" | "volatile" .
    name in parentheses, it does NOT automatically belong here as well, but
    only after a deliberate check as for posFactor. */
 castOperand = sizeofExpr
+          | offsetofExpr
           | vaArgExpr
+          | compoundLit [ postfixIndex ] [ callMember ]
           | castExpr
           | negFactor
           | preIncDec
           | postIncDec
-          | parenOpen commaExpr parenClose
+          | parenOpen commaExpr parenClose [ callMember ]
           | call [ postfixIndex ] [ callMember ]
           | indirectCall
           | boolLit
+          | compoundLitAddr
           | addressRef
           | derefRef
           | varRef
@@ -1189,7 +1270,11 @@ indCallOpen  = "(" .
 argList   = [ arg { "," arg } ] .
 arg       = expr .
 
-target    = directTarget | indirectTarget .
+target    = directTarget | indirectTarget | parenTarget .
+/* MEMBER OF A PARENTHESIZED EXPRESSION AS A TARGET (2026-12-08, KNOWN_BUGS 10):
+   "((struct S *)p)->a = 1;", "(*q).a = 1;". tc_parentarget turns the struct pointer
+   (or the address of the struct value) into the address of the field. */
+parenTarget = parenOpen commaExpr parenClose member .
 /* A repeated index reference to the same rule covers "arr[i][j][k]..."
    (any number of CONSECUTIVE, not nested bracket pairs) -- no grammar or
    action addition needed, ACTION AFTER index simply fires once per bracket
@@ -1278,7 +1363,7 @@ funcName  = ident .
    to the user, as C89 3.7 requires). Comes BEFORE typedefRef so that it
    does not count as a typedef name (the same pattern as longLongType before
    "long"). */
-type      = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType | longDoubleType | "long" | "short" | "char" | "_Bool" | "bool" | "double" | "float" | "va_list" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" | typedefRef .
+type      = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType | longDoubleType | longIntType | "long" | shortIntType | "short" | "char" | "_Bool" | "bool" | "double" | "float" | "va_list" | "struct" structTypeRef | "union" unionTypeRef | "enum" enumTypeRef | "void" | typedefRef .
 /* "signed" (2026-09-16): failed SILENTLY. It shares unsignedInt with
    "unsigned" -- the rule describes the following words
    (char/short/int/long), not the sign; only the action tells them apart. A
@@ -1288,7 +1373,13 @@ type      = "unsigned" unsignedInt | "signed" unsignedInt | "int" | longLongType
    precision as double -- exactly how it is treated here. The rule must come
    BEFORE the bare "long", otherwise that swallows the type. */
 longDoubleType = "long" "double" .
-longLongType = "long" "long" .
+/* "long long int", "long int", "short int" (C89 3.5.2) and, after "unsigned"/"signed",
+   "long long" (C99 unsigned long long): the optional "int" is part of the type. Like
+   longLongType, each form comes BEFORE the bare word, so that the ordered choice does not stop
+   after the first word. tc_type reads the whole type text. */
+longLongType = "long" "long" [ "int" ] .
+longIntType = "long" "int" .
+shortIntType = "short" "int" .
 unionTypeRef = ident .
 structTypeRef = ident .
 enumTypeRef = ident .
@@ -1311,7 +1402,7 @@ ptrQualKw   = "const" | "volatile" | "restrict" .
    "unsigned short" (2026-09-09) likewise: short is already loaded
    zero-extended (the same decision as for char), so there is no second
    short base type to choose here at all. */
-unsignedInt = "int" | "char" | "long" | "short" .
+unsignedInt = "int" | "char" | longLongType | longIntType | "long" | shortIntType | "short" .
 boolLit   = "true" | "false" .
 
 ident     = letter { letter | digit } .
@@ -1338,7 +1429,7 @@ decNumber = digit { digit } .
    backend and qr68 are all written in the QCC subset without floating
    point. It therefore needs integer arithmetic and is a building block of
    its own -- see docs/FLOAT_PLAN_de.md. */
-floatLit  = digit { digit } floatTail .
+floatLit  = digit { digit } floatTail [ floatSuffix ] | floatLead [ floatSuffix ] .
 /* EXPONENT NOTATION (2026-09-16). "1e2" failed SILENTLY until then, and at
    a spot that cannot be seen from the grammar: the LEXER forms tokens (see
    [LEXER] in qcc.lextab), and "e2" became an ident token that the parser
@@ -1352,5 +1443,9 @@ floatTail = floatDotTail | floatExp .
 floatDotTail = "." { digit } [ floatExp ] .
 floatExp  = ( "e" | "E" ) [ floatExpSign ] digit { digit } .
 floatExpSign = "+" | "-" .
+/* C89 forms (2026-12-08): a leading dot (".5", ".5e3") and the suffixes f/F (float: the value
+   is rounded to single precision, FROUND) and l/L (long double, the same as double here). */
+floatLead = "." digit { digit } [ floatExp ] .
+floatSuffix = "f" | "F" | "l" | "L" .
 letter    = "a"~"z" | "A"~"Z" | "_" .
 digit     = "0"~"9" .

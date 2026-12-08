@@ -4,7 +4,7 @@
  * Description: QCC port of src/codegen.cpp (AST construction and code generation of the EBNF
  *              translator), compiled by QCC itself for the self-hosted parser generator.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.21
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -15,6 +15,9 @@
  * 26-07-25| 0.10| Initial version: complete port of codegen.cpp                            | afoe
  * 26-11-29| 0.20| Header layout as in all files, comments and generated texts in English   | cla
  *         |     | Generated C parsers carry the Q9-Forge repository line                   |
+ * 26-12-08| 0.21| Brought up to codegen.cpp 1.82: CHECK AFTER, action IDs with dispatch,   | ada
+ *         |     | syntax error report with #line markers, ;@Q9SRC markers, buffered output,|
+ *         |     | growing input buffer; the generated parser is byte-identical to the host |
  *---------+-----+--------------------------------------------------------------------------+------
  *
  * Grammar restriction: the QCC grammar ("program = { globalDecl | structDecl | typedefDecl |
@@ -58,6 +61,7 @@ extern void* fopen(char* path, char* mode);
 extern int fclose(void* fp);
 extern int fprintf(void* fp, char* fmt, ...);
 extern int fputc(int c, void* fp);
+extern int fputs(char* s, void* fp);
 extern int sprintf(char* buf, char* fmt, ...);
 extern char* strcat(char* dst, char* src);	/* 68k backend: building psectName in genParser68kTo */
 
@@ -146,6 +150,9 @@ char cgenStart[64];               /* GEN_NAME_LEN */
    is a 2D array in the original -- flat again here (see PART 1 above, same
    reason as for lexLineComment/lexBlockOn/lexRoots). */
 char ruleActionCallFlat[32768];   /* AST_MAX_RULES * GEN_NAME_LEN = 512 * 64 */
+/* CHECK AFTER <rule> CALL <name> (codegen.cpp 1.70): a semantic check at parse time; the rule
+   fails when it returns 0. */
+char ruleCheckCallFlat[32768];    /* AST_MAX_RULES * GEN_NAME_LEN = 512 * 64 */
 struct ActionRoutine* routinesC;
 int routinesCCnt;
 int routinesCCap;
@@ -1001,7 +1008,7 @@ int actionsParseConfig(char* buf) {
 	collecting = 0;
 	collectLen = 0;
 	r = 0;
-	while (r < 512) { ruleActionCallFlat[r * 64] = 0; r = r + 1; }	/* AST_MAX_RULES */
+	while (r < 512) { ruleActionCallFlat[r * 64] = 0; ruleCheckCallFlat[r * 64] = 0; r = r + 1; }	/* AST_MAX_RULES */
 	freeRoutines(routinesC, routinesCCnt);
 	routinesCCnt = 0;
 	freeRoutines(routines68k, routines68kCnt);
@@ -1040,19 +1047,23 @@ int actionsParseConfig(char* buf) {
 
 		if (lineBuf[0] == 35 || lineBuf[0] == 0) {
 			continue;
-		} else if (strncmp(lineBuf, "ACTION AFTER", 12) == 0) {
+		} else if (strncmp(lineBuf, "ACTION AFTER", 12) == 0 || strncmp(lineBuf, "CHECK AFTER", 11) == 0) {
 			char ruleName[41];		/* AST_TEXT_LEN + 1 */
 			char callName[64];		/* GEN_NAME_LEN */
 			char* callPos;
 			char* p;
+			char* kind;
 			int n;
 			int idx;
+			int isCheck;
+			isCheck = lineBuf[1] == 72;	/* 'H' of CHECK */
+			if (isCheck != 0) { kind = "CHECK"; } else { kind = "ACTION"; }
 			callPos = strstr(lineBuf, "CALL");
 			if (callPos == 0) {
-				printf("ACTIONS: 'ACTION AFTER ... CALL <name>' expected, ignored: %s\n", lineBuf);
+				printf("ACTIONS: '%s AFTER ... CALL <name>' expected, ignored: %s\n", kind, lineBuf);
 				continue;
 			}
-			p = lineBuf + 12;
+			if (isCheck != 0) { p = lineBuf + 11; } else { p = lineBuf + 12; }
 			while (*p == 32 || *p == 9) { p = p + 1; }
 			n = 0;
 			while (p + n < callPos && p[n] != 32 && p[n] != 9 && n < 40) { n = n + 1; }
@@ -1061,10 +1072,11 @@ int actionsParseConfig(char* buf) {
 			lastWord(lineBuf, callName, 64);
 			idx = ruleIndexByName(ruleName);
 			if (idx < 0) {
-				printf("ACTIONS: unknown rule '%s' -- ACTION ignored.\n", ruleName);
+				printf("ACTIONS: unknown rule '%s' -- %s ignored.\n", ruleName, kind);
 				continue;
 			}
-			tcCopyBounded(&ruleActionCallFlat[idx * 64], callName, 63);
+			if (isCheck != 0) { tcCopyBounded(&ruleCheckCallFlat[idx * 64], callName, 63); }
+			else { tcCopyBounded(&ruleActionCallFlat[idx * 64], callName, 63); }
 		} else if (strncmp(lineBuf, "ROUTINE C", 9) == 0) {
 			lastWord(lineBuf, collectName, 64);
 			collecting = 1;
@@ -1085,6 +1097,15 @@ int actionsParseConfig(char* buf) {
 		if (ruleActionCallFlat[r * 64] != 0) {
 			if (routineTextC(&ruleActionCallFlat[r * 64]) == 0 && routineText68k(&ruleActionCallFlat[r * 64]) == 0) {
 				printf("ACTIONS: action '%s' has neither ROUTINE C nor ROUTINE M68K -- it is never called.\n", &ruleActionCallFlat[r * 64]);
+			}
+		}
+		r = r + 1;
+	}
+	r = 0;
+	while (r < 512) {			/* AST_MAX_RULES */
+		if (ruleCheckCallFlat[r * 64] != 0) {
+			if (routineTextC(&ruleCheckCallFlat[r * 64]) == 0 && routineText68k(&ruleCheckCallFlat[r * 64]) == 0) {
+				printf("ACTIONS: check '%s' has neither ROUTINE C nor ROUTINE M68K -- it is never called.\n", &ruleCheckCallFlat[r * 64]);
 			}
 		}
 		r = r + 1;
@@ -1361,11 +1382,7 @@ void emitAndAnd(void* fp) {
  *-------------------------------------------------------------------------------------------------*/
 void emitAfterParse(void* fp) {
 	if (routinesCCnt > 0) {
-		fprintf(fp, " actionLogReplay(); if (actionErrors != 0) { printf(");
-		fputc(34, fp);
-		fprintf(fp, "SEMERR\\n");
-		fputc(34, fp);
-		fprintf(fp, "); return 1; }");
+		fputs(" actionLogReplay(); if (actionErrors != 0) { printf(\"SEMERR\\n\"); QCC_OUTPUT_FLUSH(); return 1; }", fp);
 	}
 }
 
@@ -1536,7 +1553,31 @@ int genParserC(char* path) {
 		fprintf(fp, " * lexical rules (TOKEN closure) match adjacent characters.\n");
 	}
 	fprintf(fp, " * Start rule: %s\n */\n", rules[0].name);
-	fprintf(fp, "#include <stdio.h>\n#include <string.h>\n\n");
+	fprintf(fp, "#include <stdio.h>\n#include <string.h>\n");
+	/* realloc for the input buffer, buffered output (QCC_BUFFERED_OUTPUT) -- as codegen.cpp 1.81 */
+	fputs("extern char* realloc(char*, int);\n", fp);
+	fputs("#ifdef QCC_BUFFERED_OUTPUT\n", fp);
+	fputs("#include <stdarg.h>\n", fp);
+	fputs("#include <stdint.h>\n", fp);
+	fputs("static char qccOutputBuffer[8192]; static int qccOutputUsed = 0;\n", fp);
+	fputs("static void qccOutputFlush(void) { if (qccOutputUsed) { fwrite(qccOutputBuffer, 1, qccOutputUsed, stdout); qccOutputUsed = 0; } }\n", fp);
+	fputs("static void qccOutputChar(int c) { if (qccOutputUsed == 8192) qccOutputFlush(); qccOutputBuffer[qccOutputUsed++] = (char)c; }\n", fp);
+	fputs("static void qccOutputString(const char* s) { while (*s) qccOutputChar(*s++); }\n", fp);
+	fputs("static void qccOutputLong(int32_t v) { uint32_t u; char digits[16]; int n = 0; if (v < 0) { qccOutputChar('-'); u = (uint32_t)(-(v + 1)); u++; } else u = (uint32_t)v; do { digits[n", fp);
+	fputs("++] = (char)('0' + (u % 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }\n", fp);
+	fputs("static void qccOutputULong(uint32_t u) { char digits[16]; int n = 0; do { digits[n++] = (char)('0' + (u % 10)); u /= 10; } while (u); while (n) qccOutputChar(digits[--n]); }\n", fp);
+	fputs("static int qccPrintf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); while (*fmt) { if (*fmt != '%') { qccOutputChar(*fmt++); continue; } fmt++; if (*fmt == 'l') fmt++; if (", fp);
+	fputs("*fmt == 's') qccOutputString(va_arg(ap, const char*)); else if (*fmt == 'c') qccOutputChar(va_arg(ap, int)); else if (*fmt == 'd') qccOutputLong((int32_t)va_arg(ap, int)); else if ", fp);
+	fputs("(*fmt == 'u') qccOutputULong((uint32_t)va_arg(ap, unsigned int)); else if (*fmt == '%') qccOutputChar('%'); if (*fmt) fmt++; } va_end(ap); return 0; }\n", fp);
+	fputs("#define printf qccPrintf\n", fp);
+	fputs("#undef putchar\n", fp);
+	fputs("#define putchar(c) qccOutputChar(c)\n", fp);
+	fputs("#define QCC_OUTPUT_FLUSH() qccOutputFlush()\n", fp);
+	fputs("#else\n", fp);
+	fputs("#define QCC_OUTPUT_FLUSH() (void)0\n", fp);
+	fputs("#endif\n", fp);
+	fputs("\n", fp);
+
 	fprintf(fp, "static const char* p;\n");
 	/* Anchor for positions in user code (2026-09-01): the pointer p advances
 	   during parsing while the start of the input stays fixed. An action can
@@ -1556,6 +1597,8 @@ int genParserC(char* path) {
 	   without actions stay bit-identical. */
 	if (routinesCCnt > 0) {
 		fprintf(fp, "static int actionErrors = 0;\t/* incremented by ACTION routines; != 0 => exit status 1 */\n");
+		/* the furthest end of a successful rule, for the syntax error report (codegen.cpp 1.80) */
+		fputs("static const char* parserFarthest;\t/* furthest end of a successful rule */\n", fp);
 	}
 	fprintf(fp, "\n");
 	if (lexActive != 0) {
@@ -1580,6 +1623,8 @@ int genParserC(char* path) {
 		emitCString(fp, lexWs);
 		fprintf(fp, ";\n");
 		fprintf(fp, "static void ws(void) {\n\tfor (;;) {\n");
+		/* qcpp -lines markers are skipped; sourceLocAt() reads them (codegen.cpp 1.80) */
+		fputs("\t\tif (strncmp(p, \"#line \", 6) == 0) { while (*p && *p != '\\n') p++; if (*p) p++; continue; }\n", fp);
 		fprintf(fp, "\t\tif (*p ");
 		emitAndAnd(fp);
 		fprintf(fp, " strchr(wsSet, *p)) { p++; continue; }\n");
@@ -1633,29 +1678,59 @@ int genParserC(char* path) {
 		/* Actions do NOT fire immediately when a rule succeeds; they are only
 		   LOGGED (actionLogPush) and replayed at the end on FINAL overall
 		   success (actionLogReplay) -- see PARSEC_ARCHITECTURE.md section 5.3. */
-		fprintf(fp, "extern void exit(int);\n");
-		fprintf(fp, "extern char* realloc(char*, int);\n");
-		fprintf(fp, "typedef void (*ActionFn)(const char*, const char*);\n");
-		fprintf(fp, "typedef struct { ActionFn fn; const char* start; const char* end; } ActionLogEntry;\n");
-		fprintf(fp, "static ActionLogEntry* actionLog;\nstatic int actionLogCap;\n");
-		fprintf(fp, "static void actionLogPush(ActionFn fn, const char* start, const char* end) {\n");
-		fprintf(fp, "\tif (actionLogLen == actionLogCap) { int n = actionLogCap ? actionLogCap * 2 : 1024; ActionLogEntry* q = (ActionLogEntry*)realloc((char*)actionLog, n * sizeof(ActionLogEntry)); if (!q) { fprintf(stderr, ");
-		fputc(34, fp);
-		fprintf(fp, "%s", "qcc: out of memory for the action log\\n");
-		fputc(34, fp);
-		fprintf(fp, "); exit(1); } actionLog = q; actionLogCap = n; }\n");
-		fprintf(fp, "\tactionLog[actionLogLen].fn = fn;\n");
-		fprintf(fp, "\tactionLog[actionLogLen].start = start;\n");
-		fprintf(fp, "\tactionLog[actionLogLen].end = end;\n");
-		fprintf(fp, "\tactionLogLen++;\n}\n");
-		fprintf(fp, "static void actionLogReplay(void) {\n");
-		fprintf(fp, "\tint i;\n\tfor (i = 0; i < actionLogLen; i++) { parserActionAt = actionLog[i].start; actionLog[i].fn(actionLog[i].start, actionLog[i].end); }\n}\n\n");
+		/* Action IDs instead of function pointers, syntax error report with the file and line of
+		   qcpp markers, ;@Q9SRC markers in the replay -- as codegen.cpp 1.80. */
+		fputs("extern void exit(int);\n", fp);
+		fputs("typedef struct { int id; const char* start; const char* end; } ActionLogEntry;\n", fp);
+		fputs("static int sourceLocAt(const char* at, int* lineOut, char* fileOut, int fileCap) { const char* q = parserInputStart; int line = 1, marked = 0; fileOut[0] = 0; while (q < at && *q) ", fp);
+		fputs("{ if ((q == parserInputStart || q[-1] == '\\n') && strncmp(q, \"#line \", 6) == 0) { int n = 0; q += 6; while (*q == ' ' || *q == '\\t') q++; while (*q >= '0' && *q <= '9') { if (n", fp);
+		fputs(" < 214748364) n = n * 10 + (*q - '0'); q++; } while (*q == ' ' || *q == '\\t') q++; if (*q == '\"') { int k = 0; q++; while (*q && *q != '\"' && *q != '\\n') { char c = *q++; if (c", fp);
+		fputs(" == '\\\\' && *q) c = *q++; if (k + 1 < fileCap) fileOut[k++] = c; } fileOut[k] = 0; if (*q == '\"') q++; marked = 1; } while (*q && *q != '\\n') q++; if (*q) q++; if (n > 0) line ", fp);
+		fputs("= n; continue; } if (*q++ == '\\n') line++; } *lineOut = line; return marked; }\n", fp);
+		fputs("#define SYNTAX_EXCERPT_MAX 40\n", fp);
+		fputs("static void syntaxErrorReport(const char* name) {\n", fp);
+		fputs("\tint line, k; char file[512];\n", fp);
+		fputs("\tp = parserFarthest;\n", fp);
+		if (lexActive != 0) { fputs("\tws();\n", fp); }
+		fputs("\tif (sourceLocAt(p, &line, file, sizeof(file))) fprintf(stderr, \"%s:%d: syntax error\", file, line);\n", fp);
+		fputs("\telse fprintf(stderr, \"%s:%d: syntax error\", name, line);\n", fp);
+		fputs("\tif (*p == '\\0') { fprintf(stderr, \" at end of input\\n\"); return; }\n", fp);
+		fputs("\tfprintf(stderr, \" near '\");\n", fp);
+		fputs("\tfor (k = 0; k < SYNTAX_EXCERPT_MAX && p[k] != '\\0' && p[k] != '\\n'; k++) fprintf(stderr, \"%c\", p[k]);\n", fp);
+		fputs("\tfprintf(stderr, \"'\\n\");\n", fp);
+		fputs("}\n", fp);
+		fputs("static ActionLogEntry* actionLog;\n", fp);
+		fputs("static int actionLogCap;\n", fp);
+		fputs("static void actionLogDispatch(int id, const char* start, const char* end);\n", fp);
+		fputs("static void actionLogPush(int id, const char* start, const char* end) {\n", fp);
+		fputs("\tif (actionLogLen == actionLogCap) { int n = actionLogCap ? actionLogCap * 2 : 1024; ActionLogEntry* q = (ActionLogEntry*)realloc((char*)actionLog, n * sizeof(ActionLogEntry)); if", fp);
+		fputs(" (!q) { fprintf(stderr, \"qcc: out of memory for the action log\\n\"); exit(1); } actionLog = q; actionLogCap = n; }\n", fp);
+		fputs("\tactionLog[actionLogLen].id = id;\n", fp);
+		fputs("\tactionLog[actionLogLen].start = start;\n", fp);
+		fputs("\tactionLog[actionLogLen].end = end;\n", fp);
+		fputs("\tactionLogLen++;\n", fp);
+		fputs("}\n", fp);
+		fputs("static void actionLogReplay(void) {\n", fp);
+		fputs("\tint i, line, j; char file[512]; int marked;\n", fp);
+		fputs("\tfor (i = 0; i < actionLogLen; i++) { marked = sourceLocAt(actionLog[i].start, &line, file, sizeof(file)); if (marked) { printf(\";@Q9SRC %d \", line); for (j = 0; file[j]; j++) p", fp);
+		fputs("rintf(\"%02x\", (unsigned char)file[j]); printf(\"\\n\"); } actionLogDispatch(actionLog[i].id, actionLog[i].start, actionLog[i].end); }\n", fp);
+		fputs("}\n", fp);
+		fputs("\n", fp);
 		fprintf(fp, "/* ACTION routines from [USER-CODE] (copied verbatim) */\n");
 		r = 0;
 		while (r < routinesCCnt) {
 			fprintf(fp, "%s\n", routinesC[r].text);
 			r = r + 1;
 		}
+		fputs("static void actionLogDispatch(int id, const char* start, const char* end) {\n\tparserActionAt = start;\n", fp);
+		r = 0;
+		while (r < ruleCnt) {
+			if (ruleActionCallFlat[r * 64] != 0 && routineTextC(&ruleActionCallFlat[r * 64]) != 0) {
+				fprintf(fp, "\tif (id == %d) { %s(start, end); return; }\n", r, &ruleActionCallFlat[r * 64]);
+			}
+			r = r + 1;
+		}
+		fputs("\tactionErrors++;\n}\n\n", fp);
 	}
 	r = 0;
 	while (r < ruleCnt) {
@@ -1682,73 +1757,58 @@ int genParserC(char* path) {
 		fprintf(fp, "\tsp = 0; entry = p; entryLog = actionLogLen;\n");
 		fprintf(fp, "\t(void)sv; (void)svLog; (void)sp; (void)entryLog;\n");
 		genNodeC(fp, rules[r].root, fail, ruleIsLexical[r]);
-		if (ruleActionCallFlat[r * 64] != 0 && routineTextC(&ruleActionCallFlat[r * 64]) != 0) {
-			fprintf(fp, "\tactionLogPush(%s, entry, p);\t/* ACTION AFTER %s */\n", &ruleActionCallFlat[r * 64], rules[r].name);
+		if (ruleCheckCallFlat[r * 64] != 0 && routineTextC(&ruleCheckCallFlat[r * 64]) != 0) {
+			fprintf(fp, "\tif (!%s(entry, p)) goto L%d;\t/* CHECK AFTER %s */\n", &ruleCheckCallFlat[r * 64], fail, rules[r].name);
 		}
+		if (ruleActionCallFlat[r * 64] != 0 && routineTextC(&ruleActionCallFlat[r * 64]) != 0) {
+			fprintf(fp, "\tactionLogPush(%d, entry, p);\t/* ACTION AFTER %s */\n", r, rules[r].name);
+		}
+		if (routinesCCnt > 0) { fputs("\tif (p > parserFarthest) parserFarthest = p;\n", fp); }
 		fprintf(fp, "\treturn 1;\n");
 		fprintf(fp, "L%d:\tp = entry; actionLogLen = entryLog;\n", fail);
 		fprintf(fp, "\treturn 0;\n}\n\n");
 		r = r + 1;
 	}
 	sanitizeName(rules[0].name, cName);
-	fprintf(fp, "#define INPUT_FILE_MAX 262144\n");
-	fprintf(fp, "static char inputFileBuf[INPUT_FILE_MAX];\n\n");
-	fprintf(fp, "int main(int argc, char* argv[]) {\n");
-	fprintf(fp, "\tFILE* inputFile; size_t inputLen;\n");
-	fprintf(fp, "\tif (argc < 2) { fprintf(stderr, ");
-	fputc(34, fp);
-	fprintf(fp, "%s", "usage: %s <input>\\n");
-	fputc(34, fp);
-	fprintf(fp, ", argv[0]); return 2; }\n");
-	fprintf(fp, "\tif (argv[1][0] == '@') {\n");
-	fprintf(fp, "\t\tinputFile = fopen(argv[1] + 1, ");
-	fputc(34, fp);
-	fprintf(fp, "r");
-	fputc(34, fp);
-	fprintf(fp, ");\n");
-	fprintf(fp, "\t\tif (!inputFile) { fprintf(stderr, ");
-	fputc(34, fp);
-	fprintf(fp, "can't open %%s\\n");
-	fputc(34, fp);
-	fprintf(fp, ", argv[1] + 1); return 2; }\n");
-	fprintf(fp, "\t\tinputLen = fread(inputFileBuf, 1, INPUT_FILE_MAX - 1, inputFile);\n");
-	fprintf(fp, "\t\tfclose(inputFile); inputFileBuf[inputLen] = '\\0'; p = inputFileBuf;\n");
-	fprintf(fp, "\t} else p = argv[1];\n");
-	/* Both branches above set p; one assignment after them therefore covers
-	   the file AND the command-line case. */
-	fprintf(fp, "\tparserInputStart = p;\n");
-	/* actionLogReplay() only AFTER confirmed overall success (complete input
-	   recognized) -- only then is it certain that none of the logged actions
-	   belongs to a meanwhile discarded backtracking path. */
-	/* After the replay: when an ACTION routine reported an error, the run
-	   FAILED -- even if the grammar recognized the complete input. The payload
-	   already written stays on stdout (it is produced during the replay; the
-	   counter is known only afterwards), but the final word is "FAIL" instead
-	   of "OK" and the exit status is 1. */
+	/* growing input buffer (codegen.cpp 1.82), syntax error report and buffered output flush */
+	fputs("#define INPUT_FILE_CHUNK 524288\n", fp);
+	fputs("static char* inputFileBuf;\n", fp);
+	fputs("\n", fp);
+	fputs("int main(int argc, char** argv) {\n", fp);
+	fputs("\tFILE* inputFile; size_t inputLen; size_t inputCap; size_t inputGot; char* inputGrow;\n", fp);
+	fputs("\tif (argc < 2) { fprintf(stderr, \"usage: %s <input>\\n\", argv[0]); return 2; }\n", fp);
+	fputs("\tif (*argv[1] == '@') {\n", fp);
+	fputs("\t\tinputFile = fopen(argv[1] + 1, \"r\");\n", fp);
+	fputs("\t\tif (!inputFile) { fprintf(stderr, \"can't open %s\\n\", argv[1] + 1); return 2; }\n", fp);
+	fputs("\t\tinputCap = INPUT_FILE_CHUNK;\n", fp);
+	fputs("\t\tinputFileBuf = realloc(0, inputCap);\n", fp);
+	fputs("\t\tif (!inputFileBuf) { fclose(inputFile); fprintf(stderr, \"out of memory\\n\"); return 2; }\n", fp);
+	fputs("\t\tinputLen = 0;\n", fp);
+	fputs("\t\tfor (;;) {\n", fp);
+	fputs("\t\t\tinputGot = fread(inputFileBuf + inputLen, 1, inputCap - 1 - inputLen, inputFile);\n", fp);
+	fputs("\t\t\tinputLen = inputLen + inputGot;\n", fp);
+	fputs("\t\t\tif (inputLen < inputCap - 1) break;\n", fp);
+	fputs("\t\t\tinputGrow = realloc(inputFileBuf, inputCap * 2);\n", fp);
+	fputs("\t\t\tif (!inputGrow) { fclose(inputFile); fprintf(stderr, \"out of memory\\n\"); return 2; }\n", fp);
+	fputs("\t\t\tinputFileBuf = inputGrow; inputCap = inputCap * 2;\n", fp);
+	fputs("\t\t}\n", fp);
+	fputs("\t\tfclose(inputFile); inputFileBuf[inputLen] = '\\0'; p = inputFileBuf;\n", fp);
+	fputs("\t} else p = argv[1];\n", fp);
+	fputs("\tparserInputStart = p;\n", fp);
+	if (routinesCCnt > 0) { fputs("\tparserFarthest = p;\n", fp); }
 	if (lexActive != 0) {
 		fprintf(fp, "\tif (p_%s()) { ws(); if (*p == '\\0') {", cName);
 		emitAfterParse(fp);
-		fprintf(fp, " printf(");
-		fputc(34, fp);
-		fprintf(fp, "OK\\n");
-		fputc(34, fp);
-		fprintf(fp, "); return 0; } }\n");
+		fputs(" printf(\"OK\\n\"); QCC_OUTPUT_FLUSH(); return 0; } }\n", fp);
 	} else {
-		fprintf(fp, "\tif (p_%s() ", cName);
-		emitAndAnd(fp);
-		fprintf(fp, " *p == '\\0') {");
+		fprintf(fp, "\tif (p_%s() && *p == '\\0') {", cName);
 		emitAfterParse(fp);
-		fprintf(fp, " printf(");
-		fputc(34, fp);
-		fprintf(fp, "OK\\n");
-		fputc(34, fp);
-		fprintf(fp, "); return 0; }\n");
+		fputs(" printf(\"OK\\n\"); QCC_OUTPUT_FLUSH(); return 0; }\n", fp);
 	}
-	fprintf(fp, "\tprintf(");
-	fputc(34, fp);
-	fprintf(fp, "FAIL\\n");
-	fputc(34, fp);
-	fprintf(fp, ");\n\treturn 1;\n}\n");
+	if (routinesCCnt > 0) {
+		fputs("\tif (*argv[1] == '@') syntaxErrorReport(argv[1] + 1); else syntaxErrorReport(\"input\");\n", fp);
+	}
+	fputs("\tprintf(\"FAIL\\n\"); QCC_OUTPUT_FLUSH();\n\treturn 1;\n}\n", fp);
 	fclose(fp);
 	return 1;
 }
@@ -2238,7 +2298,7 @@ int genParser68kTo(char* path, int native, char* baseName) {
 	fprintf(fp, "%s Generated by parsec -- do NOT edit by hand.\n", cs);
 	fprintf(fp, "%s Backtracking parser (recursive descent, ordered choice), 68k/Motorola.\n", cs);
 	fprintf(fp, "%s\n", cs);
-	fprintf(fp, "%s Call:    a0 = input pointer (NUL-terminated)\n", cs);
+	fprintf(fp, "%s Call:    a0 = ^input (NUL-terminated)\n", cs);
 	fprintf(fp, "%s          bsr parse\n", cs);
 	fprintf(fp, "%s Return:  d0.b = 1 success (a0 behind the recognized text), 0 failure\n", cs);
 	if (lexAnyBlockNested() != 0) { lexComment = "/d2"; } else { lexComment = ""; }

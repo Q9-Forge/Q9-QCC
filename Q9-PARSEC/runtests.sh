@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.57
+# Version:     0.61
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -42,6 +42,13 @@
 # 26-12-07| 0.55| C99 _Bool cast disambiguation after minus, dereference and address       | lucy
 # 26-12-07| 0.56| C99 for-init declaration syntax and loop scope                          | lucy
 # 26-12-07| 0.57| C99 flexible array member layout, access and diagnostics                | lucy
+# 26-12-08| 0.58| unsigned long long and optional int after short/long through qccvm       | ada
+# 26-12-08| 0.59| package 3: enums, constant-expression and address initializers, arrays of| ada
+#         |     | structures; string literal in a global struct initializer now accepted   |
+# 26-12-08| 0.60| ARM64 CALLEXT check: expects the call (no longer a rejection) and runs   | ada
+#         |     | after the backend is built, no longer depending on an earlier run        |
+# 26-12-08| 0.61| Pointers to arrays: global declaration, partial index, rows of           | ada
+#         |     | structures, KNOWN_BUGS 19                                                |
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -590,6 +597,27 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 		tc_check68 'struct I{int x; int y;}; struct O{int k; struct I in;}; int main(){ struct O o; struct O *p; struct I v; v.x=6; v.y=7; o.k=1; p=&o; p->in = v; putint(p->in.x*10+p->in.y+o.k*100); }' '167'
 		tc_check 'struct S{int t[3];}; int main(){ struct S s; struct S *p; s.t[1]=7; p=&s; putint(p->t[1]); }' '7'
 		tc_check 'struct S{int i;}; int main(){ int t[3]; struct S s; s.i=1; t[1]=7; putint(t[s.i]); }' '7'
+		# POINTER TO ARRAY (2026-12-08): "T (*p)[N]" local and global. "p[i]" with fewer indexes
+		# than dimensions is the ADDRESS of row i (before: a load of one element, type "char"
+		# instead of "char *", which is also KNOWN_BUGS 19 for a two-dimensional parameter), all
+		# indexes give the element, "p[i] + 1" steps by the row that is left, and "p[i][j].a"
+		# reaches a member. The tables of qcir grow with exactly this form.
+		tc_check 'int buf[12]; int main(){ int (*p)[4]; int i; for(i=0;i<12;i++) buf[i]=i; p=buf; putint(p[2][1]); putint(*(p[1]+3)); }' '9\n7'
+		tc_check 'int buf[12]; int (*g)[4]; int f(int *r){ return r[3]; } int main(){ int i; for(i=0;i<12;i++) buf[i]=i; g=buf; g[2][0]=50; putint(g[2][0]); putint(f(g[1])); putint(buf[8]); }' '50\n7\n50'
+		tc_check 'int buf[24]; int main(){ int (*c)[2][3]; int (*r)[3]; int i; for(i=0;i<24;i++) buf[i]=i; c=buf; r=c[1]; r=r+1; putint(r[0][2]); putint(c[3][1][2]); }' '11\n23'
+		tc_check 'char t[4][8]; int g(char *s){ return s[1]; } int f(char b[4][8], int i){ return g(b[i]); } int main(){ t[2][1]=65; putint(f(t,2)); }' '65'
+		tc_check 'struct S{int a; int b;}; struct S buf[6]; struct S (*g)[3]; int main(){ g=buf; g[1][2].b=7; buf[4].a=3; putint(buf[5].b); putint(g[1][2].b); putint(g[1][1].a); }' '7\n7\n3'
+		tc_check68 'char buf[32]; char (*g)[8]; int main(){ char *s; g=buf; g[2][1]=66; g[3][0]=67; s=g[2]; putint(s[1]); putint(g[3][0]); putint(buf[24]); }' '66\n67\n67'
+		if build/qcc_p 'int buf[8]; int (*g)[4]; int main(){ g=buf; g[1] = 0; }' 2>&1 | grep -q 'cannot assign to an array'; then
+			echo 'ok    qcc: a row of a pointer to array is not assignable'
+		else
+			echo 'FAIL  qcc: assignment to a row of a pointer to array is not rejected'; tcfail=1; fail=1
+		fi
+		if build/qcc_p 'int buf[8]; int (*g)[4]; int main(){ g=buf; putint(g[1][2][3]); }' 2>&1 | grep -q 'dimension(s), but 3 index'; then
+			echo 'ok    qcc: too many indexes on a pointer to array are reported'
+		else
+			echo 'FAIL  qcc: too many indexes on a pointer to array are not reported'; tcfail=1; fail=1
+		fi
 		# CHAINED MEMBER ACCESS, now EMITTED (2026-09-16). "p->n->v" is the idiom
 		# linked lists are built with. The chain is generated in a function of its
 		# own (tcEmitMemberChain) instead of hooking into the branches of tc_varref.
@@ -1210,6 +1238,18 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 7000000000'
 		tc_check 'int main(){ int x; x=sizeof(long long); putint(x); }' '8'
 		tc_check 'int main(){ int x; x=(int)(long long)12345; putint(x); }' '12345'
+		# unsigned long long (C99, 2026-12-08): unsigned comparison, division, remainder and
+		# right shift; unsigned int widens with zero extension (KNOWN_BUGS 39).
+		tc_check 'unsigned long long x; int main(){ x = 0; x = x - 1; putint(x > 5); x = x / 3; putint((int)(x >> 60)); x = 18446744073709551615ULL; putint((int)(x % 10)); putint(x >= 18446744073709551614ULL); return 0; }' '1
+5
+5
+1'
+		tc_check 'int main(){ unsigned int u; long long s; unsigned long long q; u = 4000000000U; s = u; putint(s > 0); q = u; q >>= 31; putint((int)q); s = -8; s >>= 1; putint((int)s); return 0; }' '1
+1
+-4'
+		tc_check 'int main(){ unsigned long long int a; long int b; short int c; signed long long d; a = 7; b = 3; c = 2; d = -1; putint((int)(a / b) + c); putint(d < 0); putint(sizeof(unsigned long long int)); return 0; }' '4
+1
+8'
 		# deliberate gap: ++/-- through pointer/index/field stays rejected for long
 		# long (the fallback would only hit the lower half with a 32-bit ADD/SUB, see
 		# tcDerefIncDec/tcIndexIncDec/tcMemberIncDec).
@@ -2425,14 +2465,40 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 		tc_check 'struct P { int x; int y; }; int main(){ struct P q = { .x = 1, .x = 9 }; putint(q.x); putint(q.y); }' '9\n0'
 		tc_check 'struct Item { const char *name; int val; }; struct Item g = { .val = 42, }; int main(){ putint(g.name == 0); putint(g.val); }' '1\n42'
 		tc_check 'struct Item { const char *name; int val; }; int main(){ struct Item it = { .val = 42, .name = "ok", }; const char *s = it.name; putint(it.val); putint(s[0]); putint(s[1]); }' '42\n111\n107'
-		if build/qcc_p 'struct Item { const char *name; int val; }; struct Item g = { .name = "ok", .val = 42 }; int main(){ return g.val; }' 2>&1 | grep -q '^SEMERR$'; then :
-		else echo "FAIL  qcc: string literal in global struct initializer not reported"; tcfail=1; fail=1; fi
+		# A string literal in a global struct initializer becomes GINITADDRAT (2026-12-08).
+		tc_check 'struct Item { const char *name; int val; }; struct Item g = { .name = "ok", .val = 42 }; int main(){ putint(g.val); putint(g.name[1]); }' '42\n107'
+		# Package 3 of the C99 work (2026-12-08): enumerations with a trailing comma, without a
+		# tag and with constant expressions; constant expressions and address constants as
+		# initializers; arrays of structures (KNOWN_BUGS 13, 16, 17, 34).
+		tc_check 'enum E { A = 1 << 3, B, C = A + 0x10, D = '"'"'x'"'"', }; enum { P0, P1, P2, }; int main(){ putint(A); putint(B); putint(C); putint(D); putint(P2); }' '8\n9\n24\n120\n2'
+		tc_check 'int x = 1 << 4; int y = -3 * 2; char c = '"'"'A'"'"' + 1; int f[4] = { 0, 1 | 2, 3 * 4, sizeof(int) }; int main(){ putint(x); putint(y); putint(c); putint(f[1]); putint(f[2]); putint(f[3]); }' '16\n-6\n66\n3\n12\n4'
+		tc_check 'int v; int w; int arr[3]; int *t[3] = { &v, &w, &arr[2] }; int *pe = &arr[1]; int tw(int a){ return a * 2; } typedef int (*FN)(int); FN ft[1] = { tw }; FN fs = tw; int main(){ v = 5; w = 6; arr[1] = 7; arr[2] = 8; putint(*t[0]); putint(*t[1]); putint(*t[2]); putint(*pe); putint(ft[0](3)); putint(fs(4)); }' '5\n6\n8\n7\n6\n8'
+		tc_check 'struct Q { int a; int b; }; struct Q q[3] = { { 1, 2 }, [2] = { .b = 9 } }; struct Q fl[2] = { 3, 4, 5, 6 }; int main(){ putint(q[0].b); putint(q[2].a); putint(q[2].b); putint(fl[1].a); putint(fl[1].b); }' '2\n0\n9\n5\n6'
 		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = { .nope = 1 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
 		else echo "FAIL  qcc: unknown field designator not reported"; tcfail=1; fail=1; fi
 		if build/qcc_p 'int main(){ int a[2] = { .x = 1 }; return a[0]; }' 2>&1 | grep -q '^SEMERR$'; then :
 		else echo "FAIL  qcc: field designator on array not reported"; tcfail=1; fail=1; fi
 		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = { [0] = 1 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
 		else echo "FAIL  qcc: array designator on struct not reported"; tcfail=1; fail=1; fi
+		# C99 compound literals ((type){ ... }) and &(type){ ... } (2026-12-07)
+		tc_check 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ .y = 20, .x = 10, }; putint(p.x); putint(p.y); p = (struct P){ .x = 5, .y = 6 }; putint(p.x); putint(p.y); }' '10\n20\n5\n6'
+		tc_check 'typedef struct { int x; int y; } Point; int sum_p(Point p){ return p.x + p.y; } int read_p(Point *p){ return p->x * 10 + p->y; } Point mk_p(void){ return (Point){ .x = 7, .y = 8 }; } int main(){ putint(sum_p((Point){ .x = 3, .y = 4 })); putint(read_p(&(Point){ .x = 1, .y = 2 })); putint(mk_p().x); putint((Point){ .x = 3, .y = 4 }.y); }' '7\n12\n7\n4'
+		tc_check 'int sum(int *a, int n){ int i; int s = 0; for (i = 0; i < n; i++) s += a[i]; return s; } int main(){ int *p = (int[]){ 10, 20, 30 }; int *q = (int[5]){ [2] = 7 }; putint(p[0]); putint(p[2]); putint(q[0]); putint(q[2]); putint(q[4]); putint(sum((int[]){ 1, 2, 3 }, 3)); putint((int[]){ 10, 20, 30 }[1]); }' '10\n30\n0\n7\n0\n6\n20'
+		tc_check 'int main(){ const char **sp = (const char *[]){ "ab", "cd" }; const char *s1 = sp[1]; const char *hi = (const char *){ "hi" }; putint(s1[0]); putint((int){ 42 }); putint(hi[0]); }' '99\n42\n104'
+		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ .nope = 1 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal unknown field not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int main(){ int *p = (int[]){ .x = 1 }; return p[0]; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal field designator on array not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ [0] = 1 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal array designator on struct not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int main(){ int *p = (int[2]){ 1, 2, 3 }; return p[0]; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal oversized array not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ 1, 2, 3 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal oversized struct not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int main(){ int x = (int){ 1, 2 }; return x; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: compound literal oversized scalar not reported"; tcfail=1; fail=1; fi
+		if build/qcc_p 'int main(){ int *p = (int[]){ }; return p[0]; }' 2>&1 | grep -q '^SEMERR$'; then :
+		else echo "FAIL  qcc: empty unsized array compound literal not reported"; tcfail=1; fail=1; fi
 		[ $tcfail -eq 0 ] && echo "ok    qcc: $tccount programs incl. pointers, for/do-while/break/continue, structs (mixed field types, anonymous in typedef, array fields incl. direct p.field[i] indexing, pointer fields incl. direct indexing THROUGH them, arrays of structs incl. arr[i].field and ptr[i].field, global struct variables/arrays/pointers)/typedef/enum, sizeof/++/--/switch/casts/const/static (incl. non-constant runtime initializer)/pointee constness/void/void*/multi-dimensional arrays (up to TC_MAXDIMS)/extern/string literals (incl. array initializers and direct indexing) -> qccvm correct"
 	else
 		echo "FAIL  qcc: build/qcc/qcc_p.c does not compile"; fail=1
@@ -2703,15 +2769,6 @@ if [ -x tools/vasmm68k_mot ]; then
 		fi
 	else
 		echo "warn  qcc extern 68000: backend missing -- skipped"
-	fi
-	# ARM64 deliberately does not support the CALLEXT convention -- CALLEXT must fail
-	# cleanly there (no "silent wrong") instead of crashing the backend.
-	if [ -x build/qcc_arm64_backend ] && [ -f build/qcc_ext2.ir ]; then
-		if build/qcc_arm64_backend build/qcc_ext2.ir build/qcc_ext2_arm64.s 2>&1 | grep -q 'unknown opcode CALLEXT'; then
-			echo "ok    qcc extern ARM64: CALLEXT is cleanly rejected (the CALLEXT convention is 68k-specific)"
-		else
-			echo "FAIL  qcc extern ARM64: CALLEXT is not cleanly rejected"; fail=1
-		fi
 	fi
 
 	# Self-hosting L2, milestone B (2026-07-25): pilot port of the ACTION/ROUTINE part of
@@ -3509,6 +3566,18 @@ if [ "$(uname -m)" = "arm64" ] && command -v clang >/dev/null 2>&1; then
 	fi
 else
 	echo "warn  qcc ARM64/Darwin: tested on arm64 macOS only -- skipped"
+fi
+# Extern calls on ARM64 (2026-12-08): the backend translates CALLEXT into a call by the AAPCS64
+# convention (it used to reject it). The check stands here, after the backend is built above:
+# before, it ran only when a backend from an earlier run was left in build/ and was skipped
+# otherwise, so its result changed from run to run.
+if [ -x build/qcc_arm64_backend ] && [ -f build/qcc_ext2.ir ]; then
+	if build/qcc_arm64_backend build/qcc_ext2.ir build/qcc_ext2_arm64.s 2>/dev/null && \
+		grep -Eq 'bl[[:space:]]+_?myadd' build/qcc_ext2_arm64.s; then
+		echo "ok    qcc extern ARM64: CALLEXT becomes a call of the C function"
+	else
+		echo "FAIL  qcc extern ARM64: CALLEXT is not translated into a call"; fail=1
+	fi
 fi
 
 

@@ -2,7 +2,7 @@
 
 *English version: [IR_OPCODES.md](IR_OPCODES.md)*
 
-Stand: **2026-12-05**
+Stand: **2026-12-08**
 
 Ausführliches Referenzdokument zur Text-IR, die zwischen dem generierten
 QCC-Frontend-Parser und den Backends (QCCVM, 68000, ARM64, C) steht.
@@ -247,6 +247,66 @@ Seit 05.12.2026 übersetzt qcir im Datenmodell LP64, wenn die vorverarbeitete Qu
   `__vr_top`, `__gr_offs`, `__vr_offs`). `VASTART` füllt ihn, `VAARG` liest Ganzzahlen und Zeiger
   aus den gesicherten x-Registern, doubles (Kennung `d`) aus den gesicherten q-Registern, danach
   vom Stack.
+
+## Initialisierte Daten (Adresskonstanten, Strukturen)
+
+| Opcode | Beschreibung |
+|---|---|
+| `GINITAT <name> <byteoffset> <tag> <wert>` | skalares Feld einer globalen Struktur (oder eines Elements eines Struktur-Arrays) an einem Byte-Offset; das Backend legt den Wert in seiner Byte-Reihenfolge ab |
+| `GINITADDR <name> <idx> <ziel> [<offset>]` | Slot `idx` eines Zeiger-Arrays oder ein einzelner Zeiger enthält die Adresse von `ziel`, einer globalen Variable oder Funktion, plus Byte-Offset (`&t[2]`, seit 08.12.2026 auch auf 68k) |
+| `GINITADDRAT <name> <byteoffset> <ziel> [<offset>]` | Zeigerfeld im Byte-Block einer globalen Struktur (oder eines Struktur-Arrays): ein String-Literal (`__strN`), `&v`, ein Array- oder Funktionsname (seit 08.12.2026; 68k, ARM64, qccvm) |
+
+Byte-Offsets können einen Zeigeranteil tragen (`k+nP`). Das Backend lässt die Adressen beim
+Laden verschieben (68k: initialisierte vsect; ARM64: relozierte `.quad`).
+
+## 64-Bit-Ganzzahlen (`long long`, `unsigned long long`)
+
+Ein 64-Bit-Wert (Tag `q`) belegt wie ein double acht Byte auf dem IR-Stack. `long long` und
+`unsigned long long` (C99, seit 2026-12-08; in LP64 auch `unsigned long`) teilen alle Lade-,
+Speicher- und Rechenbefehle; nur die Befehle der zweiten Tabelle hängen vom Vorzeichen ab.
+
+| Opcode | Stack-Effekt | Beschreibung |
+|---|---|---|
+| `PUSHQ <hi> <lo>` | `→ q` | 64-Bit-Konstante als zwei vorzeichenlose 32-Bit-Hälften |
+| `LOADQ`/`STOREQ <i>`, `LOADGQ`/`STOREGQ <name>`, `LOADIND q`/`STOREIND q` | | wie die 32-Bit-Formen |
+| `QADD` `QSUB` `QMUL` `QAND` `QOR` `QXOR` | `a, b → r` | Zweierkomplement, für beide Typen gleich |
+| `QNEG` `QNOT` | `a → r` | Negation, bitweises Komplement |
+| `QSHL` | `a, n → r` | Linksschieben; der Zähler `n` ist ein 32-Bit-int |
+| `QCMPEQ` `QCMPNE` | `a, b → 0\|1` | Gleichheit |
+| `I2Q` / `I2QUNDER` | `i → q` / `i, q → q, q` | Vorzeichenerweiterung des int oben / unter einem 64-Bit-Wert |
+| `Q2I` | `q → i` | untere 32 Bit |
+| `Q2P` / `P2Q` | | nur LP64, ohne Wirkung |
+
+| Vorzeichenbehaftet (`long long`) | Vorzeichenlos (`unsigned long long`) | Beschreibung |
+|---|---|---|
+| `QDIV` `QMOD` | `QUDIV` `QUMOD` | Division und Rest (vorzeichenbehaftet: Richtung 0 abgeschnitten) |
+| `QSHR` | `QUSHR` | Rechtsschieben: Vorzeichen oder Nullen werden nachgeschoben |
+| `QCMPLT` `QCMPLE` `QCMPGT` `QCMPGE` | `QCMPULT` `QCMPULE` `QCMPUGT` `QCMPUGE` | Größenvergleiche |
+| `I2Q` `I2QUNDER` | `U2Q` `U2QUNDER` | Erweiterung eines 32-Bit-Werts: `U2Q` erweitert ein `unsigned int` mit Nullen (vor 2026-12-08 mit Vorzeichen, KNOWN_BUGS 39) |
+| `D2Q` `Q2D` | `D2UQ` `UQ2D` | Umwandlung von/nach double, Richtung 0 abgeschnitten |
+
+In ILP32 hat ein `long long`-Argument von `CALLEXT` in der Breitenliste die Breite `8` (seit
+2026-12-08; vorher `4`, KNOWN_BUGS 38).
+
+## `long long` und `double` als Wert in ILP32 (68k, x86)
+
+Seit 08.12.2026 (KNOWN_BUGS 32) geht ein `long long` oder `double` (ein `float` ist in ILP32 ein
+`double`) als Wert an eine QCC-Funktion, die nicht variadisch ist, und an einen Funktionszeiger,
+und kommt als Wert zurück. Die Puffer `__llArg_N`, `__dblArg_N`, `__llRet` und `__dblRet` bleiben
+nur für variadische QCC-Funktionen; externe Aufrufe (`CALLEXT`) bleiben unverändert.
+
+- `FUNC`, `CALL`, `CALLP`, `CALLIND` und `CALLINDP` tragen das Typfeld `R:A1A2...` wie in LP64,
+  aber nur, wenn darin eine 8-Byte-Klasse (`q`, `d`, `f`) vorkommt; ohne sie bleibt die IR gleich.
+- Auf dem IR-Stack ist das Argument der 8-Byte-Wert selbst. Im Rumpf hält der Parameterplatz
+  weiterhin die **Adresse** des Werts (`LOADP n; LOADIND q`): Das Backend stellt sie bereit (68k:
+  der Wert kommt nach dem Bytefenster aus docs/ABI_68K_de.md in d0:d1 oder auf dem Stack und
+  wird über den Platz erreicht; x86: der Aufrufer lässt den Wert auf seinem Stack und übergibt
+  seine Adresse im 4-Byte-Platz des internen Einsprungs; der cdecl-Adapter eines
+  Funktionszeigers übergibt ihn am Stück).
+- Ein 8-Byte-Ergebnis kommt als Wert zurück: `RET` einer solchen Funktion nimmt acht Byte (68k:
+  d0 oben, d1 unten; x86: edx:eax), und der Aufrufer findet den Wert nach dem Aufruf auf dem
+  IR-Stack. Eine Funktion, die ohne `return` endet, liefert `PUSHQ 0 0` bzw. `PUSHD 0 0`.
+- qccvm gibt dem Aufgerufenen einen Block aus einer Zelle mit dem Wert.
 
 ## Siehe auch
 

@@ -2,7 +2,7 @@
 
 *German version: [IR_OPCODES_de.md](IR_OPCODES_de.md)*
 
-Status: **2026-12-05**
+Status: **2026-12-08**
 
 Detailed reference document for the text IR that sits between the
 generated QCC frontend parser and the backends (QCCVM, 68000, ARM64, C).
@@ -183,6 +183,65 @@ it the model is ILP32 and the IR is exactly as described above (68k, x86). In LP
 - `va_list` is the address of an AAPCS64 `va_list` block (32 bytes: `__stack`, `__gr_top`,
   `__vr_top`, `__gr_offs`, `__vr_offs`). `VASTART` fills it, `VAARG` reads integers and pointers
   from the saved x registers, doubles (tag `d`) from the saved q registers, then from the stack.
+
+## Initialized data (address constants, structures)
+
+| Opcode | Description |
+|---|---|
+| `GINITAT <name> <byteoffset> <tag> <value>` | scalar field of a global structure (or of an element of an array of structures) at a byte offset; the backend lays the value out in its byte order |
+| `GINITADDR <name> <idx> <target> [<offset>]` | slot `idx` of a pointer array or a single pointer holds the address of `target`, a global or a function, plus a byte offset (`&t[2]`, since 2026-12-08 on 68k as well) |
+| `GINITADDRAT <name> <byteoffset> <target> [<offset>]` | pointer field in the byte block of a global structure (or an array of structures): a string literal (`__strN`), `&v`, an array or a function name (since 2026-12-08; 68k, ARM64, qccvm) |
+
+Byte offsets may carry a pointer part (`k+nP`). The backend relocates the addresses at load
+time (68k: initialized vsect; ARM64: relocated `.quad`).
+
+## 64-bit integers (`long long`, `unsigned long long`)
+
+A 64-bit value (tag `q`) takes eight bytes on the IR stack, like a double. `long long` and
+`unsigned long long` (C99, since 2026-12-08; in LP64 also `unsigned long`) share every load,
+store and arithmetic opcode; only the operations in the second table depend on the sign.
+
+| Opcode | Stack effect | Description |
+|---|---|---|
+| `PUSHQ <hi> <lo>` | `→ q` | 64-bit constant as two unsigned 32-bit halves |
+| `LOADQ`/`STOREQ <i>`, `LOADGQ`/`STOREGQ <name>`, `LOADIND q`/`STOREIND q` | | as the 32-bit forms |
+| `QADD` `QSUB` `QMUL` `QAND` `QOR` `QXOR` | `a, b → r` | two's complement, the same for both types |
+| `QNEG` `QNOT` | `a → r` | negation, bitwise complement |
+| `QSHL` | `a, n → r` | shift left; the count `n` is a 32-bit int |
+| `QCMPEQ` `QCMPNE` | `a, b → 0\|1` | equality |
+| `I2Q` / `I2QUNDER` | `i → q` / `i, q → q, q` | sign extension of the int on top / below a 64-bit top |
+| `Q2I` | `q → i` | low 32 bits |
+| `Q2P` / `P2Q` | | LP64 only, no-ops |
+
+| Signed (`long long`) | Unsigned (`unsigned long long`) | Description |
+|---|---|---|
+| `QDIV` `QMOD` | `QUDIV` `QUMOD` | division and remainder (signed: truncated towards 0) |
+| `QSHR` | `QUSHR` | shift right: sign or zeros shifted in |
+| `QCMPLT` `QCMPLE` `QCMPGT` `QCMPGE` | `QCMPULT` `QCMPULE` `QCMPUGT` `QCMPUGE` | order comparisons |
+| `I2Q` `I2QUNDER` | `U2Q` `U2QUNDER` | widening of a 32-bit value: `U2Q` zero-extends an `unsigned int` (before 2026-12-08 an `unsigned int` was sign-extended, KNOWN_BUGS 39) |
+| `D2Q` `Q2D` | `D2UQ` `UQ2D` | conversion from/to double, truncated towards 0 |
+
+In ILP32 a `long long` argument of `CALLEXT` has the width `8` in the width list (since
+2026-12-08; it used to be `4`, KNOWN_BUGS 38).
+
+## `long long` and `double` by value in ILP32 (68k, x86)
+
+Since 2026-12-08 (KNOWN_BUGS 32) a `long long` or `double` (a `float` is a `double` in ILP32) goes
+by value to a QCC function that is not variadic and to a function pointer, and comes back by
+value. The buffers `__llArg_N`, `__dblArg_N`, `__llRet` and `__dblRet` remain only for variadic QCC
+functions; external calls (`CALLEXT`) are unchanged.
+
+- `FUNC`, `CALL`, `CALLP`, `CALLIND` and `CALLINDP` carry the type signature `R:A1A2...` as in LP64,
+  but only when an 8-byte class (`q`, `d`, `f`) occurs in it; without one the IR is unchanged.
+- On the IR stack the argument is the 8-byte value itself. In the body the parameter slot still
+  holds the **address** of the value (`LOADP n; LOADIND q`): the back end provides it (68k: the
+  value comes in d0:d1 or on the stack by the byte window of docs/ABI_68K.md and is reached
+  through the slot; x86: the caller leaves the value on its stack and passes its address in the
+  4-byte slot of the internal entry; the cdecl wrapper of a function pointer passes it whole).
+- An 8-byte result returns by value: `RET` of such a function takes eight bytes (68k: d0 high,
+  d1 low; x86: edx:eax), and the caller finds the value on the IR stack after the call. A
+  function that ends without `return` returns `PUSHQ 0 0` or `PUSHD 0 0`.
+- qccvm gives the callee a one-cell block with the value.
 
 ## See also
 
