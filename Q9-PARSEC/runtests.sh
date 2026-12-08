@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.59
+# Version:     0.60
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -45,6 +45,8 @@
 # 26-12-08| 0.58| unsigned long long and optional int after short/long through qccvm       | ada
 # 26-12-08| 0.59| package 3: enums, constant-expression and address initializers, arrays of| ada
 #         |     | structures; string literal in a global struct initializer now accepted   |
+# 26-12-08| 0.60| ARM64 CALLEXT check: expects the call (no longer a rejection) and runs   | ada
+#         |     | after the backend is built, no longer depending on an earlier run        |
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -2745,15 +2747,6 @@ if [ -x tools/vasmm68k_mot ]; then
 	else
 		echo "warn  qcc extern 68000: backend missing -- skipped"
 	fi
-	# ARM64 deliberately does not support the CALLEXT convention -- CALLEXT must fail
-	# cleanly there (no "silent wrong") instead of crashing the backend.
-	if [ -x build/qcc_arm64_backend ] && [ -f build/qcc_ext2.ir ]; then
-		if build/qcc_arm64_backend build/qcc_ext2.ir build/qcc_ext2_arm64.s 2>&1 | grep -q 'unknown opcode CALLEXT'; then
-			echo "ok    qcc extern ARM64: CALLEXT is cleanly rejected (the CALLEXT convention is 68k-specific)"
-		else
-			echo "FAIL  qcc extern ARM64: CALLEXT is not cleanly rejected"; fail=1
-		fi
-	fi
 
 	# Self-hosting L2, milestone B (2026-07-25): pilot port of the ACTION/ROUTINE part of
 	# codegen.cpp (ActionRoutine/pushRoutine/freeRoutines/routineTextC) to QCC -- tests
@@ -3550,6 +3543,18 @@ if [ "$(uname -m)" = "arm64" ] && command -v clang >/dev/null 2>&1; then
 	fi
 else
 	echo "warn  qcc ARM64/Darwin: tested on arm64 macOS only -- skipped"
+fi
+# Extern calls on ARM64 (2026-12-08): the backend translates CALLEXT into a call by the AAPCS64
+# convention (it used to reject it). The check stands here, after the backend is built above:
+# before, it ran only when a backend from an earlier run was left in build/ and was skipped
+# otherwise, so its result changed from run to run.
+if [ -x build/qcc_arm64_backend ] && [ -f build/qcc_ext2.ir ]; then
+	if build/qcc_arm64_backend build/qcc_ext2.ir build/qcc_ext2_arm64.s 2>/dev/null && \
+		grep -Eq 'bl[[:space:]]+_?myadd' build/qcc_ext2_arm64.s; then
+		echo "ok    qcc extern ARM64: CALLEXT becomes a call of the C function"
+	else
+		echo "FAIL  qcc extern ARM64: CALLEXT is not translated into a call"; fail=1
+	fi
 fi
 
 
