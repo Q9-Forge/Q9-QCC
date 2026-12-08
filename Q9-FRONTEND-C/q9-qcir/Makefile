@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.42
+# Version:     0.43
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -28,7 +28,7 @@
 # 26-12-08| 0.41| Compound literals: cast operand, double from int, bit field, union      | ada
 # 26-12-08| 0.42| unsigned long long, optional int after short/long, CALLEXT width 8 for   | ada
 #         |     | long long (smoke cases)                                                  |
-# 26-12-08| 0.42| package 3 smoke cases: enums, constant and address initializers, arrays of| ada
+# 26-12-08| 0.43| package 3 smoke cases: enums, constant and address initializers, arrays of| ada
 #         |     | structures with GINITADDRAT; string in a global struct now accepted      |
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc

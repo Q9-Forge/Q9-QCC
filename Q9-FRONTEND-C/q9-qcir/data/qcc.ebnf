@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.69
+ * Version:     0.70
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -70,7 +70,7 @@
  * 26-12-08| 0.68| Compound literals as cast operands; float values, bit fields, unions  | ada
  * 26-12-08| 0.69| C99 unsigned long long ('Q'); optional int after short/long/long long;   | ada
  *         |     | signed/unsigned long long                                                |
- * 26-12-08| 0.69| C99 initializers: constant expressions, address constants, arrays of     | ada
+ * 26-12-08| 0.70| C99 initializers: constant expressions, address constants, arrays of     | ada
  *         |     | structures, GINITADDRAT; enums: trailing comma, no tag, constant values  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
