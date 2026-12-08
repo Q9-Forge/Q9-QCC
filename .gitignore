@@ -49,6 +49,9 @@ Q9-Make/tools/path-bootstrap/cache/
 !Q9-FRONTEND-C/q9-qcir/data/qcc.s68
 *.s68k
 *.sx86
+!Q9-QCLIB/x86/src/format_adapters.sx86
+!Q9-QCLIB/x86/src/q9_trap.sx86
+!Q9-QCLIB/x86/tests/external_pair.sx86
 *.r
 !Q9-BACKEND-68K/q9-qr68k/tests/expect/*.r
 !Q9-QCLIB/68k/tests/expect/lib/*.r

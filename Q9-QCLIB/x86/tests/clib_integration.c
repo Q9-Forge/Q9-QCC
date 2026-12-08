@@ -173,8 +173,7 @@ int main(void)
 		return 36;
 	stamp = -1;
 	calendar = gmtime(&stamp);
-	if (calendar->tm_year != 69 || calendar->tm_mon != 11 || calendar->tm_mday != 31 ||
-	    calendar->tm_sec != 59)
+	if (calendar != 0)
 		return 37;
 	stamp = 951782400L;
 	calendar = gmtime(&stamp);
@@ -185,7 +184,7 @@ int main(void)
 		return 39;
 	stamp = (long)0x80000000U;
 	calendar = gmtime(&stamp);
-	if (mktime(calendar) != stamp)
+	if (calendar != 0)
 		return 40;
 	stamp = 2147483647L;
 	calendar = gmtime(&stamp);

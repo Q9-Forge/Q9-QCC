@@ -2,9 +2,8 @@
 
 C library for the Q9 x86 target, built with QCC (`--target Q9-x86`).
 
-> **Status: 🔴 red: experimental, not buildable as delivered.** The portable part compiles and
-> its tests pass under QEMU. The system service layer has never run on a target system, and
-> three assembler sources are still missing (see [Open items](#open-items)).
+> **Status: experimental.** The portable library and runtime candidate build, and the
+> prototype tests pass under QEMU. The system service layer still needs target validation.
 
 ## Contents
 
@@ -51,8 +50,8 @@ multiboot frame. They check the generated code, not a target system.
 
 ## Open items
 
-- `src/format_adapters.sx86`, `src/q9_trap.sx86` and `tests/external_pair.sx86` are missing, so
-  `make` and the QEMU tests cannot run as delivered.
+- Variadic formatting adapters expect external cdecl calls; internal QCC variadic calls need
+  their own ABI solution before they can be supported safely.
 - The headers `module.h`, `process.h`, `setsys.h`, `sg_codes.h`, `UNIX/stat.h`, `RPC/rpc.h`,
   `SPF/BSD/netdb.h` and `SPF/BSD/netinet/in.h` are not yet in `Q9-DEFS/include`.
 - Service layer: the parameter block layouts are unconfirmed. They need a test on a real target

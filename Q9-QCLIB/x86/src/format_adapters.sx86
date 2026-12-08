@@ -1,0 +1,56 @@
+;-------------------------------------------------------------------------------------------------
+; File:        format_adapters.sx86
+;
+; Description: C-callable adapters for the variadic formatting core in format.c. The public
+;              entry points use the x86 cdecl stack layout; q9_format uses QCC's internal
+;              parameter order (first argument at the highest stack offset).
+; Owner:       afoe / cla
+; Version:     0.10
+;
+; This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+;-------------------------------------------------------------------------------------------------
+
+        psect   qclib_format_adapters,0,0,0,0,0
+
+        global  tc_printf,printf
+printf:
+tc_printf:
+        push    ebp
+        mov     ebp,esp
+        lea     eax,[ebp+8]             ; cdecl argument array: format, then variadic words
+        push    eax                     ; q9_format arg 0: argument array
+        push    0                       ; q9_format arg 1: printf
+        call    tc_q9_format
+        add     esp,8
+        mov     esp,ebp
+        pop     ebp
+        ret
+
+        global  tc_fprintf,fprintf
+fprintf:
+tc_fprintf:
+        push    ebp
+        mov     ebp,esp
+        lea     eax,[ebp+8]             ; stream, format, then variadic words
+        push    eax
+        push    1                       ; q9_format arg 1: fprintf
+        call    tc_q9_format
+        add     esp,8
+        mov     esp,ebp
+        pop     ebp
+        ret
+
+        global  tc_sprintf,sprintf
+sprintf:
+tc_sprintf:
+        push    ebp
+        mov     ebp,esp
+        lea     eax,[ebp+8]             ; destination, format, then variadic words
+        push    eax
+        push    2                       ; q9_format arg 1: sprintf
+        call    tc_q9_format
+        add     esp,8
+        mov     esp,ebp
+        pop     ebp
+        ret
+        ends
