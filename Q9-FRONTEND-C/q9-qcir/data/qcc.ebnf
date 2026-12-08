@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.67
+ * Version:     0.68
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -67,6 +67,7 @@
  * 26-12-07| 0.65| C99 array designated initializers ([idx] = val) and trailing comma    | gud
  * 26-12-07| 0.66| C99 struct designated initializers (.field = val)                     | gud
  * 26-12-07| 0.67| C99 compound literals ((type){ ... }) and address-of &(type){ ... }   | gud
+ * 26-12-08| 0.68| Compound literals as cast operands; float values, bit fields, unions  | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -1149,6 +1150,7 @@ castQualKw = "const" | "volatile" .
    only after a deliberate check as for posFactor. */
 castOperand = sizeofExpr
           | vaArgExpr
+          | compoundLit [ postfixIndex ] [ callMember ]
           | castExpr
           | negFactor
           | preIncDec
@@ -1157,6 +1159,7 @@ castOperand = sizeofExpr
           | call [ postfixIndex ] [ callMember ]
           | indirectCall
           | boolLit
+          | compoundLitAddr
           | addressRef
           | derefRef
           | varRef
