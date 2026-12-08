@@ -67,7 +67,8 @@
  * 26-12-07| 0.65| C99 array designated initializers ([idx] = val) and trailing comma    | gud
  * 26-12-07| 0.66| C99 struct designated initializers (.field = val)                     | gud
  * 26-12-07| 0.67| C99 compound literals ((type){ ... }) and address-of &(type){ ... }   | gud
- * 26-12-08| 0.68| C99 unsigned long long ('Q'); optional int after short/long/long long;   | ada
+ * 26-12-08| 0.68| Compound literals as cast operands; float values, bit fields, unions  | ada
+ * 26-12-08| 0.69| C99 unsigned long long ('Q'); optional int after short/long/long long;   | ada
  *         |     | signed/unsigned long long                                                |
  * 26-12-08| 0.69| C99 initializers: constant expressions, address constants, arrays of     | ada
  *         |     | structures, GINITADDRAT; enums: trailing comma, no tag, constant values  |
@@ -1166,6 +1167,7 @@ castQualKw = "const" | "volatile" .
    only after a deliberate check as for posFactor. */
 castOperand = sizeofExpr
           | vaArgExpr
+          | compoundLit [ postfixIndex ] [ callMember ]
           | castExpr
           | negFactor
           | preIncDec
@@ -1174,6 +1176,7 @@ castOperand = sizeofExpr
           | call [ postfixIndex ] [ callMember ]
           | indirectCall
           | boolLit
+          | compoundLitAddr
           | addressRef
           | derefRef
           | varRef

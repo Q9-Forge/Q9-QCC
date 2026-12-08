@@ -25,7 +25,8 @@
 # 26-12-07| 0.38| C99 array designated initializers and trailing comma smoke cases        | gud
 # 26-12-07| 0.39| C99 struct designated initializers (.field = val) smoke cases           | gud
 # 26-12-07| 0.40| C99 compound literals ((type){ ... }) and &(type){ ... } smoke cases    | gud
-# 26-12-08| 0.41| unsigned long long, optional int after short/long, CALLEXT width 8 for   | ada
+# 26-12-08| 0.41| Compound literals: cast operand, double from int, bit field, union      | ada
+# 26-12-08| 0.42| unsigned long long, optional int after short/long, CALLEXT width 8 for   | ada
 #         |     | long long (smoke cases)                                                  |
 # 26-12-08| 0.42| package 3 smoke cases: enums, constant and address initializers, arrays of| ada
 #         |     | structures with GINITADDRAT; string in a global struct now accepted      |
@@ -181,6 +182,11 @@ test: $(TARGET)
 	@$(TARGET) 'typedef struct { int x; int y; } Point; int sum_p(Point p){ return p.x + p.y; } int read_p(Point *p){ return p->x * 10 + p->y; } Point mk_p(void){ return (Point){ .x = 7, .y = 8 }; } int sum_a(int *a, int n){ int i; int s = 0; for (i = 0; i < n; i++) s += a[i]; return s; } int main(){ Point p = (Point){ .y = 20, .x = 10, }; int *ap = (int[]){ 10, 20, 30 }; const char **sp = (const char *[]){ "a", "b" }; const char *s1 = sp[1]; int v = (int){ 42 }; const char *hi = (const char *){ "hi" }; p = (Point){ .x = 5, .y = 6 }; return p.x + p.y + sum_p((Point){ .x = 3, .y = 4 }) + read_p(&(Point){ .x = 1, .y = 2 }) + mk_p().x + (Point){ .x = 3, .y = 4 }.y + ap[2] + (int[5]){ [2] = 7 }[2] + sum_a((int[]){ 1, 2, 3 }, 3) + s1[0] + v + hi[0]; }' > $(BUILD)/compound-lit.ir
 	@grep -q '^LARRAY ' $(BUILD)/compound-lit.ir
 	@grep -q '^OK$$' $(BUILD)/compound-lit.ir
+	@$(TARGET) 'struct B { unsigned int a : 3; unsigned int b : 3; }; union U { int x; int y; }; int main(){ long l = (long)(int){ 42 }; double d = (double){ 42 }; double e = (double){ 1.5 }; struct B *b = &(struct B){ .a = 1, .b = 2 }; union U *u = &(union U){ .x = 7 }; return (int)l + (int)d + (int)e + b->b + u->x; }' > $(BUILD)/clit-review.ir
+	@grep -q '^OK$$' $(BUILD)/clit-review.ir
+	@grep -q '^I2D$$' $(BUILD)/clit-review.ir
+	@grep -q '^PUSHD 1073217536 0$$' $(BUILD)/clit-review.ir
+	@grep -q '^BFSTORE 3 3 0$$' $(BUILD)/clit-review.ir
 	@if $(TARGET) 'struct P { int x; int y; }; int main(){ struct P p = (struct P){ .nope = 1 }; return p.x; }' > $(BUILD)/clit-unk.ir 2> $(BUILD)/clit-unk.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/clit-unk.ir
 	@if $(TARGET) 'int main(){ int *p = (int[]){ .x = 1 }; return p[0]; }' > $(BUILD)/clit-farr.ir 2> $(BUILD)/clit-farr.err; then exit 1; fi
