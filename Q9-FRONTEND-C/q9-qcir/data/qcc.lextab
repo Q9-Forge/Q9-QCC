@@ -9148,7 +9148,7 @@ void tc_funcbodybegin(const char* start, const char* end) {
 				}
 				nslot = tcLocalCount++;
 				tcCopy(tcNames[nslot], tcNames[pi], tcNames[pi] + strlen(tcNames[pi]));
-				tcLocalTypes[nslot].base = 'q';
+				tcLocalTypes[nslot].base = tcLocalTypes[pi].base;   /* 'q' or 'Q' */
 				tcLocalTypes[nslot].pointers = 0;
 				tcLocalTypes[nslot].structId = 0;
 				tcLocalTypes[nslot].pointeeConst = 0;

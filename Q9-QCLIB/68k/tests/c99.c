@@ -3,12 +3,12 @@
  *
  * Description: Compare the C99 additions of the library on the host and the Q9 68k runtime:
  *              strtoll (bases, signs, end pointer, overflow clamp and ERANGE), llabs, the
- *              printf length modifiers hh, h, z, t, ll and j, and va_copy. The source also runs
- *              on ARM64.
+ *              printf length modifiers hh, h, z, t, ll and j, va_copy, strtoull and unsigned long
+ *              long arithmetic. The source also runs on ARM64.
  *              Usage: bash tests/libc68k.sh tests/c99.c (68k)
  *                     python3 ../arm64/tests/run_qemu.py tests/c99.c (ARM64)
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,6 +17,8 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-07| 0.10| Initial version                                                          | ada
+ * 26-12-08| 0.11| strtoull, ULLONG_MAX, unsigned long long operations, %lld/%llu passed    | ada
+ *         |     | straight to printf (package 2)                                           |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -25,6 +27,8 @@
 #include <string.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <limits.h>
+#include <stdint.h>
 
 /* A long long argument in the "..." part of an extern call is not passed correctly by QCC on
    68k yet (its width is given as 4 bytes), so there the 64-bit conversions are checked through
@@ -87,6 +91,27 @@ static void check_strtoll(const char *tag, const char *s, int base)
 	hi = (unsigned int)(v >> 32);
 	lo = (unsigned int)(v & 4294967295LL);
 	printf("CASE %s %08x%08x end %d range %d\n", tag, hi, lo, (int)(end - (char *)s), range);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    check_strtoull
+ * Description: Convert one string with strtoull and print value, end offset and ERANGE.
+ * Parameter:   const char *tag                       case name
+ *              const char *s                         input
+ *              int base                              base
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void check_strtoull(const char *tag, const char *s, int base)
+{
+	char *end;
+	unsigned long long v;
+	int range;
+
+	errno = 0;
+	end = (char *)0;
+	v = strtoull(s, &end, base);
+	range = errno == ERANGE;
+	printf("CASE %s %llu end %d range %d\n", tag, v, (int)(end - (char *)s), range);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -187,6 +212,23 @@ int main(void)
 	printf("CASE llcut %d [%s]\n", n, buf);
 
 	printf("CASE va_copy %d\n", sum_twice(4, 1, 2, 3, 4));
+
+	/* unsigned long long and long long passed straight to printf */
+	check_strtoull("ull_max", "18446744073709551615", 10);
+	check_strtoull("ull_over", "18446744073709551616", 10);
+	check_strtoull("ull_hex", "0xFFFFFFFFFFFFFFFE", 16);
+	check_strtoull("ull_neg", "-1", 10);
+	check_strtoull("ull_none", "x", 10);
+	printf("CASE ullmax %llu %llx %d\n", ULLONG_MAX, (unsigned long long)UINT64_MAX, ULLONG_MAX > 5);
+	printf("CASE lldirect %lld|%llu|%d|%lli\n", -1234567890123LL, 5000000000ULL, 42, LLONG_MIN);
+	{
+		unsigned long long a;
+		unsigned int u;
+
+		a = 18446744073709551615ULL;
+		u = 4000000000U;
+		printf("CASE ullops %llu %llu %llu %d %llu\n", a / 3, a % 10, a >> 60, a > 5ULL, (unsigned long long)u);
+	}
 	printf("CASE done\n");
 	return 0;
 }

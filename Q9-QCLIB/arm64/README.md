@@ -12,7 +12,8 @@ The library is built with QCC in the data model LP64 (`datamodel=LP64` in `qcc.c
 The bounded formatters return the full output length and terminate every nonzero-sized buffer.
 `hh` and `h` narrow the value. `va_copy` (`stdarg.h`) copies the 32-byte block into one of 16
 copy blocks of the library (`q9_va_copy`), used in turn: at most 16 copies can be live at once.
-`strtoll` and `llabs` come from `../common/stdlib.c`.
+`strtoll`, `strtoull` and `llabs` come from `../common/stdlib.c`; `unsigned long` is unsigned
+in comparisons, division and shifts since 2026-12-08 (KNOWN_BUGS 20).
 Test against the host libc under QEMU: `python3 tests/run_qemu.py tests/snprintf.c
 ../68k/tests/c99.c` (`Q9_FORGE_ROOT` names the workspace with Q9-OS and DriveWire).
 Rebuild the library after every change of the data model or the calling convention in QCC.

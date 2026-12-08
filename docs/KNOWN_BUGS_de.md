@@ -2,7 +2,7 @@
 
 *English version: [KNOWN_BUGS.md](KNOWN_BUGS.md)*
 
-Stand: 2026-12-05. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
+Stand: 2026-12-08. Jeder Eintrag wurde mit `qcir` und `tools/qccvm.py` nachgeprüft. **Still**
 heißt: `qcir` endet mit `FAIL` oder liefert ein falsches Ergebnis ohne Meldung; diese Fälle
 sind am dringendsten. Seit 2026-12-04 nennt ein `FAIL` wenigstens die Stelle: qcc meldet
 `Datei:Zeile: syntax error near '...'` für die Quelldatei. Einen Grund nennt es weiterhin nicht,
@@ -25,7 +25,6 @@ deshalb bleiben diese Einträge **still**.
 | 17 | Ausdruck mit Operator in einer Array-Initialisierung | `static const int f[] = { 0, 1 \| 2 };` | `FAIL`; einfache Zahlen gehen (`{ 0, 3 }`) | **still** |
 | 18 | `offsetof` | `offsetof(struct S, m)` | fehlt in `stddef.h`; die übliche Definition `((size_t)&((T *)0)->m)` scheitert an 10 | gemeldet |
 | 19 | Zweidimensionales Array als Parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` hat den Typ `char` statt `char *` („argument expects char*, got char“) | gemeldet |
-| 20 | `unsigned long long` | `unsigned long long v = 1;` | `FAIL`; `long long` geht. Auf Q9-ARM64 (LP64) haben `unsigned long` und `uint64_t` 64 Bit, werden aber mit Vorzeichen verglichen, geteilt und geschoben | **still** |
 | 21 | `const` in einem Typnamen | `sizeof(const char *)`, `sizeof(const char)` | `FAIL`; `sizeof(char *)` geht | **still** |
 | 23 | Selbstbezug in einem Struktur-typedef | `typedef struct N { struct N *next; } N;` | Meldung „unknown struct or union 'N'“ | gemeldet |
 | 26 | `stdlib.h` deklariert die Speicherfunktionen ohne `void *` | `free(p)` mit `struct S *p` | Meldung „argument expects char*, got struct S*“: `malloc`/`calloc`/`realloc` liefern `char *`, `free`/`realloc` nehmen `char *` (C89: `void *`) | gemeldet |
@@ -34,8 +33,6 @@ deshalb bleiben diese Einträge **still**.
 | 32 | `long long`- und `double`-Parameter und -Ergebnisse laufen über globale Variablen | `static int f(long long v)` in zwei Objektdateien eines Programms | nur noch 68k/x86 (Q9-ARM64 übergibt sie seit LP64 als Wert): doppeltes globales Symbol `__llArg_0` (auch `__dblArg_N`, `__llRet`); die Globals machen solche Funktionen außerdem nicht wiedereintrittsfähig. Umweg: Zeiger übergeben | gemeldet |
 | 34 | Adresskonstante in einer Initialisierung | `int *p = &v;`, `int *q = &t[1];`, `int *r = t;`, `fnptr f = add;` | Q9-ARM64: für einen einzelnen globalen Zeiger seit 05.12.2026 unterstützt; in Feld- und Struktur-Initialisierungen noch offen. 68k/x86: Meldung „address constant in an initializer is only supported on Q9-ARM64 in this version“ | gemeldet |
 | 37 | Zeiger-Feld doppelt indiziert | `const char *u[2] = {"a", "b"}; u[1][0]` | Meldung „array is not two-dimensional“; Umweg `const char *v = u[1]; v[0]` | gemeldet |
-| 38 | `long long`-Argument eines externen Aufrufs (68k, x86) | `printf("%lld\n", v);`, `extern long long f(long long); f(v);` | `CALLEXT` gibt dem Argument die Breite 4 statt 8 (`CALLEXT printf 5 1 44484`), das 68k-Backend verschiebt dadurch die falschen Zellen und der Stack stimmt nicht mehr. Die Bibliothek umgeht es: `stdlib.h` deklariert `llabs`/`strtoll` ohne `extern` (QCCs eigene Konvention), und `Q9-QCLIB/68k/tests/c99.c` prüft `%lld` über `vsnprintf` mit einem Zellenfeld (2026-12-07) | **still** |
-| 39 | `unsigned int` auf 64 Bit erweitert (Q9-ARM64) | `size_t z = 4000000000U;`, `uint64_t q = u;` mit `unsigned int u` | `I2Q` erweitert mit Vorzeichen: 0xFFFFFFFFEE6B2800 statt 4000000000; nötig ist eine Null-Erweiterung (2026-12-07) | **still** |
 
 ## Hinweise
 
@@ -74,9 +71,8 @@ und x86, 8 Byte auf ARM64) und konstante Ausdrücke in Initialisierungen auswert
 **20, 28, 29 in qrarm64 und qlarm64.** Beide Werkzeuge halten 64-Bit-Werte in `int64_t` mit
 den Hilfen in `Q9-BACKEND-ARM64/include/q9_rof64.h` (`I64_LOW32`, `I64_SHR1`, `U32_TO_I64`, …),
 lesen Zahlen selbst statt mit `strtoll` und nutzen einen Zwischenzeiger für `p->a[i].m` (29).
-`LL`/`ULL` gehen seit 05.12.2026 (28). Sobald QCC auch `unsigned long long` kann (20), zurück
-zu `uint64_t` und die Hilfen entfernen. `Q9-DEFS/include/stdint.h` definiert `uint64_t` nur auf
-ARM64, als `unsigned long`, das QCC noch mit Vorzeichen rechnet.
+`LL`/`ULL` gehen seit 05.12.2026 (28). Seit QCC `unsigned long long` kann (20, 08.12.2026),
+können die Hilfen auf `uint64_t` zurückgehen; das steht noch aus.
 
 **22 Strukturzuweisung über einen Zeiger.** Betrifft alle Backends und ist still.
 Umgehung: `memcpy(&a[i], &s, sizeof(s))`. Testfall mit erwarteter Ausgabe:
@@ -84,6 +80,19 @@ Umgehung: `memcpy(&a[i], &s, sizeof(s))`. Testfall mit erwarteter Ausgabe:
 des Namens.
 
 ## Behoben
+
+- **20, 38, 39 `unsigned long long`, `long long`-Argumente externer Aufrufe, vorzeichenlose
+  Erweiterung** (08.12.2026, Zweig `feature/qcc-c99-pkg2-ull`, Paket 2 der C99-Arbeiten):
+  `unsigned long long` (und `unsigned long` in LP64) ist der Basistyp `Q`; Vergleich, Division,
+  Rest und Rechtsschieben nutzen `QCMPU*`, `QUDIV`, `QUMOD`, `QUSHR`, die Umwandlungen
+  `UQ2D`/`D2UQ`, und ein `unsigned int` wird mit `U2Q` erweitert (mit Nullen; 39). `CALLEXT`
+  gibt einem `long long` in ILP32 die Breite 8, damit funktioniert `printf("%lld", v)` auf 68k
+  (38). qir68k hat eine vorzeichenlose 64-Bit-Division (auch Divisoren ab 2^63) und `D2Q`/`D2UQ`
+  über den vollen Bereich. `uint64_t` ist auf 68k und x86 jetzt `unsigned long long`. Offen: Das
+  x86-Backend kann gar nicht mit 64 Bit rechnen, und `long long`-Parameter und -Ergebnisse von
+  QCC-Funktionen laufen auf 68k/x86 weiter über Puffer (32). Tests:
+  `Q9-BACKEND-68K/q9-qir68k/tests/test_int64.sh`, `Q9-QCLIB/68k/tests/c99.c` (68030-Emulator und
+  ARM64-QEMU, identisch zur Host-libc), qcir-Smoke-Fälle.
 
 - **Nativ übersetzen im ARM64-Gast: qcir stürzte ab** (05.12.2026, Zweig `feature/arm64-lp64`):
   `qcc -o /dd/CMDS/nativehello /dd/nativehello.c` endete nach qcpp mit „qcc: qcir failed“
