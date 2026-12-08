@@ -112,9 +112,10 @@ always terminate a nonzero-sized destination.
   returns the arena at process exit.
 * **strtol** clamps on overflow but does not set `errno = ERANGE`. **strtoll**
   (C99) clamps to `LLONG_MIN`/`LLONG_MAX` and sets `errno = ERANGE`, **strtoull**
-  to `ULLONG_MAX`. `strtoll`, `strtoull` and `llabs` return their result in QCC's 68k `long long` convention (address
-  of an eight-byte buffer, KNOWN_BUGS 32), which `stdlib.h` selects by declaring
-  them without `extern`.
+  to `ULLONG_MAX`. `strtoll`, `strtoull` and `llabs` are compiled QCC functions:
+  `stdlib.h` declares them without `extern`, so QCC passes the `long long` by
+  value in d0:d1 or on the stack and gets the result in d0:d1 (since 2026-12-08,
+  KNOWN_BUGS 32).
 * **errno** is per process; `errno.h` reads it through `_q9_errnop()`, so
   `errno = 0;` works but `errno++` does not (write `errno += 1;`).
 * **getchar/getc/fgetc** read path 1 unbuffered with one byte of push-back;

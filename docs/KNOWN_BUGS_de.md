@@ -21,7 +21,6 @@ deshalb bleiben diese Einträge **still**.
 | 26 | `stdlib.h` deklariert die Speicherfunktionen ohne `void *` | `free(p)` mit `struct S *p` | Meldung „argument expects char*, got struct S*“: `malloc`/`calloc`/`realloc` liefern `char *`, `free`/`realloc` nehmen `char *` (C89: `void *`) | gemeldet |
 | 29 | Member eines indizierten Members über einen Zeiger | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | Meldung „chained member access is not supported in this form“; `&a[i].m[k]` endet mit `FAIL` | gemeldet |
 | 31 | Zeiger-Cast nach `long long` | `(long long)p` | 68k/x86: Meldung „cannot cast a pointer to long long“; Umweg `memcpy(&v, &p, sizeof(p))`. Auf Q9-ARM64 behoben (LP64, P2Q/Q2P) | gemeldet |
-| 32 | `long long`- und `double`-Parameter und -Ergebnisse laufen über globale Variablen | `static int f(long long v)` in zwei Objektdateien eines Programms | nur noch 68k/x86 (Q9-ARM64 übergibt sie seit LP64 als Wert): doppeltes globales Symbol `__llArg_0` (auch `__dblArg_N`, `__llRet`); die Globals machen solche Funktionen außerdem nicht wiedereintrittsfähig. Umweg: Zeiger übergeben | gemeldet |
 | 37 | Zeiger-Feld doppelt indiziert | `const char *u[2] = {"a", "b"}; u[1][0]` | Meldung „array is not two-dimensional“; Umweg `const char *v = u[1]; v[0]` | gemeldet |
 
 ## Hinweise
@@ -50,6 +49,18 @@ Umgehung: `memcpy(&a[i], &s, sizeof(s))`. Testfall mit erwarteter Ausgabe:
 des Namens.
 
 ## Behoben
+
+- **32 `long long` und `double` als Wert** (08.12.2026, Zweig `feature/qcc-ll-dbl-byvalue`):
+  Auf 68k und x86 laufen diese Parameter und Ergebnisse nicht mehr über die globalen Puffer
+  `__llArg_N`, `__dblArg_N`, `__llRet` und `__dblRet` (in jeder Objektdatei definiert, nicht
+  reentrant). Eine QCC-Funktion, die nicht variadisch ist, und ein Funktionszeiger nehmen sie
+  als Wert: 68k nach dem Bytefenster der ABI (d0:d1 oder Stack, Ergebnis in d0:d1), x86 über den
+  Stack des Aufrufers (Ergebnis in edx:eax). Die IR trägt das Typfeld wie in LP64 (siehe
+  IR_OPCODES_de.md). Nur variadische QCC-Funktionen behalten die Puffer. Nebenbei: Ein Argument
+  eines Aufrufs über einen Funktionszeiger wird in den Parametertyp umgewandelt (`qf(300)` mit
+  `long long`-Parameter), und die 68k-Bibliothek übersetzt `llabs`/`strtoll`/`strtoull` wie ARM64.
+  Tests: `Q9-QCLIB/68k/tests/byvalue.c` (68030-Emulator und ARM64 unter QEMU, identisch zum
+  Host), `Q9-QCLIB/x86/tests/int64.c` Prüfungen 23-26 (QEMU).
 
 - **1, 2, 3, 10, 18, 21 Formen, die still scheiterten** (08.12.2026, Zweig
   `feature/qcc-silent-bugs`): der Komma-Operator als Anweisung, `i = 1, j = 2;` und `i++, j--;`

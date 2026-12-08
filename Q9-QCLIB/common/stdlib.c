@@ -8,7 +8,7 @@
  *              build defines QCLIB_ASM_ATOI_ABS, which leaves those four out, so their names
  *              are defined only once in the library.
  * Owner:       afoe / cla
- * Version:     0.14
+ * Version:     0.15
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -22,6 +22,7 @@
  * 26-12-07| 0.12| C99 strtoll (errno ERANGE on overflow) and llabs                         | ada
  * 26-12-08| 0.13| 0x prefix only before a hexadecimal digit ("0xg" reads the 0)            | ada
  * 26-12-08| 0.14| C99 strtoull (unsigned long long)                                        | ada
+ * 26-12-08| 0.15| 68k as ARM64: long long by value (KNOWN_BUGS 32), no result buffers      | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #define Q9_LONG_MAX  2147483647
@@ -388,7 +389,6 @@ static void q9_strtoull(char *s, char **end, int base, unsigned long long *resul
 		*result = acc;
 }
 
-#ifdef __Q9_ARM64__
 /*-------------------------------------------------------------------------------------------------
  * Function:    strtoull
  * Description: Convert a string to unsigned long long (C99 7.20.1.4), see q9_strtoull.
@@ -435,60 +435,6 @@ long long llabs(long long value)
 		return -value;
 	return value;
 }
-#else
-/* 68k: QCC returns a long long as the address of an eight-byte buffer, and the caller reads the
-   result through it (KNOWN_BUGS 32; stdlib.h declares both functions so that this convention is
-   used). Both functions keep their result in a buffer of this file and return its address:
-   a long long return statement would define the compiler's program-wide __llRet buffer here,
-   and a program with long long functions of its own defines it as well. */
-static long long q9_ll_result;
-static unsigned long long q9_ull_result;
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    strtoull
- * Description: Convert a string to unsigned long long (C99 7.20.1.4), see q9_strtoull.
- * Parameter:   char *s                               string
- *              char **end                            receives the end of the number, may be 0
- *              int base                              0 or 2..36
- * Return:      unsigned long long *                  address of the converted value (the
- *                                                    long long result of QCC on 68k)
- *-------------------------------------------------------------------------------------------------*/
-unsigned long long *strtoull(char *s, char **end, int base)
-{
-	q9_strtoull(s, end, base, &q9_ull_result);
-	return &q9_ull_result;
-}
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    strtoll
- * Description: Convert a string to long long (C99 7.20.1.4); see the ARM64 version above.
- * Parameter:   char *s                               string
- *              char **end                            receives the end of the number, may be 0
- *              int base                              0 or 2..36
- * Return:      long long *                           address of the converted value (the
- *                                                    long long result of QCC on 68k)
- *-------------------------------------------------------------------------------------------------*/
-long long *strtoll(char *s, char **end, int base)
-{
-	q9_strtoll(s, end, base, &q9_ll_result);
-	return &q9_ll_result;
-}
-
-/*-------------------------------------------------------------------------------------------------
- * Function:    llabs
- * Description: Absolute value of a long long (C99 7.20.6.1).
- * Parameter:   long long value                       value
- * Return:      long long *                           address of the absolute value (the
- *                                                    long long result of QCC on 68k)
- *-------------------------------------------------------------------------------------------------*/
-long long *llabs(long long value)
-{
-	q9_ll_result = value;
-	if (value < 0)
-		q9_ll_result = -value;
-	return &q9_ll_result;
-}
-#endif
 #endif /* __Q9_X86__ */
 
 #ifndef QCLIB_ASM_ATOI_ABS

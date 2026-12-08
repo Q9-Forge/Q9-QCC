@@ -4,7 +4,7 @@
 #
 # Description: Interpret Q9 stack IR for compiler and optimizer tests.
 # Owner:       Q9-Forge
-# Version:     0.15
+# Version:     0.16
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -21,6 +21,7 @@
 #         |     | LOADGF/STOREGF, GINITF, FROUND                                           |
 # 26-12-08| 0.14| unsigned long long: QUDIV, QUMOD, QUSHR, QCMPU*, U2Q(UNDER), UQ2D, D2UQ     | ada
 # 26-12-08| 0.15| GINITADDR with a function target and a byte offset; GINITADDRAT          | ada
+# 26-12-08| 0.16| ILP32 long long/double arguments by value (signature): boxed for callee  | ada
 #---------+-----+--------------------------------------------------------------------------+------
 import re
 import struct
@@ -297,6 +298,27 @@ def run(prog):
         if target in globals_:
             return Pointer(globals_[target], addend)
         return FnRef(target)
+
+    # ILP32 passes long long and double by value since 2026-12-08 (KNOWN_BUGS 32): such a call
+    # carries a type signature "R:A1A2..." in which an 8-byte class (d, f, q) occurs, and the
+    # callee reads the parameter through its slot ("LOADP n; LOADIND q"), so the VM hands it a
+    # one-cell block with the value. LP64 IR carries a signature on every function (main has
+    # "i:"), there the slot holds the value itself.
+    def sig_of(words):
+        for w in words:
+            if ":" in w:
+                return w
+        return None
+    def sig_wide(sig):
+        return any(c in "dfq" for c in sig.replace(":", ""))
+    lp64 = any(sig is not None and not sig_wide(sig)
+               for sig in (sig_of(args) for op, args in prog if op == "FUNC"))
+    def box_wide(callargs, sig):
+        if sig is None or lp64:
+            return callargs
+        classes = sig.split(":", 1)[1]
+        return [Pointer([a]) if k < len(classes) and classes[k] in "dfq" else a
+                for k, a in enumerate(callargs)]
 
     for i, (op, args) in enumerate(prog):
         if op == "GLOBAL":
@@ -755,7 +777,7 @@ def run(prog):
             ip += 1
         elif op == "CALL" or op == "CALLP":
             name = args[0]; n = int(args[1])
-            callargs = [opstack.pop() for _ in range(n)][::-1]
+            callargs = box_wide([opstack.pop() for _ in range(n)][::-1], sig_of(args[2:]))
             # Named arguments occupy local slots. Store remaining arguments separately
             # to prevent collisions with slots allocated to the function's locals.
             meta = func_meta.get(name)
@@ -774,7 +796,7 @@ def run(prog):
             # The function pointer precedes the arguments on the operand stack. Pop
             # the arguments first, then the pointer.
             n = int(args[0])
-            callargs = [opstack.pop() for _ in range(n)][::-1]
+            callargs = box_wide([opstack.pop() for _ in range(n)][::-1], sig_of(args[1:]))
             fnref = opstack.pop()
             if not isinstance(fnref, FnRef):
                 print("qccvm: CALLIND through a value that is not a function pointer",

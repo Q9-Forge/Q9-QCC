@@ -21,7 +21,6 @@ entries stay **silent**.
 | 26 | `stdlib.h` declares the memory functions without `void *` | `free(p)` with `struct S *p` | message "argument expects char*, got struct S*": `malloc`/`calloc`/`realloc` return `char *`, `free`/`realloc` take `char *` (C89: `void *`) | reported |
 | 29 | Member of an indexed member through a pointer | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | message "chained member access is not supported in this form"; `&a[i].m[k]` ends with `FAIL` | reported |
 | 31 | Pointer cast to `long long` | `(long long)p` | 68k/x86: message "cannot cast a pointer to long long"; workaround `memcpy(&v, &p, sizeof(p))`. Fixed on Q9-ARM64 (LP64, P2Q/Q2P) | reported |
-| 32 | `long long` and `double` parameters and results go through globals | `static int f(long long v)` in two object files of one program | 68k/x86 only (Q9-ARM64 passes them by value since LP64): duplicate global symbol `__llArg_0` (also `__dblArg_N`, `__llRet`); the globals also make such functions non-reentrant. Workaround: pass a pointer | reported |
 | 37 | Array of pointers indexed twice | `const char *u[2] = {"a", "b"}; u[1][0]` | message "array is not two-dimensional"; workaround `const char *v = u[1]; v[0]` | reported |
 
 ## Notes
@@ -51,6 +50,18 @@ Workaround: `memcpy(&a[i], &s, sizeof(s))`. Reproducer with the expected output:
 the name.
 
 ## Fixed
+
+- **32 `long long` and `double` by value** (2026-12-08, branch `feature/qcc-ll-dbl-byvalue`):
+  on 68k and x86 these parameters and results no longer go through the global buffers
+  `__llArg_N`, `__dblArg_N`, `__llRet` and `__dblRet` (defined in every object file, not
+  reentrant). A QCC function that is not variadic and a function pointer take them by value:
+  68k by the byte window of the ABI (d0:d1 or the stack, result in d0:d1), x86 through the
+  caller's stack (result in edx:eax). The IR carries the type signature as in LP64 (see
+  IR_OPCODES.md). Only variadic QCC functions keep the buffers. Along the way: an argument of
+  a call through a function pointer is converted to the parameter type (`qf(300)` with a
+  `long long` parameter), and the 68k library compiles `llabs`/`strtoll`/`strtoull` like ARM64.
+  Tests: `Q9-QCLIB/68k/tests/byvalue.c` (68030 emulator and ARM64 QEMU, identical to the host),
+  `Q9-QCLIB/x86/tests/int64.c` checks 23-26 (QEMU).
 
 - **1, 2, 3, 10, 18, 21 Forms that failed silently** (2026-12-08, branch `feature/qcc-silent-bugs`):
   the comma operator as a statement, `i = 1, j = 2;` and `i++, j--;` (1; a statement form of its
