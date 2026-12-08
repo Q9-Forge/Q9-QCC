@@ -11,7 +11,7 @@
  *              Arguments are numbers only: a pointer does not fit into an int cell on a 64-bit
  *              host (hence -Wno-int-to-pointer-cast for the cell-to-pointer casts of %s).
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-07| 0.10| Initial version                                                          | ada
+ * 26-12-08| 0.11| %ju, %jx and %jo read one cell (uintmax_t has 32 bits on x86)           | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <string.h>
@@ -107,6 +108,11 @@ int main(void)
 	a[0] = -1; a[1] = 0x7FFFFFFF;
 	n = vsnprintf(b, sizeof(b), "%jd", a);
 	expect(__LINE__, n, b, 19, "9223372036854775807");
+
+	/* uintmax_t has 32 bits on x86: one cell each, the next argument stays in place */
+	a[0] = 42; a[1] = 255; a[2] = 8; a[3] = 7;
+	n = vsnprintf(b, sizeof(b), "%ju|%jx|%jo|%u", a);
+	expect(__LINE__, n, b, 10, "42|ff|10|7");
 
 	a[0] = (int)0x89ABCDEFU; a[1] = 0x01234567;
 	a[2] = (int)0x89ABCDEFU; a[3] = 0x01234567;

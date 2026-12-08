@@ -8,7 +8,7 @@
  *              Usage: bash tests/libc68k.sh tests/c99.c (68k)
  *                     python3 ../arm64/tests/run_qemu.py tests/c99.c (ARM64)
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,6 +17,8 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-07| 0.10| Initial version                                                          | ada
+ * 26-12-08| 0.11| "0x" without a hex digit, %ju/%jx/%jo, a va_copy that stays live while  | ada
+ *         |     | 20 more copies are made and ended                                        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -25,6 +27,7 @@
 #include <string.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <stdint.h>
 
 /* A long long argument in the "..." part of an extern call is not passed correctly by QCC on
    68k yet (its width is given as 4 bytes), so there the 64-bit conversions are checked through
@@ -117,6 +120,42 @@ static int sum_twice(int n, ...)
 	return a * 1000 + b;
 }
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    copy_keep
+ * Description: Keep one va_copy live while 21 more copies are made and ended (the first 20 read
+ *              nothing): the kept copy must go on from its own position.
+ * Parameter:   int n                                 number of int arguments (at least 2)
+ *              ...                                   the arguments
+ * Return:      int                                   100 * first + 10 * second argument through
+ *                                                    the kept copy + first one through the last
+ *                                                    copy
+ *-------------------------------------------------------------------------------------------------*/
+static int copy_keep(int n, ...)
+{
+	va_list ap;
+	va_list keep;
+	va_list tmp;
+	int first;
+	int second;
+	int last;
+	int i;
+
+	va_start(ap, n);
+	va_copy(keep, ap);
+	first = va_arg(keep, int);
+	for (i = 0; i < 20; i++) {
+		va_copy(tmp, ap);
+		va_end(tmp);
+	}
+	va_copy(tmp, ap);
+	last = va_arg(tmp, int);
+	va_end(tmp);
+	second = va_arg(keep, int);
+	va_end(keep);
+	va_end(ap);
+	return first * 100 + second * 10 + last;
+}
+
 int main(void)
 {
 	char buf[64];
@@ -142,6 +181,10 @@ int main(void)
 	check_strtoll("ll_none", "abc", 10);
 	check_strtoll("ll_empty", "", 10);
 	check_strtoll("ll_sign", "-", 10);
+	check_strtoll("ll_0xg", "0xg", 0);
+	check_strtoll("ll_0x16", "0x", 16);
+	check_strtoll("ll_neg0xz", "-0xz", 16);
+	check_strtoll("ll_0x1", "0x1g", 0);
 
 	show_ll("llabs_neg", llabs(-5000000000LL));
 	show_ll("llabs_pos", llabs(42LL));
@@ -186,7 +229,10 @@ int main(void)
 	n = fmt_ll(buf, 8, "%lld|%d", 123456789012LL, 0);
 	printf("CASE llcut %d [%s]\n", n, buf);
 
+	n = snprintf(buf, sizeof(buf), "%ju|%jx|%jo|%u", (uintmax_t)42, (uintmax_t)255, (uintmax_t)8, 7);
+	printf("CASE ju %d [%s]\n", n, buf);
 	printf("CASE va_copy %d\n", sum_twice(4, 1, 2, 3, 4));
+	printf("CASE va_keep %d\n", copy_keep(3, 1, 2, 3));
 	printf("CASE done\n");
 	return 0;
 }

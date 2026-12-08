@@ -8,7 +8,7 @@
  *              build defines QCLIB_ASM_ATOI_ABS, which leaves those four out, so their names
  *              are defined only once in the library.
  * Owner:       afoe / cla
- * Version:     0.12
+ * Version:     0.13
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,7 @@
  *         |     | clamp), strtoul now unsigned, atoi/atol/abs/labs from the x86 stdlib.c   |
  * 26-12-06| 0.11| QCLIB_ASM_ATOI_ABS leaves out atoi/atol/abs/labs (68k, real names)      | ada
  * 26-12-07| 0.12| C99 strtoll (errno ERANGE on overflow) and llabs                         | ada
+ * 26-12-08| 0.13| 0x prefix only before a hexadecimal digit ("0xg" reads the 0)            | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #define Q9_LONG_MAX  2147483647
@@ -46,7 +47,9 @@ static int q9_digit(int c)
 /*-------------------------------------------------------------------------------------------------
  * Function:    q9_number_start
  * Description: Skip white space and the sign, and settle the base (0 selects it from the prefix:
- *              0x hexadecimal, 0 octal, otherwise decimal; base 16 also accepts 0x).
+ *              0x hexadecimal, 0 octal, otherwise decimal; base 16 also accepts 0x). The prefix
+ *              counts only when a hexadecimal digit follows it: in "0xg" the number is the 0 and
+ *              the end pointer stops at the x.
  * Parameter:   char *s                               string
  *              int *base                             in: base 0 or 2..36; out: the base used
  *              int *neg                              receives 1 for a minus sign, else 0
@@ -69,7 +72,7 @@ static char *q9_number_start(char *s, int *base, int *neg)
 	}
 	b = *base;
 	if (b == 0) {
-		if (*p == '0' && (p[1] == 'x' || p[1] == 'X')) {
+		if (*p == '0' && (p[1] == 'x' || p[1] == 'X') && q9_digit(p[2]) < 16) {
 			b = 16;
 			p = p + 2;
 		} else if (*p == '0') {
@@ -78,7 +81,7 @@ static char *q9_number_start(char *s, int *base, int *neg)
 			b = 10;
 		}
 	} else if (b == 16) {
-		if (*p == '0' && (p[1] == 'x' || p[1] == 'X'))
+		if (*p == '0' && (p[1] == 'x' || p[1] == 'X') && q9_digit(p[2]) < 16)
 			p = p + 2;
 	}
 	*base = b;

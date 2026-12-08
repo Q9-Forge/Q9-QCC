@@ -4,7 +4,7 @@
  * Description: Formatted output (printf, fprintf, sprintf) for the Q9 68k runtime without relying on
  *              compiler varargs support.
  * Owner:       afoe / cla
- * Version:     0.43
+ * Version:     0.44
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -23,6 +23,8 @@
  * 26-12-07| 0.42| Add bounded snprintf and vsnprintf output                         | lucy
  * 26-12-07| 0.43| C99 length modifiers: hh and h narrow the value, ll and j read a 64-bit  | ada
  *         |     | long long (two cells), z and t are 32 bits like l                       |
+ * 26-12-08| 0.44| j: two cells only for d and i (intmax_t); u, o, x, X read one cell,       | ada
+ *         |     | because uintmax_t has 32 bits on 68k (stdint.h)                          |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* printf, fprintf, and sprintf implementation for qclib.
@@ -570,11 +572,13 @@ static void qp_pad(int c, int n)
 
 /* Length modifiers of an integer conversion (C99 7.19.6.1). On 68k int, long, size_t and
    ptrdiff_t have 32 bits; long long and intmax_t have 64 bits and take two argument cells,
-   the high long first. */
+   the high long first. uintmax_t has only 32 bits until QCC has unsigned long long
+   (stdint.h), so j takes two cells for d and i only (QP_LEN_JMAX). */
 #define QP_LEN_INT   0                  /* none, l, z, t */
 #define QP_LEN_CHAR  1                  /* hh */
 #define QP_LEN_SHORT 2                  /* h */
-#define QP_LEN_LLONG 3                  /* ll, j */
+#define QP_LEN_LLONG 3                  /* ll */
+#define QP_LEN_JMAX  4                  /* j */
 #define QP_DIGITS_MAX 24                /* 22 octal digits of 64 bits, rounded up */
 
 /* Function: qp_digits
@@ -807,7 +811,7 @@ int qp_run(const char *f, int *args)
 				f++;
 			}
 		} else if (*f == 106) {                 /* j */
-			len = QP_LEN_LLONG;
+			len = QP_LEN_JMAX;
 			f++;
 		} else if (*f == 122 || *f == 116 || *f == 76) {   /* z t L */
 			f++;
@@ -820,7 +824,8 @@ int qp_run(const char *f, int *args)
 			qp_putc(37);
 		} else if (c == 100 || c == 105 || c == 117 || c == 120 ||
 		           c == 88 || c == 111 || c == 112) {   /* d i u x X o p */
-			if (len == QP_LEN_LLONG && c != 112) {
+			if ((len == QP_LEN_LLONG || (len == QP_LEN_JMAX && (c == 100 || c == 105))) &&
+			    c != 112) {
 				hi = args[ai];
 				lo = args[ai + 1];
 				ai = ai + 2;

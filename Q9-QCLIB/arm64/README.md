@@ -10,8 +10,9 @@ The library is built with QCC in the data model LP64 (`datamodel=LP64` in `qcc.c
 `va_list` is the AAPCS64 `va_list`; `printf`, `fprintf`, `sprintf`, `snprintf`, `vprintf`,
 `vfprintf`, `vsprintf` and `vsnprintf` read `%l`, `%ll`, `%z`, `%t`, `%j` as 64-bit values.
 The bounded formatters return the full output length and terminate every nonzero-sized buffer.
-`hh` and `h` narrow the value. `va_copy` (`stdarg.h`) copies the 32-byte block into one of 16
-copy blocks of the library (`q9_va_copy`), used in turn: at most 16 copies can be live at once.
+`hh` and `h` narrow the value. `va_copy` (`stdarg.h`) copies the 32-byte block into a free one
+of 16 copy blocks of the library (`q9_va_copy`); `va_end` (`q9_va_end`) releases it again. At
+most 16 copies can be live at once; one more stops the program instead of reusing a live block.
 `strtoll` and `llabs` come from `../common/stdlib.c`.
 Test against the host libc under QEMU: `python3 tests/run_qemu.py tests/snprintf.c
 ../68k/tests/c99.c` (`Q9_FORGE_ROOT` names the workspace with Q9-OS and DriveWire).
