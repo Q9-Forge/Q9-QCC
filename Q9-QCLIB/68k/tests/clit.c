@@ -8,7 +8,7 @@
  *              Usage: bash tests/libc68k.sh tests/clit.c (68k)
  *                     python3 ../arm64/tests/run_qemu.py tests/clit.c (ARM64)
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -17,6 +17,8 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-08| 0.10| Initial version                                                          | ada
+ * 26-12-08| 0.11| 64-bit values: long long, unsigned long long and double from wide        | ada
+ *         |     | integer literals                                                         |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -136,6 +138,16 @@ int main(void)
 	printf("CASE ifromd %d\n", n);
 	ll = (long long){ -5 };
 	printf("CASE ll %d %d\n", (int)ll, (int)(ll >> 32));
+	ll = (long long){ 4294967296LL };
+	printf("CASE llwide %d %d\n", (int)ll, (int)(ll >> 32));
+	ll = (long long){ 0xFFFFFFFF };
+	printf("CASE llhex %d %d\n", (int)ll, (int)(ll >> 32));
+	ll = (long long){ -6000000000LL };
+	printf("CASE llneg %d %d\n", (int)ll, (int)(ll >> 32));
+	d = (double){ 4294967295U };
+	printf("CASE dwide %d\n", (int)(d / 1000.0));
+	r = &(struct Real){ .big = 1099511627776LL };
+	printf("CASE bigfield %d %d %d\n", (int)r->big, (int)(r->big >> 32), r->tag);
 
 	pd = (double[]){ 1, 2.5, -3 };
 	printf("CASE darr %d %d %d\n", milli(pd[0]), milli(pd[1]), milli(pd[2]));

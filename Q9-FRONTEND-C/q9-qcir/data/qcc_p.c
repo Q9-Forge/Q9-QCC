@@ -2734,6 +2734,8 @@ static void tcTernaryEnd(void) {
 	else if (tcIsPointer(trueType) && (falseType.base == 'z' || falseType.base == 'Z') && !falseType.pointers) result = trueType;
 	else if (tcIsPointer(falseType) && (trueType.base == 'z' || trueType.base == 'Z') && !trueType.pointers) result = falseType;
 	else if (tcIsInteger(trueType) && tcIsInteger(falseType)) result = tcPromoteInteger(trueType, falseType);
+	/* long long and unsigned long long: the same width, unsigned wins (C99 6.3.1.8). */
+	else if (tcIsLongLong(trueType) && tcIsLongLong(falseType)) result = tcQuadResult(trueType, falseType);
 	else { tcTypeError("conditional branches", trueType, falseType); result = trueType; }
 	tcTypePush(result);
 	printf("LABEL L%d\n", tcTernaryDone[tcTernaryDepth - 1]);
@@ -3923,6 +3925,11 @@ static char tcInitGiven[TC_INIT_SIDE];
 static char tcInitIsDbl[TC_INIT_SIDE];
 static uint32_t tcInitDblHi[TC_INIT_SIDE];
 static uint32_t tcInitDblLo[TC_INIT_SIDE];
+/* With tcInitAllowFloat set, an integer literal is also kept with all 64 bits (tcInitIsQ,
+   tcInitQHi/Lo), so "(long long){ 4294967296LL }" is not cut to the 32 bits of values[i]. */
+static char tcInitIsQ[TC_INIT_SIDE];
+static uint32_t tcInitQHi[TC_INIT_SIDE];
+static uint32_t tcInitQLo[TC_INIT_SIDE];
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcInitMark
  * Description: Record that position pos of the current initializer list holds an explicit value.
@@ -3930,7 +3937,7 @@ static uint32_t tcInitDblLo[TC_INIT_SIDE];
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 static void tcInitMark(int pos) {
-	if (pos >= 0 && pos < TC_INIT_SIDE) { tcInitGiven[pos] = 1; tcInitIsDbl[pos] = 0; }
+	if (pos >= 0 && pos < TC_INIT_SIDE) { tcInitGiven[pos] = 1; tcInitIsDbl[pos] = 0; tcInitIsQ[pos] = 0; }
 }
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcDblToInt
@@ -3976,13 +3983,15 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 		if (syms) syms[i] = -1;
 	}
 	tcInitAddrCount = 0;
-	for (i = 0; i < TC_INIT_SIDE; i++) { tcInitGiven[i] = 0; tcInitIsDbl[i] = 0; }
+	for (i = 0; i < TC_INIT_SIDE; i++) { tcInitGiven[i] = 0; tcInitIsDbl[i] = 0; tcInitIsQ[i] = 0; }
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	if (p == end || *p != '{') return -1;
 	p++;
 	depth = 1;
 	for (;;) {
 		int neg = 0; int32_t value = 0; int digits = 0; int hd = 0;
+		const char* numStart;
+		const char* numEnd;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		if (p >= end) return -2;
 		if (*p == ',') {
@@ -4156,6 +4165,36 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 			if (tcConstValue(&q, end, &cv, 1, "initializer")) {
 				if (syms) syms[pos] = -1;
 				tcInitMark(pos);
+				/* Compound literals: a plain integer literal also keeps all 64 bits. */
+				if (tcInitAllowFloat && pos < TC_INIT_SIDE) {
+					int lneg = 0;
+					const char* ls;
+					numStart = p;
+					if (*numStart == '-') { lneg = 1; numStart = tcSkipWs(numStart + 1, end); }
+					numEnd = numStart;
+					if (numEnd + 1 < end && *numEnd == '0' && (numEnd[1] == 'x' || numEnd[1] == 'X')) {
+						numEnd += 2;
+						while (numEnd < end && ((*numEnd >= '0' && *numEnd <= '9') ||
+						       (*numEnd >= 'a' && *numEnd <= 'f') || (*numEnd >= 'A' && *numEnd <= 'F'))) numEnd++;
+					} else {
+						while (numEnd < end && *numEnd >= '0' && *numEnd <= '9') numEnd++;
+					}
+					ls = numEnd;
+					while (ls < end && (*ls == 'u' || *ls == 'U' || *ls == 'l' || *ls == 'L')) ls++;
+					if (numEnd > numStart && tcSkipWs(ls, end) == tcSkipWs(q, end)) {
+						uint32_t qhi;
+						uint32_t qlo;
+						tcNum64(numStart, numEnd, &qhi, &qlo);
+						if (lneg) {
+							qhi = ~qhi;
+							qlo = ~qlo + 1u;
+							if (qlo == 0u) qhi++;
+						}
+						tcInitIsQ[pos] = 1;
+						tcInitQHi[pos] = qhi;
+						tcInitQLo[pos] = qlo;
+					}
+				}
 				values[pos++] = cv;
 			} else {
 				q = p;
@@ -12371,11 +12410,16 @@ void tc_switchend(const char* start, const char* end) {
  *-------------------------------------------------------------------------------------------------*/
 static void tcClitPushValue(TCType t, int pos, int32_t v) {
 	int isDbl = pos >= 0 && pos < TC_INIT_SIDE && tcInitIsDbl[pos];
+	int isQ = pos >= 0 && pos < TC_INIT_SIDE && tcInitIsQ[pos];
+	/* a 64-bit literal that does not fit the 32 bits of v */
+	int wide = isQ && tcInitQHi[pos] != ((tcInitQLo[pos] & 0x80000000u) ? 0xFFFFFFFFu : 0u);
 	if (tcIsDouble(t)) {
 		if (isDbl) printf("PUSHD %u %u\n", (unsigned)tcInitDblHi[pos], (unsigned)tcInitDblLo[pos]);
+		else if (wide) printf("PUSHQ %u %u\nQ2D\n", (unsigned)tcInitQHi[pos], (unsigned)tcInitQLo[pos]);
 		else printf("PUSH %d\nI2D\n", (int)v);
 	} else if (tcIsLongLong(t)) {
-		printf("PUSH %d\nI2Q\n", (int)v);
+		if (isQ) printf("PUSHQ %u %u\n", (unsigned)tcInitQHi[pos], (unsigned)tcInitQLo[pos]);
+		else printf("PUSH %d\nI2Q\n", (int)v);
 	} else {
 		printf("PUSH %d\n", (int)tcTruncInit(t, v));
 	}

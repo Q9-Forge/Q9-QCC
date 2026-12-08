@@ -8,7 +8,7 @@
  *              Usage: bash tests/libc68k.sh tests/c99.c (68k)
  *                     python3 ../arm64/tests/run_qemu.py tests/c99.c (ARM64)
  * Owner:       afoe / cla
- * Version:     0.12
+ * Version:     0.13
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,6 +21,7 @@
  *         |     | 20 more copies are made and ended                                        |
  * 26-12-08| 0.12| strtoull, ULLONG_MAX, unsigned long long operations, %lld/%llu passed    | ada
  *         |     | straight to printf (package 2)                                           |
+ * 26-12-08| 0.13| Conditional expression with long long and unsigned long long branches   | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -272,6 +273,12 @@ int main(void)
 		a = 18446744073709551615ULL;
 		u = 4000000000U;
 		printf("CASE ullops %llu %llu %llu %d %llu\n", a / 3, a % 10, a >> 60, a > 5ULL, (unsigned long long)u);
+		{
+			long long sb;
+
+			sb = -2;
+			printf("CASE ullcond %llu %llu\n", 1 ? a : sb, 0 ? a : sb);
+		}
 	}
 	printf("CASE va_keep %d\n", copy_keep(3, 1, 2, 3));
 	printf("CASE done\n");
