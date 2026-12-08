@@ -4683,10 +4683,11 @@ int qccDecToDouble(const char* start, const char* end, int neg,
    PATTERNS, a number cannot carry them -- hence arrays of their own instead
    of initValues[]. At file level, because the stack of a target module is
    small (the same reasoning as for the converter in tc_floatlit). */
-#define TC_MAX_DBL_INIT 64
-static uint32_t tcDblInitHi[TC_MAX_DBL_INIT];
-static uint32_t tcDblInitLo[TC_MAX_DBL_INIT];
+/* Since 2026-12-08 the two tables grow on demand (tcGrowDblInit) instead of 64 fixed values. */
+static uint32_t* tcDblInitHi;
+static uint32_t* tcDblInitLo;
 static int tcDblInitCount = 0;
+static int tcDblInitCap = 0;
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcFloatLitEnd
  * Description: Return the end of a floating-point literal starting at p: digits, optional
@@ -8412,11 +8413,12 @@ static int tcEmitStringGlobal(const char* start, const char* end);
    "&t[2]", an array or a function name): entry TC_INIT_ADDR0 - syms[i] of tcInitAddrName and
    tcInitAddrOff holds the target and its byte offset. The table is filled anew per list. */
 #define TC_INIT_ADDR0 -2
-#define TC_INIT_ADDR_MAX 256
-static char tcInitAddrName[256][32];
-static int tcInitAddrOff[256];
-static int tcInitAddrOffN[256];  /* pointer sizes in the offset (k+nP, tcEmitNum) */
+/* Since 2026-12-08 the table grows on demand instead of holding 256 entries. */
+static char (*tcInitAddrName)[32];
+static int* tcInitAddrOff;
+static int* tcInitAddrOffN;  /* pointer sizes in the offset (k+nP, tcEmitNum) */
 static int tcInitAddrCount = 0;
+static int tcInitAddrCap = 0;
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcInitAddr
  * Description: Read an address constant of an initializer list: "&name", "&name[index]", or the
@@ -8459,7 +8461,13 @@ static int tcInitAddr(const char** pp, const char* end) {
 			off = (int)idx * tcElemByteSize(et);
 		}
 	}
-	if (tcInitAddrCount >= TC_INIT_ADDR_MAX) return 0;
+	if (tcInitAddrCount >= tcInitAddrCap) {
+		int an = tcNewCap(tcInitAddrCap, tcInitAddrCount + 1, 64);
+		tcInitAddrName = tcGrowTable(tcInitAddrName, tcInitAddrCap, an, (int)sizeof(char) * (32));
+		tcInitAddrOff = tcGrowTable(tcInitAddrOff, tcInitAddrCap, an, (int)sizeof(int));
+		tcInitAddrOffN = tcGrowTable(tcInitAddrOffN, tcInitAddrCap, an, (int)sizeof(int));
+		tcInitAddrCap = an;
+	}
 	tcCopy(tcInitAddrName[tcInitAddrCount], ns, ne);
 	tcInitAddrOff[tcInitAddrCount] = off;
 	tcInitAddrOffN[tcInitAddrCount] = offN;
@@ -8685,6 +8693,63 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 		if (pos > maxCount) maxCount = pos;
 		hadItem = 1;
 		sawComma = 0;
+	}
+}
+/* Value and symbol buffers of the initializer lists (2026-12-08): they grow on demand instead of
+   holding 256 values. Every user keeps a set of its own, because a list of an array of structures
+   is read while the list of the enclosing declaration is still in use. */
+static int32_t* tcGiVals;   /* tcGlobalOne */
+static int* tcGiSyms;
+static int tcGiCap = 0;
+static int32_t* tcSaVals;   /* tcStructArrayInit */
+static int* tcSaSyms;
+static int tcSaCap = 0;
+static int32_t* tcLiVals;   /* tc_varinit */
+static int* tcLiSyms;
+static int tcLiCap = 0;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcInitReserve
+ * Description: Make a value/symbol buffer pair hold at least need entries.
+ * Parameter:   int32_t** vals                        value buffer, may be reallocated
+ *              int** syms                            symbol buffer, may be reallocated
+ *              int* cap                              capacity of both, updated
+ *              int need                              number of entries needed
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void tcInitReserve(int32_t** vals, int** syms, int* cap, int need) {
+	int n;
+	if (need <= *cap) return;
+	n = tcNewCap(*cap, need, 256);
+	*vals = tcGrowTable(*vals, *cap, n, (int)sizeof(int32_t));
+	*syms = tcGrowTable(*syms, *cap, n, (int)sizeof(int));
+	*cap = n;
+}
+/*-------------------------------------------------------------------------------------------------
+ * Function:    tcInitListGrow
+ * Description: tcInitList on a growing buffer pair: when the list does not fit (-2), the buffers
+ *              double and the list is read again. The text bounds the number of positions, so a
+ *              real syntax error (also -2) ends the loop.
+ * Parameter:   const char* start                     start of the list text
+ *              const char* end                       end of the list text
+ *              int32_t** vals                        value buffer, may be reallocated
+ *              int** syms                            symbol buffer, may be reallocated
+ *              int* cap                              capacity of both, updated
+ *              int wantSyms                          0: no symbols (tcInitList gets 0)
+ *              int rowLen                            row length as for tcInitList
+ *              int structId                          structure index as for tcInitList
+ *              int minCap                            entries needed at least (array length)
+ * Return:      int                                   result of tcInitList
+ *-------------------------------------------------------------------------------------------------*/
+static int tcInitListGrow(const char* start, const char* end, int32_t** vals, int** syms, int* cap,
+                          int wantSyms, int rowLen, int structId, int minCap) {
+	int n;
+	int need = minCap > 256 ? minCap : 256;
+	int limit = (int)(end - start) * (rowLen > 1 ? rowLen : 1) + need;
+	for (;;) {
+		tcInitReserve(vals, syms, cap, need);
+		n = tcInitList(start, end, *vals, wantSyms ? *syms : 0, *cap, rowLen, structId);
+		if (n != -2 || *cap >= limit) return n;
+		need = *cap * 2;
 	}
 }
 /*-------------------------------------------------------------------------------------------------
@@ -10466,8 +10531,8 @@ static int tcStructArrayLater(const char* p, const char* end, int pos, int targe
  * Return:      int                                   number of elements, -1 after a message
  *-------------------------------------------------------------------------------------------------*/
 static int tcStructArrayInit(const char* p, const char* end, int ssid, const char* name, int cap, int emit, const char* start) {
-	int32_t vals[256];
-	int syms[256];
+	int32_t* vals;
+	int* syms;
 	int pos = 0;
 	int maxCount = 0;
 	int n;
@@ -10480,7 +10545,9 @@ static int tcStructArrayInit(const char* p, const char* end, int ssid, const cha
 	q = tcSkipWs(p + 1, end);
 	/* flat list without inner braces: element k / nf, field k % nf */
 	if (q < end && *q != '{' && *q != '[' && *q != '}') {
-		n = tcInitList(p, end, vals, syms, 256, 0, -1);
+		n = tcInitListGrow(p, end, &tcSaVals, &tcSaSyms, &tcSaCap, 1, 0, -1, emit ? cap * nf : 0);
+		vals = tcSaVals;
+		syms = tcSaSyms;
 		if (n < 0 || nf <= 0) { tcErrAt(start); fprintf(stderr, "bad initializer for an array of structs\n"); actionErrors++; return -1; }
 		if (!emit) return (n + nf - 1) / nf;
 		for (k = 0; k < n; k += nf) {
@@ -10514,7 +10581,9 @@ static int tcStructArrayInit(const char* p, const char* end, int ssid, const cha
 		if (r == 0) break;
 		if (emit) {
 			if (pos >= cap) { tcErrAt(start); fprintf(stderr, "too many initializers for an array of structs\n"); actionErrors++; return -1; }
-			n = tcInitList(p, r + 1, vals, syms, 256, 0, ssid);
+			n = tcInitListGrow(p, r + 1, &tcSaVals, &tcSaSyms, &tcSaCap, 1, 0, ssid, 0);
+			vals = tcSaVals;
+			syms = tcSaSyms;
 			if (n == -6) { tcErrAt(start); fprintf(stderr, "unknown field in struct initializer\n"); actionErrors++; return -1; }
 			if (n == -5) { tcErrAt(start); fprintf(stderr, "array designator in struct initializer\n"); actionErrors++; return -1; }
 			if (n == -4) { tcErrAt(start); fprintf(stderr, "nested initializer list is not supported for a struct in this version\n"); actionErrors++; return -1; }
@@ -10808,7 +10877,7 @@ void tc_globalend(const char* start, const char* end) {
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 static void tcGlobalOne(const char* start, const char* end) {
-const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 0, neg = 0, arrayLen = 0, arrayNDims = 1, initCount = -1; int hadBrackets = 0; int32_t value = 0, initValues[256]; int i; int arrayDims[TC_MAXDIMS - 1]; int initSyms[256];
+const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 0, neg = 0, arrayLen = 0, arrayNDims = 1, initCount = -1; int hadBrackets = 0; int32_t value = 0; int32_t* initValues; int i; int arrayDims[TC_MAXDIMS - 1]; int* initSyms;
 	const unsigned char* strInit = 0;   /* string initializer of a char array (tcStrInitBuf) */
 	int strInitLen = 0;
 	int ptrStrSym = -1;   /* __strN of a scalar pointer initializer */
@@ -10839,7 +10908,10 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 	   declaration after a statement, and strict C89 compilers insist on it
 	   -- clang accepts it without complaint, which is why only the bootstrap
 	   build reported it. */
-	for (i = 0; i < 256; i++) initSyms[i] = -1;
+	tcInitReserve(&tcGiVals, &tcGiSyms, &tcGiCap, 256);
+	initValues = tcGiVals;
+	initSyms = tcGiSyms;
+	for (i = 0; i < tcGiCap; i++) initSyms[i] = -1;
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	/* "static" on a global variable: a real meaning since multi-file
 	   translation (visibility control for the linker in the backends) --
@@ -11048,7 +11120,7 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 					if (arrayLen == 0) arrayLen = strLen + 1;
 					if (strLen > arrayLen) { tcErrAt(start); fprintf(stderr, "string literal too long for array\n"); actionErrors++; return; }
 					initCount = strLen < arrayLen ? strLen + 1 : strLen;
-					/* the bytes stay in tcStrInitBuf (initValues holds 256 values) */
+					/* the bytes stay in tcStrInitBuf, not in initValues */
 					strInit = strBytes;
 					strInitLen = strLen;
 				} else {
@@ -11109,10 +11181,11 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 							fprintf(stderr, "bad or oversized array initializer\n");
 							return;
 						}
-						if (tcDblInitCount >= TC_MAX_DBL_INIT) {
-							actionErrors++; tcErrAt(start);
-							fprintf(stderr, "too many initializers for a double array\n");
-							return;
+						if (tcDblInitCount >= tcDblInitCap) {
+							int dn = tcNewCap(tcDblInitCap, tcDblInitCount + 1, 64);
+							tcDblInitHi = tcGrowTable(tcDblInitHi, tcDblInitCap, dn, (int)sizeof(uint32_t));
+							tcDblInitLo = tcGrowTable(tcDblInitLo, tcDblInitCap, dn, (int)sizeof(uint32_t));
+							tcDblInitCap = dn;
 						}
 						if (!qccDecToDouble(q, fe, dneg, &tcDblInitHi[tcDblInitCount], &tcDblInitLo[tcDblInitCount])) {
 							actionErrors++; tcErrAt(start);
@@ -11131,7 +11204,11 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 					}
 					initCount = tcDblInitCount;
 				}
-				else initCount = tcInitList(p, end, initValues, initSyms, 256, rowLen, -1);
+				else {
+					initCount = tcInitListGrow(p, end, &tcGiVals, &tcGiSyms, &tcGiCap, 1, rowLen, -1, arrayLen);
+					initValues = tcGiVals;
+					initSyms = tcGiSyms;
+				}
 				if (initCount == -5) { actionErrors++; tcErrAt(start); fprintf(stderr, "field designator in non-struct initializer\n"); return; }
 				if (initCount == -4) { actionErrors++; tcErrAt(start); fprintf(stderr, "nested initializer list is not supported for this array in this version\n"); return; }
 				if (initCount == -3) { actionErrors++; tcErrAt(start); fprintf(stderr, "string literal in initializer list requires a pointer array\n"); return; }
@@ -11154,7 +11231,9 @@ const char* p = start; char name[32]; TCType type = tcMakeType('i', 0); int n = 
 			   The values are only READ here; they are assigned only at
 			   emission, where field offsets and field types are fixed. */
 			if (!type.pointers && type.base == 's' && p < end && *p == '{') {
-				initCount = tcInitList(p, end, initValues, initSyms, 256, 0, type.structId - 1);
+				initCount = tcInitListGrow(p, end, &tcGiVals, &tcGiSyms, &tcGiCap, 1, 0, type.structId - 1, 0);
+				initValues = tcGiVals;
+				initSyms = tcGiSyms;
 				if (initCount == -6) { actionErrors++; tcErrAt(start); fprintf(stderr, "unknown field in struct initializer\n"); return; }
 				if (initCount == -5) { actionErrors++; tcErrAt(start); fprintf(stderr, "array designator in struct initializer\n"); return; }
 				if (initCount == -4) { actionErrors++; tcErrAt(start); fprintf(stderr, "nested initializer list is not supported for a struct in this version\n"); return; }
@@ -11599,8 +11678,8 @@ ROUTINE C tc_varinit
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
 void tc_varinit(const char* start, const char* end) {
-	int slot = (tcVarInitSlot >= 0) ? tcVarInitSlot : (tcLocalCount - 1), count, i; int32_t values[256];
-	int asyms[256];
+	int slot = (tcVarInitSlot >= 0) ? tcVarInitSlot : (tcLocalCount - 1), count, i; int32_t* values;
+	int* asyms;
 	tcVarInitSlot = -1;
 	if (slot >= 0 && tcLocalArrayLen[slot]) {
 		/* String literal as an array initializer (char msg[6] = "hello";):
@@ -11610,7 +11689,10 @@ void tc_varinit(const char* start, const char* end) {
 		   '{'"). */
 		{ const char* q = start; while (q < end && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++; if (q < end && *q == '"') return; }
 		/* A pointer array may hold address constants (2026-12-08): "int *t[2] = { &a, &b };". */
-		count = tcInitList(start, end, values, tcIsPointer(tcLocalTypes[slot]) ? asyms : 0, 256, 0, -1);
+		count = tcInitListGrow(start, end, &tcLiVals, &tcLiSyms, &tcLiCap, tcIsPointer(tcLocalTypes[slot]), 0, -1,
+		                       tcLocalArrayLen[slot]);
+		values = tcLiVals;
+		asyms = tcLiSyms;
 		/* Tell the return values apart instead of reporting everything as "bad
 		   or oversized": -3 means a string literal in the list, -4 a nesting,
 		   and "too many values" is something else again. Until 2026-09-15 all
@@ -11657,7 +11739,7 @@ void tc_varinit(const char* start, const char* end) {
 			while (lq < end && (*lq == ' ' || *lq == '\t' || *lq == '\n' || *lq == '\r')) lq++;
 			if (lq < end && *lq == '{') {
 				int lsid = listType.structId - 1;
-				int lsyms[256];
+				int* lsyms;
 				int lcount;
 				int li;
 				if (lsid < 0 || lsid >= tcStructCount) {
@@ -11665,7 +11747,9 @@ void tc_varinit(const char* start, const char* end) {
 					fprintf(stderr, "initializer for an unknown struct type\n");
 					return;
 				}
-				lcount = tcInitList(start, end, values, lsyms, 256, 0, lsid);
+				lcount = tcInitListGrow(start, end, &tcLiVals, &tcLiSyms, &tcLiCap, 1, 0, lsid, 0);
+				values = tcLiVals;
+				lsyms = tcLiSyms;
 				if (lcount == -6) { actionErrors++; tcErrAt(start); fprintf(stderr, "unknown field in struct initializer\n"); return; }
 				if (lcount == -5) { actionErrors++; tcErrAt(start); fprintf(stderr, "array designator in struct initializer\n"); return; }
 				if (lcount == -4) { actionErrors++; tcErrAt(start); fprintf(stderr, "nested initializer list is not supported for a struct in this version\n"); return; }
@@ -11714,7 +11798,7 @@ void tc_varinit(const char* start, const char* end) {
 			}
 		}
 	}
-	if (tcInitList(start, end, values, 0, 256, 0, -1) >= 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "scalar cannot use array initializer -- a local array needs a declared size here, as in \"int a[3] = {1,2,3};\"\n"); return; }
+	if (tcInitListGrow(start, end, &tcLiVals, &tcLiSyms, &tcLiCap, 0, 0, -1, 0) >= 0) { actionErrors++; tcErrAt(start); fprintf(stderr, "scalar cannot use array initializer -- a local array needs a declared size here, as in \"int a[3] = {1,2,3};\"\n"); return; }
 	{ TCType got = tcTypePop(), wanted = tcLocalType(slot); got = tcCoerceToTarget(wanted, got); if (!tcCompatible(wanted, got)) tcTypeError("initializer", wanted, got); }
 	{
 		/* Struct initialization: copy instead of storing a scalar. Without
