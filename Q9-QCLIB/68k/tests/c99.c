@@ -17,7 +17,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-07| 0.10| Initial version                                                          | ada
- * 26-12-08| 0.11| "0x" without a hex digit, %ju/%jx/%jo, a va_copy that stays live while  | ada
+ * 26-12-08| 0.11| "0x" without a hex digit, %ju/%jx/%jo, a va_copy that stays live while   | ada
  *         |     | 20 more copies are made and ended                                        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
