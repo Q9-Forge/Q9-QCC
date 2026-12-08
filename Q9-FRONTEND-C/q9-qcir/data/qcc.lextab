@@ -8208,50 +8208,6 @@ static void tcPushInitAddr(int sym) {
 	else printf("PUSHFN %s\n", nm);
 	if (hasOff) printf("IPADD c\n");
 }
-/* Side results of the last tcInitList call (compound literals, 2026-12-08):
-   tcInitGiven[i] marks a position that received an explicit value (an
-   omitted field must not be stored -- in a union it would overwrite the
-   chosen member). With tcInitAllowFloat set, a floating-point literal is
-   accepted as well: tcInitIsDbl[i] marks it, tcInitDblHi/Lo hold its
-   IEEE-754 halves and values[i] its integer part. */
-#define TC_INIT_SIDE 256
-static int tcInitAllowFloat = 0;
-static char tcInitGiven[TC_INIT_SIDE];
-static char tcInitIsDbl[TC_INIT_SIDE];
-static uint32_t tcInitDblHi[TC_INIT_SIDE];
-static uint32_t tcInitDblLo[TC_INIT_SIDE];
-/* With tcInitAllowFloat set, an integer literal is also kept with all 64 bits (tcInitIsQ,
-   tcInitQHi/Lo), so "(long long){ 4294967296LL }" is not cut to the 32 bits of values[i]. */
-static char tcInitIsQ[TC_INIT_SIDE];
-static uint32_t tcInitQHi[TC_INIT_SIDE];
-static uint32_t tcInitQLo[TC_INIT_SIDE];
-/*-------------------------------------------------------------------------------------------------
- * Function:    tcInitMark
- * Description: Record that position pos of the current initializer list holds an explicit value.
- * Parameter:   int pos                               list position
- * Return:      void
- *-------------------------------------------------------------------------------------------------*/
-static void tcInitMark(int pos) {
-	if (pos >= 0 && pos < TC_INIT_SIDE) { tcInitGiven[pos] = 1; tcInitIsDbl[pos] = 0; tcInitIsQ[pos] = 0; }
-}
-/*-------------------------------------------------------------------------------------------------
- * Function:    tcDblToInt
- * Description: Convert an IEEE-754 double given as two 32-bit halves to int (truncation toward
- *              zero, saturated to the int32 range).
- * Parameter:   uint32_t hi                           high half
- *              uint32_t lo                           low half
- * Return:      int32_t                               integer value
- *-------------------------------------------------------------------------------------------------*/
-static int32_t tcDblToInt(uint32_t hi, uint32_t lo) {
-	int e = (int)((hi >> 20) & 0x7FFu) - 1023;
-	uint32_t m = (hi & 0xFFFFFu) | 0x100000u;
-	uint32_t v;
-	if (e < 0) return 0;
-	if (e > 30) v = 0x7FFFFFFFu;
-	else if (e <= 20) v = m >> (20 - e);
-	else v = (m << (e - 20)) | (lo >> (52 - e));
-	return (hi & 0x80000000u) ? -(int32_t)v : (int32_t)v;
-}
 /*-------------------------------------------------------------------------------------------------
  * Function:    tcInitList
  * Description: Parse a braced initializer list from the raw text into values and string symbol
@@ -8278,15 +8234,12 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 		if (syms) syms[i] = -1;
 	}
 	tcInitAddrCount = 0;
-	for (i = 0; i < TC_INIT_SIDE; i++) { tcInitGiven[i] = 0; tcInitIsDbl[i] = 0; tcInitIsQ[i] = 0; }
 	while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 	if (p == end || *p != '{') return -1;
 	p++;
 	depth = 1;
 	for (;;) {
 		int neg = 0; int32_t value = 0; int digits = 0; int hd = 0;
-		const char* numStart;
-		const char* numEnd;
 		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 		if (p >= end) return -2;
 		if (*p == ',') {
@@ -8350,9 +8303,8 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 			if (idx < 0 || idx >= cap) return -2;
 			pos = idx;
 		}
-		/* C99 struct field designator: ".field = value" (depth 1, structs only); ".5" is a
-		   floating-point value in a compound literal. */
-		else if (*p == '.' && !(tcInitAllowFloat && p + 1 < end && p[1] >= '0' && p[1] <= '9')) {
+		/* C99 struct field designator: ".field = value" (depth 1, structs only). */
+		else if (*p == '.') {
 			const char* fstart;
 			const char* fend;
 			int fidx;
@@ -8380,7 +8332,6 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 			if (q >= end || pos >= cap) return -2;
 			if (syms == 0) return -3;
 			syms[pos] = tcEmitStringGlobal(p, q + 1);
-			tcInitMark(pos);
 			values[pos++] = 0;
 			if (pos > maxCount) maxCount = pos;
 			p = q + 1;
@@ -8392,7 +8343,6 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 			(p + 4 == end || !( (p[4] >= 'a' && p[4] <= 'z') || (p[4] >= 'A' && p[4] <= 'Z') || (p[4] >= '0' && p[4] <= '9') || p[4] == '_' ))) {
 			if (pos >= cap) return -2;
 			if (syms) syms[pos] = -1;
-			tcInitMark(pos);
 			values[pos++] = 1;
 			if (pos > maxCount) maxCount = pos;
 			p += 4;
@@ -8404,50 +8354,12 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 			(p + 5 == end || !( (p[5] >= 'a' && p[5] <= 'z') || (p[5] >= 'A' && p[5] <= 'Z') || (p[5] >= '0' && p[5] <= '9') || p[5] == '_' ))) {
 			if (pos >= cap) return -2;
 			if (syms) syms[pos] = -1;
-			tcInitMark(pos);
 			values[pos++] = 0;
 			if (pos > maxCount) maxCount = pos;
 			p += 5;
 			hadItem = 1;
 			sawComma = 0;
 			continue;
-		}
-		/* Floating-point literal (compound literals only, 2026-12-08):
-		   "1.5", "2e3", "1.5f". */
-		if (tcInitAllowFloat) {
-			const char* fs = p;
-			const char* fe;
-			int isFlt = 0;
-			int fneg = 0;
-			if (*fs == '-') { fneg = 1; fs = tcSkipWs(fs + 1, end); }
-			fe = fs;
-			if (!(fs + 1 < end && *fs == '0' && (fs[1] == 'x' || fs[1] == 'X'))) {
-				while (fe < end && *fe >= '0' && *fe <= '9') fe++;
-				if (fe < end && *fe == '.' && (fe > fs || (fe + 1 < end && fe[1] >= '0' && fe[1] <= '9'))) { isFlt = 1; fe++; while (fe < end && *fe >= '0' && *fe <= '9') fe++; }
-				if (fe > fs && fe < end && (*fe == 'e' || *fe == 'E')) {
-					isFlt = 1; fe++;
-					if (fe < end && (*fe == '+' || *fe == '-')) fe++;
-					while (fe < end && *fe >= '0' && *fe <= '9') fe++;
-				}
-			}
-			if (isFlt) {
-				uint32_t fhi = 0u;
-				uint32_t flo = 0u;
-				if (pos >= cap || pos >= TC_INIT_SIDE) return -2;
-				if (!qccDecToDouble(fs, fe, fneg, &fhi, &flo)) return -2;
-				p = fe;
-				while (p < end && (*p == 'f' || *p == 'F' || *p == 'l' || *p == 'L')) p++;
-				if (syms) syms[pos] = -1;
-				tcInitMark(pos);
-				tcInitIsDbl[pos] = 1;
-				tcInitDblHi[pos] = fhi;
-				tcInitDblLo[pos] = flo;
-				values[pos++] = tcDblToInt(fhi, flo);
-				if (pos > maxCount) maxCount = pos;
-				hadItem = 1;
-				sawComma = 0;
-				continue;
-			}
 		}
 		/* An integer constant expression (2026-12-08, KNOWN_BUGS 17): "1 | 2", "A + 1",
 		   'x', sizeof(...), hexadecimal and negative numbers. Otherwise an address
@@ -8460,37 +8372,6 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 			if (pos >= cap) return -2;
 			if (tcConstValue(&q, end, &cv, 1, "initializer")) {
 				if (syms) syms[pos] = -1;
-				tcInitMark(pos);
-				/* Compound literals: a plain integer literal also keeps all 64 bits. */
-				if (tcInitAllowFloat && pos < TC_INIT_SIDE) {
-					int lneg = 0;
-					const char* ls;
-					numStart = p;
-					if (*numStart == '-') { lneg = 1; numStart = tcSkipWs(numStart + 1, end); }
-					numEnd = numStart;
-					if (numEnd + 1 < end && *numEnd == '0' && (numEnd[1] == 'x' || numEnd[1] == 'X')) {
-						numEnd += 2;
-						while (numEnd < end && ((*numEnd >= '0' && *numEnd <= '9') ||
-						       (*numEnd >= 'a' && *numEnd <= 'f') || (*numEnd >= 'A' && *numEnd <= 'F'))) numEnd++;
-					} else {
-						while (numEnd < end && *numEnd >= '0' && *numEnd <= '9') numEnd++;
-					}
-					ls = numEnd;
-					while (ls < end && (*ls == 'u' || *ls == 'U' || *ls == 'l' || *ls == 'L')) ls++;
-					if (numEnd > numStart && tcSkipWs(ls, end) == tcSkipWs(q, end)) {
-						uint32_t qhi;
-						uint32_t qlo;
-						tcNum64(numStart, numEnd, &qhi, &qlo);
-						if (lneg) {
-							qhi = ~qhi;
-							qlo = ~qlo + 1u;
-							if (qlo == 0u) qhi++;
-						}
-						tcInitIsQ[pos] = 1;
-						tcInitQHi[pos] = qhi;
-						tcInitQLo[pos] = qlo;
-					}
-				}
 				values[pos++] = cv;
 			} else {
 				q = p;
@@ -8498,7 +8379,6 @@ static int tcInitList(const char* start, const char* end, int32_t* values, int* 
 				if (asym == 0) return -2;
 				if (syms == 0) return -3;
 				syms[pos] = asym;
-				tcInitMark(pos);
 				values[pos++] = 0;
 			}
 			p = tcSkipWs(q, end);
