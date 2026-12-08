@@ -6,7 +6,7 @@
  *              bounded output of snprintf/vsnprintf. Floating point and %n are refused with -1,
  *              so no argument is skipped silently.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.32
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +18,10 @@
  * 26-11-30| 0.20| Migration: English, neutral wording, headers                             | cla
  * 26-12-07| 0.30| C99: snprintf (adapter kind 3) and vsnprintf, length modifiers hh, ll,   | ada
  *         |     | j (64 bits as two cells, low word first), z and t (32 bits)              |
+ * 26-12-08| 0.31| j: two cells only for d and i (intmax_t); u, o, x, X read one cell,       | ada
+ *         |     | because uintmax_t has 32 bits on x86 (stdint.h)                          |
+ * 26-12-08| 0.32| j reads two cells again for every conversion: uintmax_t is now unsigned  | ada
+ *         |     | long long (package 2)                                                    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 extern int fputc(int, int *);
@@ -25,7 +29,8 @@ extern int *q9_standard_stream(int);
 int vsnprintf(char *dst, unsigned int size, const char *fmt, int *args);
 
 /* Length modifiers (C99 7.19.6.1). int, long, size_t and ptrdiff_t have 32 bits on x86; long
-   long and intmax_t have 64 bits and take two argument cells, the low word first (cdecl). */
+   long, intmax_t and uintmax_t have 64 bits and take two argument cells, the low word first
+   (cdecl). */
 #define Q9_FMT_INT    0                 /* none, l, z, t */
 #define Q9_FMT_CHAR   1                 /* hh */
 #define Q9_FMT_SHORT  2                 /* h */

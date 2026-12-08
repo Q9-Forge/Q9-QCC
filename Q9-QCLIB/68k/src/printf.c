@@ -4,7 +4,7 @@
  * Description: Formatted output (printf, fprintf, sprintf) for the Q9 68k runtime without relying on
  *              compiler varargs support.
  * Owner:       afoe / cla
- * Version:     0.43
+ * Version:     0.45
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -23,6 +23,10 @@
  * 26-12-07| 0.42| Add bounded snprintf and vsnprintf output                         | lucy
  * 26-12-07| 0.43| C99 length modifiers: hh and h narrow the value, ll and j read a 64-bit  | ada
  *         |     | long long (two cells), z and t are 32 bits like l                       |
+ * 26-12-08| 0.44| j: two cells only for d and i (intmax_t); u, o, x, X read one cell,       | ada
+ *         |     | because uintmax_t has 32 bits on 68k (stdint.h)                          |
+ * 26-12-08| 0.45| j reads two cells again for every conversion: uintmax_t is now unsigned  | ada
+ *         |     | long long (package 2)                                                    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* printf, fprintf, and sprintf implementation for qclib.
@@ -570,7 +574,8 @@ static void qp_pad(int c, int n)
 
 /* Length modifiers of an integer conversion (C99 7.19.6.1). On 68k int, long, size_t and
    ptrdiff_t have 32 bits; long long and intmax_t have 64 bits and take two argument cells,
-   the high long first. */
+   the high long first. intmax_t and uintmax_t are long long and unsigned long long, so j
+   takes two cells like ll. */
 #define QP_LEN_INT   0                  /* none, l, z, t */
 #define QP_LEN_CHAR  1                  /* hh */
 #define QP_LEN_SHORT 2                  /* h */
