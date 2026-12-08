@@ -5,7 +5,7 @@
  *              handling, stack machine, left-recursion check), compiled by QCC itself. Together
  *              with codegen.tc it is the counterpart of the C++ pair parsec.cpp + codegen.cpp.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.21
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,8 @@
  * 26-07-26| 0.10| Initial version: complete port of parsec.cpp                             | afoe
  * 26-11-29| 0.20| Header layout as in all files, comments and messages in English, English | cla
  *         |     | work-file section names                                                  |
+ * 26-12-08| 0.21| LEXTAB_LEN 2048 as in parsec.cpp (the qcc grammar needs 1250 rows; with  | ada
+ *         |     | 1024 the rest was written behind lexTab), overflow reported in factor()  |
  *---------+-----+--------------------------------------------------------------------------+------
  *
  * Architecture: a file of its own, SEPARATE from codegen.tc (not appended) -- as in the C++
@@ -74,7 +76,7 @@ extern void exit(int code);
 
 /* Constants of the original (see src/parsec.cpp) -- used as literals:
      IDENT_LEN=32 (buffer 33)   FILENAME_LEN=64   IDENTLIST_MAX=1024
-     LEXTAB_LEN=1024            MAX_RULES=512     MAX_EDGES=2048
+     LEXTAB_LEN=2048            MAX_RULES=512     MAX_EDGES=2048
      MAX_RULE_NAMES=512         MAX_TESTS=256     TEST_INPUT_LEN=256
      WORKFILE_LINE=512          USER_CODE_LEN=1048576
      LEXER_CFG_LEN=4096         CGEN_CFG_LEN=4096 LINESTACK_MAX=1024
@@ -151,7 +153,7 @@ int rawEbnfLen;
 char lst[8192];
 
 /* parser table (core of the whole code generation) */
-struct TabEntry lexTab[1024];		/* LEXTAB_LEN */
+struct TabEntry lexTab[2048];		/* LEXTAB_LEN (1024 -> 2048 on 2026-12-08, as in parsec.cpp) */
 
 /* rule address resolution */
 struct RuleSym ruleSymbols[512];	/* MAX_RULES (raised from 256 on 2026-09-16) */
@@ -176,7 +178,7 @@ int leftRecursionFound;
 /* "visited" of rebuildFirstEdgesFromTable(): a local STATIC int[LEXTAB_LEN]
    in the original (pure scratch memory, cleared completely on every call, no
    real persistence needed). Global here, like dfsColor above. */
-int rebuildVisited[1024];		/* LEXTAB_LEN */
+int rebuildVisited[2048];		/* LEXTAB_LEN */
 
 /* Hand parser of loadWorkfileAsGrammar() (see PART 4): current position in
    the line being parsed. Deliberately GLOBAL instead of an int* output
@@ -210,8 +212,8 @@ int cgenCfgLen;
    (char[LEXTAB_LEN][IDENT_LEN+1] and char[LEXTAB_LEN][4]) -- global FLAT 1D
    arrays here, like ruleNameListFlat. Needed anyway because tsSymbolIndexOf
    (PART 4) expects a flat char*. */
-char tsListFlat[33792];		/* LEXTAB_LEN * (IDENT_LEN+1) = 1024*33 */
-char tsModeFlat[4096];		/* LEXTAB_LEN * 4 = 1024*4 */
+char tsListFlat[67584];		/* LEXTAB_LEN * (IDENT_LEN+1) = 2048*33 */
+char tsModeFlat[8192];		/* LEXTAB_LEN * 4 = 2048*4 */
 
 /* lineStack (for expression()/term(), see push/pop) */
 int lineStack[1024];			/* LINESTACK_MAX */
@@ -1056,7 +1058,7 @@ void writeWorkfile(void* fp) {
 	i = 0;
 	while (i < aktTabIndex) {
 		if ((strcmp(lexTab[i].mode, "TS") == 0 || strcmp(lexTab[i].mode, "RNG") == 0)
-			&& tsSymbolIndexOf(tsListFlat, tsCnt, lexTab[i].TS) < 0 && tsCnt < 1024) {
+			&& tsSymbolIndexOf(tsListFlat, tsCnt, lexTab[i].TS) < 0 && tsCnt < 2048) {
 			tcCopyBounded(&tsListFlat[tsCnt * 33], lexTab[i].TS, 32);
 			tcCopyBounded(&tsModeFlat[tsCnt * 4], lexTab[i].mode, 3);
 			tsCnt = tsCnt + 1;
@@ -1359,7 +1361,7 @@ int loadWorkfileAsGrammar(char* path) {
 				rawEbnfBuf[rawEbnfLen] = 0;
 			}
 		} else if (blk == 2) {
-			if (line[0] != 35 && line[0] != 0 && aktTabIndex < 1024) {		/* '#' / EOS / LEXTAB_LEN */
+			if (line[0] != 35 && line[0] != 0 && aktTabIndex < 2048) {		/* '#' / EOS / LEXTAB_LEN */
 				wfParsePos = 0;
 				nr = wfParseInt(line);
 				tA = wfParseInt(line);
@@ -1944,6 +1946,13 @@ void literal() {
  * Return:      void                                  no return
  *-------------------------------------------------------------------------------------------------*/
 void factor() {
+	/* Every identifier and literal takes one table row. Without this check a grammar with more
+	   rows than LEXTAB_LEN wrote behind lexTab: the rules from there on were "undefined" and
+	   the code generation faulted on the 68030 (2026-12-08, as in parsec.cpp). */
+	if (aktTabIndex >= 2048 - 2) {		/* LEXTAB_LEN - 2 */
+		printf("ERROR: grammar too large, more than %d parser table rows (LEXTAB_LEN)\r", 2048 - 2);
+		exit(1);
+	}
 	switch (aktToken) {
 	case 138:		/* TOKEN_IDENT */
 		ident();
