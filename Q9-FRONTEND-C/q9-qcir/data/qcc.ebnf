@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.68
+ * Version:     0.69
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -69,6 +69,8 @@
  * 26-12-07| 0.67| C99 compound literals ((type){ ... }) and address-of &(type){ ... }   | gud
  * 26-12-08| 0.68| C99 unsigned long long ('Q'); optional int after short/long/long long;   | ada
  *         |     | signed/unsigned long long                                                |
+ * 26-12-08| 0.69| C99 initializers: constant expressions, address constants, arrays of     | ada
+ *         |     | structures, GINITADDRAT; enums: trailing comma, no tag, constant values  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -224,9 +226,12 @@ ellipsisTok     = "..." .
 /* EXPLICIT VALUES (C89 3.5.2.2): "enum E { A = 5, B };" -- B is then 6.
    The constants themselves are evaluated from the RAW TEXT as before
    (tc_enumdecl); the grammar only has to be able to read the form. */
-enumDecl  = "enum" ident "{" enumItem { "," enumItem } "}" ";" .
+/* C99 6.7.2.2: a comma may follow the last enumerator; its value is an integer constant
+   expression (tcParseEnumBody evaluates it from the raw text). The tag is optional
+   (KNOWN_BUGS 13): "enum { A, B };" only defines the constants. */
+enumDecl  = "enum" [ ident ] "{" enumItem { "," enumItem } [ "," ] "}" ";" .
 enumItem  = ident [ "=" enumValue ] .
-enumValue = globalNeg | globalNumber .
+enumValue = ceCond .
 
 structDecl  = "struct" structName structTail .
 /* SEPARATE FORWARD DECLARATION (2026-09-16): "struct N;" without a body
@@ -348,7 +353,7 @@ typedefType = anonStructType | anonUnionType | anonEnumType | type .
    struct, is PARSED AND DISCARDED (enumTagName has no action): the typedef
    target name serves as the internal name. An enum is an int in QCC; the
    action sets the type accordingly and enters the constants. */
-anonEnumType = "enum" [ enumTagName ] anonEnumOpen enumItem { "," enumItem } "}" .
+anonEnumType = "enum" [ enumTagName ] anonEnumOpen enumItem { "," enumItem } [ "," ] "}" .
 enumTagName  = ident .
 anonEnumOpen = "{" .
 /* Optional struct tag in a typedef ("typedef struct TCType { ... }
@@ -425,7 +430,12 @@ staticKw  = "static" .
    produce unused garbage. tc_globalend recognizes/decodes the literal
    itself by scanning the raw text (see there), just as for
    globalNumber/globalBool. */
-globalInit = globalValue | initList | globalStringInit | globalAddrInit .
+/* Since 2026-12-08 an integer constant expression ("1 << 4", "A + 1", 'x', sizeof) is a
+   valid initializer too (C89 3.4); it comes after the floating-point forms, which would
+   otherwise be cut at the dot, and before globalAddrInit, which would take only the first
+   name of "A + 1". */
+globalInit = globalFloatInit | initList | globalStringInit | ceCond | globalAddrInit .
+globalFloatInit = [ "-" ] globalFloat .
 /* Address constant (2026-12-05): "&v", "&t[3]", an array name or a function name as the
    initializer of a global pointer. Read from the raw text by tcGlobalOne, like the other forms;
    supported in LP64 (Q9-ARM64) so far. */
@@ -453,7 +463,7 @@ ceBinOp    = "||" | "&&" | "==" | "!=" | "<=" | ">=" | "<<" | ">>"
            | "|" | "^" | "&" | "<" | ">" | "+" | "-" | "*" | "/" | "%" .
 ceUnary    = { ceUnOp } cePrimary .
 ceUnOp     = "-" | "+" | "~" | "!" .
-cePrimary  = "(" ceCond ")" | ceSizeof | globalNumber | ident .
+cePrimary  = "(" ceCond ")" | ceSizeof | caseChar | globalNumber | ident .
 ceSizeof   = "sizeof" "(" ceTypeWord { ceTypeWord } { "*" } ")" .
 ceTypeWord = ident .
 /* HEX, SUFFIXES AND FLOATING POINT IN THE GLOBAL INITIALIZER
@@ -779,7 +789,12 @@ initFieldDesig = "." ident "=" .
    it. The list is evaluated as RAW TEXT anyway (tcInitList); the grammar
    only has to be able to read the form. The row length is taken into
    account there, and too deep a nesting is reported. */
-initValue = initFloat | initNumber | initNeg | initBool | initString | initList .
+/* Since 2026-12-08 every integer constant expression and an address constant ("&v",
+   "&t[2]", an array or a function name) may stand in a list (C89 3.5.7); tcInitList
+   evaluates the raw text. */
+initValue = initFloat | initNegFloat | initString | initList | initAddrOf | ceCond .
+initNegFloat = "-" initFloat .
+initAddrOf = "&" ident [ "[" constSize "]" ] .
 initString = "\042" { character } "\042" .
 initBool  = "true" | "false" .
 initNeg   = "-" ( initFloat | initNumber ) .

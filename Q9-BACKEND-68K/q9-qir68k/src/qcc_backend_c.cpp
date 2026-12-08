@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.76
+ * Version:     0.77
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -56,6 +56,8 @@
  *         |     | also covers LOADF/STOREF/LOADGF/STOREGF/FROUND and tag "f"               |
  * 26-12-08| 0.76| unsigned long long: QUDIV/QUMOD (tc_udiv_u64), QUSHR, QCMPU*, U2Q, UQ2D, | ada
  *         |     | D2UQ; D2Q over the full 64-bit range (16-bit pieces, emitD2QSplit)       |
+ * 26-12-08| 0.77| GINITADDR with a byte offset and function targets; GINITADDRAT (pointer  | ada
+ *         |     | fields in structure byte blocks, emitted as dc.b/dc.l in the vsect)      |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -212,8 +214,10 @@ typedef struct {
    Globals with such an initializer therefore move into the vsect. */
 #define MAX_INITADDR    4096
 static int initAddrGidx[MAX_INITADDR];
-static int initAddrIdx[MAX_INITADDR];
-static char* initAddrSym[MAX_INITADDR];
+static int initAddrIdx[MAX_INITADDR];   /* slot (GINITADDR) or byte offset (GINITADDRAT) */
+static char* initAddrSym[MAX_INITADDR]; /* target: a global or a function (2026-12-08) */
+static int initAddrAdd[MAX_INITADDR];   /* byte offset into the target ("&t[2]") */
+static int initAddrAt[MAX_INITADDR];    /* 1: GINITADDRAT, initAddrIdx is a byte offset */
 static int initAddrCount;
 
 /* Instructions are retained in blocks for the metadata pass or one function.
@@ -1234,13 +1238,20 @@ static void collectGlobals(void) {
 	for (i = 0; i < GLOBAL_HASH_SIZE; i++) globalHash[i] = 0;
 	for (i = 0; i < irCount; i++) {
 		Instr* insP = irAt(i);
-		if (strcmp(insP->op, "GINITADDR") == 0) {
+		if (strcmp(insP->op, "GINITADDR") == 0 || strcmp(insP->op, "GINITADDRAT") == 0) {
+			/* GINITADDR <name> <slot> <target> [<offset>]: the slot of a pointer array or a
+			   pointer; GINITADDRAT <name> <byte offset> <target> [<offset>]: a pointer field in
+			   the byte block of a structure (2026-12-08). The target is a global or a
+			   function, the optional offset a byte offset into it. */
 			int found = 0;
-			if (insP->argc != 3) fatal("invalid GINITADDR");
+			int at = strcmp(insP->op, "GINITADDRAT") == 0;
+			if (insP->argc != 3 && insP->argc != 4) fatal("invalid GINITADDR");
 			gi = findGlobal(insP->args[0]);
 			if (gi >= 0) {
 					idx = number(insP->args[1], insP->line);
-					if (idx < 0 || (globals[gi].isArray && idx >= globals[gi].length))
+					if (at && (globals[gi].elemSize != 1 || idx < 0 || idx + 4 > globals[gi].length))
+						fatal("GINITADDRAT offset outside the object");
+					if (!at && (idx < 0 || (globals[gi].isArray && idx >= globals[gi].length)))
 						fatal("GINITADDR index outside the array");
 					if (initAddrCount >= MAX_INITADDR) fatal("too many GINITADDR");
 					initAddrGidx[initAddrCount] = gi;
@@ -1248,6 +1259,8 @@ static void collectGlobals(void) {
 					initAddrSym[initAddrCount] = (char*)malloc(strlen(insP->args[2]) + 1);
 					if (!initAddrSym[initAddrCount]) fatal("out of memory for initializer");
 					strcpy(initAddrSym[initAddrCount], insP->args[2]);
+					initAddrAdd[initAddrCount] = insP->argc == 4 ? number(insP->args[3], insP->line) : 0;
+					initAddrAt[initAddrCount] = at;
 					initAddrCount++;
 					globals[gi].hasInitAddr = 1;
 					found = 1;
@@ -1523,7 +1536,7 @@ static void collectFunctions(void) {
 	for (i = 0; i < irCount; i++) {
 		Instr* insP = irAt(i);
 		if (strcmp(insP->op, "Q9SRC") == 0) continue;
-		if (strcmp(insP->op, "GLOBAL") == 0 || strcmp(insP->op, "GARRAY") == 0 || strcmp(insP->op, "GINIT") == 0 || strcmp(insP->op, "GINITD") == 0 || strcmp(insP->op, "GINITF") == 0 || strcmp(insP->op, "GINITQ") == 0 || strcmp(insP->op, "GINITAT") == 0 || strcmp(insP->op, "GINITADDR") == 0) {
+		if (strcmp(insP->op, "GLOBAL") == 0 || strcmp(insP->op, "GARRAY") == 0 || strcmp(insP->op, "GINIT") == 0 || strcmp(insP->op, "GINITD") == 0 || strcmp(insP->op, "GINITF") == 0 || strcmp(insP->op, "GINITQ") == 0 || strcmp(insP->op, "GINITAT") == 0 || strcmp(insP->op, "GINITADDR") == 0 || strcmp(insP->op, "GINITADDRAT") == 0) {
 			/* Allowed before the first function (true globals), inside an open
 			   function (static locals), and between functions since 2026-08-10.
 			   C permits declarations and functions to be mixed freely; collectGlobals
@@ -2837,6 +2850,31 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    emitInitAddrValue
+ * Description: Emit the "dc.l" of an address initializer (GINITADDR, GINITADDRAT): the assembler
+ *              name of the target global or function, plus the byte offset. The loader relocates
+ *              it through the initialized-reference table of the module.
+ * Parameter:   FILE* out                             output file
+ *              int ai                                index into the initAddr tables
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitInitAddrValue(FILE* out, int ai) {
+	/* The IR carries the RAW name of the target ("__str0", "v", "add"); in the assembler it
+	   is called like every global or function, with prefix and possibly module suffix --
+	   otherwise the pointer points to a symbol that does not exist. */
+	char tAsmName[NAME_LEN + 40];
+	int tgt = findGlobal(initAddrSym[ai]);
+	if (tgt >= 0) mangledName(tAsmName, "tc_g_", globals[tgt].name, globals[tgt].isStatic);
+	else {
+		int fi = findFunction(initAddrSym[ai]);
+		if (fi < 0) fatal("GINITADDR refers to an unknown global variable or function");
+		mangledName(tAsmName, FUNC_PREFIX, initAddrSym[ai], funcs[fi].isStatic);
+	}
+	if (initAddrAdd[ai] != 0) fprintf(out, "\tdc.l\t%s+%d\n", tAsmName, initAddrAdd[ai]);
+	else fprintf(out, "\tdc.l\t%s\n", tAsmName);
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    emitIR
  * Description: Translate the whole IR into 68k assembly: module header, tables, runtime core,
  *              functions and data sections.
@@ -3742,7 +3780,7 @@ static void emitIR(FILE* out) {
 			} else if (strcmp(op, "PRINTC") == 0) {
 				fputs("\tmove.l\t(a7)+,d0\n", out);
 				emitCall(out, "tc_putchar", helperTableOffset("tc_putchar"), &serial, psectName);
-			} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 || strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITF") == 0 || strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 || strcmp(op, "GINITADDR") == 0) {
+			} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 || strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITF") == 0 || strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 || strcmp(op, "GINITADDR") == 0 || strcmp(op, "GINITADDRAT") == 0) {
 				/* Static local variable: already processed by collectGlobals() (its address
 				   and initial value are emitted in the DATA/BSS section); this point in the
 				   function body is a pure no-op with no runtime action.
@@ -3872,22 +3910,32 @@ static void emitIR(FILE* out) {
 				emitAlign(out);
 				mangledName(gAsmName2, "tc_g_", g->name, g->isStatic);
 				fprintf(out, "%s:\n", gAsmName2);
+				if (g->isArray && g->elemSize == 1) {
+					/* Byte block of a structure (GINITAT bytes) with pointer fields
+					   (GINITADDRAT): bytes as dc.b, each pointer field as dc.l at its offset.
+					   Pointer fields lie on even offsets, so no alignment is inserted. */
+					int b = 0;
+					while (b < g->length) {
+						int hit = -1;
+						for (ai = 0; ai < initAddrCount; ai++) {
+							if (initAddrGidx[ai] == gi && initAddrAt[ai] && initAddrIdx[ai] == b) { hit = ai; break; }
+						}
+						if (hit >= 0) {
+							emitInitAddrValue(out, hit);
+							b += 4;
+						} else {
+							fprintf(out, "\tdc.b\t%d\n", (g->init && b < g->initLen) ? (g->init[b] & 255) : 0);
+							b++;
+						}
+					}
+					continue;
+				}
 				for (slot = 0; slot < (g->isArray ? g->length : 1); slot++) {
-					const char* sym = 0;
+					int hit = -1;
 					for (ai = 0; ai < initAddrCount; ai++) {
-						if (initAddrGidx[ai] == gi && initAddrIdx[ai] == slot) { sym = initAddrSym[ai]; break; }
+						if (initAddrGidx[ai] == gi && !initAddrAt[ai] && initAddrIdx[ai] == slot) { hit = ai; break; }
 					}
-					if (sym) {
-						/* The IR carries the RAW name of the target ("__str0");
-						   in the assembler it is called like every global, with
-						   prefix and possibly module suffix -- otherwise the
-						   pointer points to a symbol that does not exist. */
-						int tgt = findGlobal(sym);
-						char tAsmName[NAME_LEN + 40];
-						if (tgt < 0) fatal("GINITADDR refers to an unknown global variable");
-						mangledName(tAsmName, "tc_g_", globals[tgt].name, globals[tgt].isStatic);
-						fprintf(out, "\tdc.l\t%s\n", tAsmName);
-					}
+					if (hit >= 0) emitInitAddrValue(out, hit);
 					else if (g->init && slot < g->initLen) fprintf(out, "\tdc.l\t%d\n", g->init[slot]);
 					else fputs("\tdc.l\t0\n", out);
 				}

@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.41
+# Version:     0.42
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -27,6 +27,8 @@
 # 26-12-07| 0.40| C99 compound literals ((type){ ... }) and &(type){ ... } smoke cases    | gud
 # 26-12-08| 0.41| unsigned long long, optional int after short/long, CALLEXT width 8 for   | ada
 #         |     | long long (smoke cases)                                                  |
+# 26-12-08| 0.42| package 3 smoke cases: enums, constant and address initializers, arrays of| ada
+#         |     | structures with GINITADDRAT; string in a global struct now accepted      |
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -167,8 +169,9 @@ test: $(TARGET)
 	@grep -q '^GINITAT gi 0+1P i 42$$' $(BUILD)/struct-desig-init.ir
 	@grep -q '^PUSHADDR G __str0$$' $(BUILD)/struct-desig-init.ir
 	@grep -q '^OK$$' $(BUILD)/struct-desig-init.ir
-	@if $(TARGET) 'struct Item { const char *name; int val; }; struct Item gi = { .name = "ok", .val = 42 }; int main(){ return gi.val; }' > $(BUILD)/struct-desig-gstr.ir 2> $(BUILD)/struct-desig-gstr.err; then exit 1; fi
-	@grep -q '^SEMERR$$' $(BUILD)/struct-desig-gstr.ir
+	@$(TARGET) 'struct Item { const char *name; int val; }; struct Item gi = { .name = "ok", .val = 42 }; int main(){ return gi.val; }' > $(BUILD)/struct-desig-gstr.ir
+	@grep -q '^GINITADDRAT gi 0 __str0$$' $(BUILD)/struct-desig-gstr.ir
+	@grep -q '^OK$$' $(BUILD)/struct-desig-gstr.ir
 	@if $(TARGET) 'struct P { int x; int y; }; int main(){ struct P p = { .nope = 1 }; return p.x; }' > $(BUILD)/struct-desig-unk.ir 2> $(BUILD)/struct-desig-unk.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/struct-desig-unk.ir
 	@if $(TARGET) 'int main(){ int a[2] = { .x = 1 }; return a[0]; }' > $(BUILD)/struct-desig-arr.ir 2> $(BUILD)/struct-desig-arr.err; then exit 1; fi
@@ -205,6 +208,24 @@ test: $(TARGET)
 	@grep -q '^OK$$' $(BUILD)/int-words.ir
 	@$(TARGET) 'extern int printf(const char *, ...); long long v; int main(){ printf("%lld", v); return 0; }' > $(BUILD)/callext-ll.ir
 	@grep -q '^CALLEXT printf 2 1 48$$' $(BUILD)/callext-ll.ir
+	@$(TARGET) 'enum E { A = 1 << 3, B, C = A + 0x10, }; enum { P0, P1, }; int x = C * 2; int f[3] = { 1 | 2, sizeof(int), P1 }; int main(){ return B; }' > $(BUILD)/enum-const.ir
+	@grep -q '^GLOBAL x 48 i 0$$' $(BUILD)/enum-const.ir
+	@grep -q '^GINIT f 0 3$$' $(BUILD)/enum-const.ir
+	@grep -q '^GINIT f 1 4$$' $(BUILD)/enum-const.ir
+	@grep -q '^GINIT f 2 1$$' $(BUILD)/enum-const.ir
+	@grep -q '^PUSH 9$$' $(BUILD)/enum-const.ir
+	@$(TARGET) 'int v; int arr[3]; int *t[2] = { &v, &arr[2] }; int *pe = &arr[1]; int tw(int a){ return a; } typedef int (*FN)(int); FN fs = tw; int main(){ return 0; }' > $(BUILD)/addr-const.ir
+	@grep -q '^GINITADDR t 0 v$$' $(BUILD)/addr-const.ir
+	@grep -q '^GINITADDR t 1 arr 8$$' $(BUILD)/addr-const.ir
+	@grep -q '^GINITADDR pe 0 arr 4$$' $(BUILD)/addr-const.ir
+	@grep -q '^GINITADDR fs 0 tw$$' $(BUILD)/addr-const.ir
+	@$(TARGET) 'typedef struct { const char *n; int f; } P; int g; struct R { int *p; int k; }; P t[] = { { "a", 1 }, [2] = { .f = 3 } }; struct R r[1] = { { &g, 5 } }; struct Q { int a; int b; }; struct Q fl[2] = { 1, 2, 3, 4 }; int main(){ return t[0].f; }' > $(BUILD)/struct-array.ir
+	@grep -q '^GARRAY t c 12+3P 0$$' $(BUILD)/struct-array.ir
+	@grep -q '^GINITADDRAT t 0 __str0$$' $(BUILD)/struct-array.ir
+	@grep -q '^GINITAT t 8+3P i 3$$' $(BUILD)/struct-array.ir
+	@grep -q '^GINITADDRAT r 0 g$$' $(BUILD)/struct-array.ir
+	@grep -q '^GINITAT fl 12 i 4$$' $(BUILD)/struct-array.ir
+	@grep -q '^OK$$' $(BUILD)/struct-array.ir
 	@if $(TARGET) 'int main(){ int *p = (int[]){ }; return p[0]; }' > $(BUILD)/clit-empty.ir 2> $(BUILD)/clit-empty.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/clit-empty.ir
 	@echo 'qcir smoke test: OK'

@@ -4,7 +4,7 @@
 #
 # Description: Interpret Q9 stack IR for compiler and optimizer tests.
 # Owner:       Q9-Forge
-# Version:     0.14
+# Version:     0.15
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -20,6 +20,7 @@
 # 26-12-05| 0.13| float as a 4-byte type: tag f rounds to single precision, LOADF/STOREF,  | cla
 #         |     | LOADGF/STOREGF, GINITF, FROUND                                           |
 # 26-12-08| 0.14| unsigned long long: QUDIV, QUMOD, QUSHR, QCMPU*, U2Q(UNDER), UQ2D, D2UQ     | ada
+# 26-12-08| 0.15| GINITADDR with a function target and a byte offset; GINITADDRAT          | ada
 #---------+-----+--------------------------------------------------------------------------+------
 import re
 import struct
@@ -289,6 +290,14 @@ def run(prog):
     func_meta = {}
     label_at = {}
     globals_ = {}
+
+    def init_address(target, addend):
+        # Address constant of an initializer: a global (Pointer keeps byte offsets) or a
+        # function.
+        if target in globals_:
+            return Pointer(globals_[target], addend)
+        return FnRef(target)
+
     for i, (op, args) in enumerate(prog):
         if op == "GLOBAL":
             globals_[args[0]] = [int(args[1]) if len(args) >= 2 else 0]
@@ -317,8 +326,12 @@ def run(prog):
             qlo = int(args[3]) & 0xffffffff
             globals_[args[0]][int(args[1])] = s64((qhi << 32) | qlo)
         elif op == "GINITADDR":
-            # A global address initializer becomes a pointer to another VM block.
-            globals_[args[0]][int(args[1])] = Pointer(globals_[args[2]])
+            # A global address initializer becomes a pointer to another VM block or a
+            # function; an optional fourth operand is a byte offset into the target.
+            globals_[args[0]][int(args[1])] = init_address(args[2], int(args[3]) if len(args) >= 4 else 0)
+        elif op == "GINITADDRAT":
+            # Pointer field of a global structure at a byte offset (cells as for GINITAT).
+            globals_[args[0]][int(args[1]) // type_size("p")] = init_address(args[2], int(args[3]) if len(args) >= 4 else 0)
         elif op == "FUNC":
             func_start[args[0]] = i + 1
             # Record the named parameter count and variadic flag for calls.
@@ -703,7 +716,7 @@ def run(prog):
                 if a.block is not b.block: raise RuntimeError("qccvm: comparison of unrelated pointers")
                 result = a.offset < b.offset if op == "PCMPLT" else a.offset <= b.offset if op == "PCMPLE" else a.offset > b.offset if op == "PCMPGT" else a.offset >= b.offset
             opstack.append(1 if result else 0); ip += 1
-        elif op == "GLOBAL" or op == "GARRAY" or op == "GINIT" or op == "GINITD" or op == "GINITF" or op == "GINITQ" or op == "GINITAT" or op == "GINITADDR" or op == "LABEL" or op == "FUNC" or op == "ENDFUNC":
+        elif op == "GLOBAL" or op == "GARRAY" or op == "GINIT" or op == "GINITD" or op == "GINITF" or op == "GINITQ" or op == "GINITAT" or op == "GINITADDR" or op == "GINITADDRAT" or op == "LABEL" or op == "FUNC" or op == "ENDFUNC":
             ip += 1
         elif op == "JMP":
             ip = label_at[args[0]]

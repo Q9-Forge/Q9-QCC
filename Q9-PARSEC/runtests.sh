@@ -7,7 +7,7 @@
 #              and ARM64 backends, multi-file translation, the self-hosted QCC port of the
 #              generator and #DEFMODUL.
 # Owner:       afoe / cla
-# Version:     0.58
+# Version:     0.59
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -43,6 +43,8 @@
 # 26-12-07| 0.56| C99 for-init declaration syntax and loop scope                          | lucy
 # 26-12-07| 0.57| C99 flexible array member layout, access and diagnostics                | lucy
 # 26-12-08| 0.58| unsigned long long and optional int after short/long through qccvm       | ada
+# 26-12-08| 0.59| package 3: enums, constant-expression and address initializers, arrays of| ada
+#         |     | structures; string literal in a global struct initializer now accepted   |
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -2438,8 +2440,15 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 		tc_check 'struct P { int x; int y; }; int main(){ struct P q = { .x = 1, .x = 9 }; putint(q.x); putint(q.y); }' '9\n0'
 		tc_check 'struct Item { const char *name; int val; }; struct Item g = { .val = 42, }; int main(){ putint(g.name == 0); putint(g.val); }' '1\n42'
 		tc_check 'struct Item { const char *name; int val; }; int main(){ struct Item it = { .val = 42, .name = "ok", }; const char *s = it.name; putint(it.val); putint(s[0]); putint(s[1]); }' '42\n111\n107'
-		if build/qcc_p 'struct Item { const char *name; int val; }; struct Item g = { .name = "ok", .val = 42 }; int main(){ return g.val; }' 2>&1 | grep -q '^SEMERR$'; then :
-		else echo "FAIL  qcc: string literal in global struct initializer not reported"; tcfail=1; fail=1; fi
+		# A string literal in a global struct initializer becomes GINITADDRAT (2026-12-08).
+		tc_check 'struct Item { const char *name; int val; }; struct Item g = { .name = "ok", .val = 42 }; int main(){ putint(g.val); putint(g.name[1]); }' '42\n107'
+		# Package 3 of the C99 work (2026-12-08): enumerations with a trailing comma, without a
+		# tag and with constant expressions; constant expressions and address constants as
+		# initializers; arrays of structures (KNOWN_BUGS 13, 16, 17, 34).
+		tc_check 'enum E { A = 1 << 3, B, C = A + 0x10, D = '"'"'x'"'"', }; enum { P0, P1, P2, }; int main(){ putint(A); putint(B); putint(C); putint(D); putint(P2); }' '8\n9\n24\n120\n2'
+		tc_check 'int x = 1 << 4; int y = -3 * 2; char c = '"'"'A'"'"' + 1; int f[4] = { 0, 1 | 2, 3 * 4, sizeof(int) }; int main(){ putint(x); putint(y); putint(c); putint(f[1]); putint(f[2]); putint(f[3]); }' '16\n-6\n66\n3\n12\n4'
+		tc_check 'int v; int w; int arr[3]; int *t[3] = { &v, &w, &arr[2] }; int *pe = &arr[1]; int tw(int a){ return a * 2; } typedef int (*FN)(int); FN ft[1] = { tw }; FN fs = tw; int main(){ v = 5; w = 6; arr[1] = 7; arr[2] = 8; putint(*t[0]); putint(*t[1]); putint(*t[2]); putint(*pe); putint(ft[0](3)); putint(fs(4)); }' '5\n6\n8\n7\n6\n8'
+		tc_check 'struct Q { int a; int b; }; struct Q q[3] = { { 1, 2 }, [2] = { .b = 9 } }; struct Q fl[2] = { 3, 4, 5, 6 }; int main(){ putint(q[0].b); putint(q[2].a); putint(q[2].b); putint(fl[1].a); putint(fl[1].b); }' '2\n0\n9\n5\n6'
 		if build/qcc_p 'struct P { int x; int y; }; int main(){ struct P p = { .nope = 1 }; return p.x; }' 2>&1 | grep -q '^SEMERR$'; then :
 		else echo "FAIL  qcc: unknown field designator not reported"; tcfail=1; fail=1; fi
 		if build/qcc_p 'int main(){ int a[2] = { .x = 1 }; return a[0]; }' 2>&1 | grep -q '^SEMERR$'; then :

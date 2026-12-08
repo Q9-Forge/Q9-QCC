@@ -20,9 +20,6 @@ deshalb bleiben diese Einträge **still**.
 | 10 | Member-Zugriff auf einen geklammerten Cast | `((struct S *) p)->a` | `FAIL` | **still** |
 | 11 | `sizeof` mit nicht konstantem Index | `sizeof(p[i++])` | Meldung „unknown function 'sizeof'“ | gemeldet |
 | 12 | Statische lokale Variable, deren Initialisierer mit einer Konstanten beginnt | `static int x = 5 + 3;` in einer Funktion | `FAIL` (die Zahl allein passt auf die Konstanten-Alternative, die nicht zurücksetzt) | **still** |
-| 13 | Aufzählung ohne Namen | `enum { E = 3 };` | `FAIL` | **still** |
-| 16 | Initialisierungsliste für ein Array aus Strukturen | `typedef struct { const char *n; int f; } P; static const P t[] = { {"a", 1}, {"b", 2} };` | Meldung „nested initializer list is not supported for this array in this version“; auch eine flache Liste `{ "a", 1, "b", 2 }` wird abgelehnt | gemeldet |
-| 17 | Ausdruck mit Operator in einer Array-Initialisierung | `static const int f[] = { 0, 1 \| 2 };` | `FAIL`; einfache Zahlen gehen (`{ 0, 3 }`) | **still** |
 | 18 | `offsetof` | `offsetof(struct S, m)` | fehlt in `stddef.h`; die übliche Definition `((size_t)&((T *)0)->m)` scheitert an 10 | gemeldet |
 | 19 | Zweidimensionales Array als Parameter | `void f(char b[8][32]) { g(b[i]); }` | `b[i]` hat den Typ `char` statt `char *` („argument expects char*, got char“) | gemeldet |
 | 21 | `const` in einem Typnamen | `sizeof(const char *)`, `sizeof(const char)` | `FAIL`; `sizeof(char *)` geht | **still** |
@@ -31,7 +28,6 @@ deshalb bleiben diese Einträge **still**.
 | 29 | Member eines indizierten Members über einen Zeiger | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | Meldung „chained member access is not supported in this form“; `&a[i].m[k]` endet mit `FAIL` | gemeldet |
 | 31 | Zeiger-Cast nach `long long` | `(long long)p` | 68k/x86: Meldung „cannot cast a pointer to long long“; Umweg `memcpy(&v, &p, sizeof(p))`. Auf Q9-ARM64 behoben (LP64, P2Q/Q2P) | gemeldet |
 | 32 | `long long`- und `double`-Parameter und -Ergebnisse laufen über globale Variablen | `static int f(long long v)` in zwei Objektdateien eines Programms | nur noch 68k/x86 (Q9-ARM64 übergibt sie seit LP64 als Wert): doppeltes globales Symbol `__llArg_0` (auch `__dblArg_N`, `__llRet`); die Globals machen solche Funktionen außerdem nicht wiedereintrittsfähig. Umweg: Zeiger übergeben | gemeldet |
-| 34 | Adresskonstante in einer Initialisierung | `int *p = &v;`, `int *q = &t[1];`, `int *r = t;`, `fnptr f = add;` | Q9-ARM64: für einen einzelnen globalen Zeiger seit 05.12.2026 unterstützt; in Feld- und Struktur-Initialisierungen noch offen. 68k/x86: Meldung „address constant in an initializer is only supported on Q9-ARM64 in this version“ | gemeldet |
 | 37 | Zeiger-Feld doppelt indiziert | `const char *u[2] = {"a", "b"}; u[1][0]` | Meldung „array is not two-dimensional“; Umweg `const char *v = u[1]; v[0]` | gemeldet |
 
 ## Hinweise
@@ -64,9 +60,7 @@ Arrays statt der CPU-Tabelle (16, 17), `sizeof(ArenaChunk)` statt `offsetof` (18
 flacher Argumentpuffer (19), die zwei 32-Bit-Hälften direkt ausgegeben (20),
 `sizeof(char *)` (21), `memcpy` für Strukturzuweisungen (22), das typedef nach der Struktur
 (23) und `(char *)`-Casts für `free`/`realloc` (26). Jede Umgehung trägt einen Kommentar mit
-ihrer Nummer; sie wird entfernt, sobald der Eintrag behoben ist. Plan für 16 und 17: die
-Initialisierungsdaten feldweise anlegen (Auffüllbytes, Zeiger in Zielgröße: 4 Byte auf 68k
-und x86, 8 Byte auf ARM64) und konstante Ausdrücke in Initialisierungen auswerten.
+ihrer Nummer; sie wird entfernt, sobald der Eintrag behoben ist. 16 und 17 sind seit 08.12.2026 behoben (siehe „Behoben“).
 
 **20, 28, 29 in qrarm64 und qlarm64.** Beide Werkzeuge halten 64-Bit-Werte in `int64_t` mit
 den Hilfen in `Q9-BACKEND-ARM64/include/q9_rof64.h` (`I64_LOW32`, `I64_SHR1`, `U32_TO_I64`, …),
@@ -80,6 +74,20 @@ Umgehung: `memcpy(&a[i], &s, sizeof(s))`. Testfall mit erwarteter Ausgabe:
 des Namens.
 
 ## Behoben
+
+- **13, 16, 17, 34 Initialisierer und Aufzählungen** (08.12.2026, Zweig
+  `feature/qcc-c99-pkg3-init`, Paket 3 der C99-Arbeiten): `enum { A, B, };` (ohne Namen, mit
+  Endkomma) und Aufzählungswerte als ganzzahlige Konstantenausdrücke (`1 << 3`, `A + 1`, `'x'`,
+  `sizeof`) (13); globale Arrays von Strukturen mit verschachtelten Listen, `[i] = { .. }`-
+  Designatoren und flachen Listen (16); ganzzahlige Konstantenausdrücke als Initialisierer von
+  Globalen, Listenelementen und statischen lokalen Listen (17); Adresskonstanten `&v`, `&t[i]`,
+  Array- und Funktionsnamen für Zeiger, Zeiger-Arrays und Zeigerfelder von Strukturen auf 68k und
+  ARM64 (34). String-Literale und Adressen in Strukturfeldern nutzen den neuen IR-Befehl
+  `GINITADDRAT`; qir68k schreibt solche Blöcke mit `dc.b`/`dc.l` in die initialisierte vsect,
+  qrarm64 versteht `.quad sym+N`. Offen: das x86-Backend (keine Daten-Initialisierer dieser Art),
+  Struktur- und Array-Felder innerhalb einer Initialisiererliste, KNOWN_BUGS 12 (statische lokale
+  Variable mit Ausdruck). Tests: `Q9-QCLIB/68k/tests/c99init.c` (68030-Emulator und ARM64-QEMU,
+  identisch zum Host-Compiler), qcir-Smoke-Fälle, qccvm-Fälle in `runtests.sh`.
 
 - **20, 38, 39 `unsigned long long`, `long long`-Argumente externer Aufrufe, vorzeichenlose
   Erweiterung** (08.12.2026, Zweig `feature/qcc-c99-pkg2-ull`, Paket 2 der C99-Arbeiten):

@@ -184,6 +184,17 @@ it the model is ILP32 and the IR is exactly as described above (68k, x86). In LP
   `__vr_top`, `__gr_offs`, `__vr_offs`). `VASTART` fills it, `VAARG` reads integers and pointers
   from the saved x registers, doubles (tag `d`) from the saved q registers, then from the stack.
 
+## Initialized data (address constants, structures)
+
+| Opcode | Description |
+|---|---|
+| `GINITAT <name> <byteoffset> <tag> <value>` | scalar field of a global structure (or of an element of an array of structures) at a byte offset; the backend lays the value out in its byte order |
+| `GINITADDR <name> <idx> <target> [<offset>]` | slot `idx` of a pointer array or a single pointer holds the address of `target`, a global or a function, plus a byte offset (`&t[2]`, since 2026-12-08 on 68k as well) |
+| `GINITADDRAT <name> <byteoffset> <target> [<offset>]` | pointer field in the byte block of a global structure (or an array of structures): a string literal (`__strN`), `&v`, an array or a function name (since 2026-12-08; 68k, ARM64, qccvm) |
+
+Byte offsets may carry a pointer part (`k+nP`). The backend relocates the addresses at load
+time (68k: initialized vsect; ARM64: relocated `.quad`).
+
 ## 64-bit integers (`long long`, `unsigned long long`)
 
 A 64-bit value (tag `q`) takes eight bytes on the IR stack, like a double. `long long` and
