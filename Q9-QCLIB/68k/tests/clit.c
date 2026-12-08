@@ -8,7 +8,7 @@
  *              Usage: bash tests/libc68k.sh tests/clit.c (68k)
  *                     python3 ../arm64/tests/run_qemu.py tests/clit.c (ARM64)
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.12
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,6 +19,7 @@
  * 26-12-08| 0.10| Initial version                                                          | ada
  * 26-12-08| 0.11| 64-bit values: long long, unsigned long long and double from wide        | ada
  *         |     | integer literals                                                         |
+ * 26-12-08| 0.12| Run-time values in the items (expressions, calls, nested literals)       | ada
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -111,6 +112,40 @@ void zeros(void)
 	}
 }
 
+/*-------------------------------------------------------------------------------------------------
+ * Function:    triple
+ * Description: A call inside an item of a compound literal.
+ * Parameter:   int v                                 value
+ * Return:      int                                   3 * v
+ *-------------------------------------------------------------------------------------------------*/
+int triple(int v)
+{
+	return v * 3;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    runtime
+ * Description: Items computed at run time, also in a loop and with a nested literal.
+ * Parameter:   int base                              start value
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+void runtime(int base)
+{
+	struct Inner *in;
+	struct Real *r;
+	int *a;
+	int k;
+
+	for (k = 0; k < 3; k++) {
+		in = &(struct Inner){ .q = base + k, .p = triple(k) };
+		a = (int[]){ k, k * k, [4] = base - k };
+		printf("CASE runtime %d %d %d %d %d %d %d\n", in->p, in->q, a[0], a[1], a[2], a[3], a[4]);
+	}
+	r = &(struct Real){ .v = base / 4.0, .big = (long long)base * 1000000000LL, .tag = triple(base) };
+	printf("CASE runreal %d %d %d %d\n", r->tag, (int)(r->v * 100.0), (int)(r->big >> 32), (int)r->big);
+	printf("CASE runscalar %d %d\n", (int){ base * 7 }, *(int *[]){ &base }[0]);
+}
+
 int main(void)
 {
 	double d;
@@ -181,6 +216,7 @@ int main(void)
 
 	scribble(12345);
 	zeros();
+	runtime(10);
 	printf("CASE done\n");
 	return 0;
 }

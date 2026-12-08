@@ -21,7 +21,6 @@ entries stay **silent**.
 | 26 | `stdlib.h` declares the memory functions without `void *` | `free(p)` with `struct S *p` | message "argument expects char*, got struct S*": `malloc`/`calloc`/`realloc` return `char *`, `free`/`realloc` take `char *` (C89: `void *`) | reported |
 | 29 | Member of an indexed member through a pointer | `o->syms[i].name = x;`, `strcmp(o->syms[i].name, n)`, `&objs[i].syms[k]` | message "chained member access is not supported in this form"; `&a[i].m[k]` ends with `FAIL` | reported |
 | 31 | Pointer cast to `long long` | `(long long)p` | 68k/x86: message "cannot cast a pointer to long long"; workaround `memcpy(&v, &p, sizeof(p))`. Fixed on Q9-ARM64 (LP64, P2Q/Q2P) | reported |
-| 37 | Array of pointers indexed twice | `const char *u[2] = {"a", "b"}; u[1][0]` | message "array is not two-dimensional"; workaround `const char *v = u[1]; v[0]` | reported |
 
 ## Notes
 
@@ -50,6 +49,16 @@ Workaround: `memcpy(&a[i], &s, sizeof(s))`. Reproducer with the expected output:
 the name.
 
 ## Fixed
+
+- **37 and smaller limits** (2026-12-08, branch `feature/qcc-small-limits`): an array of
+  pointers indexed twice, `u[1][0]` (37, reading); floating-point literals with the suffixes
+  `f`/`F` (float, rounded with `FROUND`) and `l`/`L`, and with a leading dot (`.5`); string
+  literals longer than 256 bytes (decoded into growing buffers), also adjacent literals as the
+  initializer of a global; compound literals with run-time values in their items
+  (`(struct S){ .x = i + 1 }`, calls, nested literals); `unsigned int` <-> `double` without a
+  sign (4294967295U used to become -1.0; now `U2Q`/`Q2D` and `D2Q`/`Q2I`). Tests:
+  `Q9-QCLIB/68k/tests/limits.c`, `clit.c` 0.12 (68030 emulator and ARM64 QEMU, identical to the
+  host compiler).
 
 - **32 `long long` and `double` by value** (2026-12-08, branch `feature/qcc-ll-dbl-byvalue`):
   on 68k and x86 these parameters and results no longer go through the global buffers
