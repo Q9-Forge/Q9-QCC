@@ -5,7 +5,7 @@
  *              CRC), after checking that it is fit to be one: layout and relocations of the
  *              target's module profile. Also checks finished modules (--check). Portable C89.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.30
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +18,8 @@
  * 26-12-11| 0.20| ARM64 and RV64 (replace shared_module.py and shared_program.py); header  | cla
  *         |     | options --stack, --tylan, --attrev, --data-bias; --check finds the       |
  *         |     | target from the sync word                                                |
+ * 26-12-11| 0.30| ESP32 (replaces relocations.py, the QXR1 part of modules.py and          | cla
+ *         |     | q9x86_modfix/seal.py there); --resident                                  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -27,14 +29,15 @@
 #include "module.h"
 #include "target.h"
 
-#define QMOD_VERSION "0.20"
+#define QMOD_VERSION "0.30"
 #define MAX_FILES 256
 
 typedef enum TargetKind {
     TARGET_NONE,
     TARGET_X86,
     TARGET_ARM64,
-    TARGET_RV64
+    TARGET_RV64,
+    TARGET_ESP32
 } TargetKind;
 
 /*-------------------------------------------------------------------------------------------------
@@ -48,12 +51,13 @@ static void usage(const char *program)
     printf("Usage: %s [-t target] [options] [-q] -o module file.elf\n", program);
     printf("       %s --check [-t target] module ...\n", program);
     printf("Turn a linked ELF file into a Q9 module, or check finished modules.\n");
-    printf("  -t, --target NAME  module profile: x86, arm64, rv64 (default: from the ELF machine)\n");
+    printf("  -t, --target NAME  module profile: x86, arm64, rv64, esp32 (default: ELF machine)\n");
     printf("  -o FILE            module file to write\n");
     printf("  -s, --stack N      stack size (default: arm64 16384, rv64 32768)\n");
     printf("  --tylan N          type/language word, e.g. 0x0E01 for a driver\n");
     printf("  --attrev N         attribute/revision word, e.g. 0xA000\n");
     printf("  --data-bias N      rv64: bias of the data window instead of the computed one\n");
+    printf("  --resident         esp32: module linked for its flash address, no QXR1 table\n");
     printf("  -q, --quiet        do not print the module summary\n");
     printf("  --check            validate modules: sync, size, name, entry, parity, CRC\n");
     printf("  -?, --help         show this help\n");
@@ -135,6 +139,8 @@ static TargetKind parse_target(const char *name)
         return TARGET_ARM64;
     if (strcmp(name, "rv64") == 0)
         return TARGET_RV64;
+    if (strcmp(name, "esp32") == 0)
+        return TARGET_ESP32;
     return TARGET_NONE;
 }
 
@@ -152,6 +158,8 @@ static TargetKind target_of_machine(unsigned int machine)
         return TARGET_ARM64;
     if (machine == ELF_MACHINE_RISCV)
         return TARGET_RV64;
+    if (machine == ELF_MACHINE_XTENSA)
+        return TARGET_ESP32;
     return TARGET_NONE;
 }
 
@@ -170,6 +178,8 @@ static unsigned long target_sync(TargetKind target)
         return TARGET_ARM64_SYNC;
     case TARGET_RV64:
         return TARGET_RV64_SYNC;
+    case TARGET_ESP32:
+        return TARGET_ESP32_SYNC;
     default:
         return 0;
     }
@@ -194,6 +204,8 @@ static TargetKind target_of_sync(const unsigned char *data, unsigned long size)
         return TARGET_ARM64;
     if (sync == TARGET_RV64_SYNC)
         return TARGET_RV64;
+    if (sync == TARGET_ESP32_SYNC)
+        return TARGET_ESP32;
     return TARGET_NONE;
 }
 
@@ -315,6 +327,9 @@ static int convert(TargetKind target, const char *input, const char *output,
     if (options->data_bias_set && target != TARGET_RV64) {
         fprintf(stderr, "qmod: --data-bias is only for rv64\n");
         target = TARGET_NONE;
+    } else if (options->resident && target != TARGET_ESP32) {
+        fprintf(stderr, "qmod: --resident is only for esp32\n");
+        target = TARGET_NONE;
     }
     switch (target) {
     case TARGET_X86:
@@ -326,8 +341,11 @@ static int convert(TargetKind target, const char *input, const char *output,
     case TARGET_RV64:
         ok = rv64_convert(&elf, options, &image);
         break;
+    case TARGET_ESP32:
+        ok = esp32_convert(&elf, options, &image);
+        break;
     default:
-        if (!options->data_bias_set)
+        if (!options->data_bias_set && !options->resident)
             fprintf(stderr, "qmod: %s: no module profile for ELF machine %u; use -t\n", input,
                     elf.machine);
         break;
@@ -380,7 +398,7 @@ int main(int argc, char **argv)
             return 0;
         } else if (strcmp(arg, "-t") == 0 || strcmp(arg, "--target") == 0) {
             if (++i == argc || (target = parse_target(argv[i])) == TARGET_NONE) {
-                fprintf(stderr, "qmod: -t needs a target: x86, arm64, rv64\n");
+                fprintf(stderr, "qmod: -t needs a target: x86, arm64, rv64, esp32\n");
                 return 2;
             }
         } else if (strcmp(arg, "-s") == 0 || strcmp(arg, "--stack") == 0) {
@@ -413,6 +431,8 @@ int main(int argc, char **argv)
                 return 2;
             }
             output = argv[i];
+        } else if (strcmp(arg, "--resident") == 0) {
+            options.resident = 1;
         } else if (strcmp(arg, "-q") == 0 || strcmp(arg, "--quiet") == 0) {
             quiet = 1;
         } else if (strcmp(arg, "--check") == 0) {

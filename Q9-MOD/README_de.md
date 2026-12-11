@@ -16,7 +16,7 @@ qmod --check [-t ziel] modul ...                    # fertige Module prüfen
 ```
 
 Das Ziel ergibt sich aus der ELF-Maschine; `-t` nennt es ausdrücklich (`x86`, `arm64`,
-`rv64`). `--check` erkennt das Ziel am Sync-Wort. Jedes umgewandelte oder geprüfte Modul gibt
+`rv64`, `esp32`). `--check` erkennt das Ziel am Sync-Wort. Jedes umgewandelte oder geprüfte Modul gibt
 eine Zeile aus (Name, Größe, Typ/Sprache, Einsprung, Parität); `-q` schweigt.
 
 Kopfwerte, die die Bauskripte bisher übergeben oder nachträglich gesetzt haben:
@@ -27,6 +27,7 @@ Kopfwerte, die die Bauskripte bisher übergeben oder nachträglich gesetzt haben
 | `--tylan N` | Typ/Sprache, z. B. `0x0E01` (Treiber), `0x0D01` (Dateimanager) | `0x0101` (Programm) |
 | `--attrev N` | Attribute/Revision, z. B. `0xA000` | `0x8000` |
 | `--data-bias N` | nur RV64: Bias des Datenfensters statt des berechneten | berechnet |
+| `--resident` | nur ESP32: residentes Modul, auf seine Flash-Adresse gelinkt, ohne QXR1 | ladbar mit QXR1 |
 
 Zahlen dezimal, oktal (`0…`) oder hexadezimal (`0x…`).
 
@@ -37,7 +38,7 @@ Zahlen dezimal, oktal (`0…`) oder hexadezimal (`0x…`).
 | x86 | fertig | siehe unten |
 | ARM64 | fertig | siehe unten |
 | RV64 | fertig | siehe unten |
-| ESP32 | geplant | Code und Konstanten, Tabelle absoluter Zeiger (`QXR1`) |
+| ESP32 | fertig | siehe unten |
 | RV32 | später | wie RV64, ELF32 |
 
 68k-Module schreibt `ql68k` direkt; sie bleiben außerhalb von qmod.
@@ -121,6 +122,30 @@ Die Systemmodule aus der Gruppenliste von `build_modules.py` (`platform`, `tkvir
 `scf`, `sc16550`, `rfm`, `dwio`) werden ohne `shared_program.py` gepackt (eigenes `module.ld`,
 kein `idata`, ohne `--emit-relocs`) und gehören nicht zu diesem Profil; qmod lehnt sie ab.
 
+### ESP32
+
+Ersetzt `kernel_esp32/relocations.py` und den Modulteil von `kernel_esp32/modules.py`
+(`objcopy`, QXR1, `q9x86_modfix`, `seal.py`):
+
+- ELF32 Xtensa, gelinkt mit dem Skript aus `modules.py` und `--emit-relocs`. Das Modul ist
+  `.text` (beginnt mit dem Kopf aus `header.S`, Sync `$5854`), gefolgt von `.rodata`. Andere
+  belegte Abschnitte (`.data`, `.bss`) werden abgelehnt: Zustand liegt im Bereich pro Instanz.
+- Ladbare Module (Vorgabe, die Plattenbefehle in `/dd/CMDS`): Hinter den Konstanten folgt die
+  Tabelle QXR1 (`u32` Anzahl, dann nach Ort sortierte Paare `(Ort, Ziel)`), Kopf `0x48` =
+  `"QXR1"`, `0x4C` = Textgröße, `0x50` = Tabellenoffset. Jedes `R_XTENSA_32` auf Text oder
+  Konstanten wird ein Paar; Bit 31 des Ziels wählt den Befehlsspeicher. Befehlsrelokationen
+  (`SLOT*_OP`, `OP0`–`OP2`) müssen in `.text` bleiben; Relaxationsmarken (`ASM_EXPAND`,
+  `ASM_SIMPLIFY`) und Label-Differenzen innerhalb eines Abschnitts (`DIFF*`, `PDIFF*`, `NDIFF*`)
+  werden übergangen, `PLT` abgelehnt; absolute Linkerkonstanten (`SHN_ABS`) bleiben, wie sie
+  sind.
+- Residente Module (`--resident`, die Module in Q9Boot bis `sysgo`): auf ihre Flash-Adresse
+  gelinkt und unverändert übernommen; beim Plattformmodul folgt noch `.platform_iram`.
+
+**Abweichung von `modules.py`:** `modules.py` hängt 4 Nullbytes an, und `q9x86_modfix` hängt
+seit Q9-OS `8217c86` (2026-12-09) das Endstück selbst noch einmal an. Ihre Module sind deshalb 4
+Bytes länger, und `Q9E_LoadNative` lehnt die QXR1-Befehle ab (`table+4+count*8` muss
+`size-4` sein). qmod schreibt das Layout, das der Lader erwartet.
+
 ## Bauen
 
 ```sh
@@ -143,6 +168,11 @@ ein gültiges Modul, ein geteiltes `AUIPC`, zwei Datenfenster, das Fensterende �
 `--data-bias`, initialisierte Zeiger und die Ablehnung eines eigenen Konstantenabschnitts und
 einer Datei ohne `--emit-relocs`.
 
+`tests/esp32_test.sh` baut ein Modul aus `tests/esp32_module.S` (`Q9E_CC` oder
+`xtensa-esp32-elf-gcc`) und prüft die QXR1-Tabelle mit Code- und Konstantenzeiger, eine
+Label-Differenz (`PDIFF32`) im Kopf, `--resident` und die Ablehnung von `.data` und einer Datei
+ohne `--emit-relocs`.
+
 `tests/x86_test.sh` baut ein Minimalmodul aus `tests/x86_module.S` und prüft: Umwandlung und
 `--check` eines gültigen Moduls, Modul = `.text` plus Endstück, und die Ablehnung einer
 absoluten Adresse, eines privaten Datenabschnitts, einer ohne `--emit-relocs` gelinkten
@@ -163,6 +193,19 @@ Typ/Sprache und Attribute/Revision kommen aus dem Referenzmodul, so wie die Baus
 | ARM64 virt (`kernel_arm64/build.sh`) | 48 von 48 | 9 Systemmodule |
 | ARM64 Pi 400 (`Q9A_BOARD=pi400`, mit 6 Treibern) | 58 von 58 | 9 Systemmodule |
 | RV64 (`kernel_riscv64/build_modules.py`) | 41 von 41 | 7 Systemmodule |
+| ESP32 (`kernel_esp32/build.py`, `modules.py`) | 58 von 58 (14 resident, 44 QXR1) | – |
+
+Lauftest ESP32: Am letzten lauffähigen Stand (Q9-OS `4e9c39e`, Q9-Tools `6eec234`, vor der
+4-Byte-Doppelung) sind alle 58 qmod-Module direkt byte-gleich, das daraus gepackte Flash-Abbild
+ist bitgleich zum Original, und `kernel_esp32/tests/system_test.py` besteht in Espressifs QEMU
+(`esp_develop_9.2.2_20250817`). Auf `main` (`f73e6ab`) bricht schon `pack.py` an der Doppelung
+ab („boot modules must be contiguous“, der Kernel ist 4 Bytes zu lang); ohne sie hält der Kernel
+in `Q9E_BindKernel` an (`Q9X_g.sched.idle` ist NULL), unabhängig von den Modulen.
+
+`tests/compare_esp32.sh <qmod> <kernel_esp32/build> <arbeitsverz>` vergleicht entsprechend
+für ESP32. Die 4 überzähligen Nullbytes der Referenz werden dabei geprüft, entfernt, und die
+Referenz wird neu versiegelt. Die Toolchain ist Espressifs `xtensa-esp32-elf-gcc` 14.2
+(`esp-14.2.0_20241119`); der gcc 8.4 aus PlatformIO kennt `-mabi=call0` nicht.
 
 RV64 auf macOS: `riscv64-elf-gcc` aus Homebrew hat keine newlib-Header (der Kernel in
 `build.sh` baut deshalb nicht), und `riscv64-elf-ld` 2.47 bricht beim Linken von `sysgo` mit
@@ -171,10 +214,9 @@ einer BFD-Assertion ab. Die Module baut
 
 ## Nächste Schritte
 
-1. ESP32 mit der Zeigertabelle `QXR1`.
-2. Kopf aus Optionen (Name, Typ, Attribute, Edition, Daten, Stack, Einsprungsymbol) statt
+1. Kopf aus Optionen (Name, Typ, Attribute, Edition, Daten, Stack, Einsprungsymbol) statt
    Kopf-Makros in den Einsprungquellen; `--stack`, `--tylan`, `--attrev` gibt es schon.
-3. Q9-OS-Bauskripte und qmake-Zielabschnitte benutzen qmod.
-4. x86 mit initialisierten Daten: `idata`/`idref` und `EBX` als Zeiger auf die statischen
+2. Q9-OS-Bauskripte und qmake-Zielabschnitte benutzen qmod.
+3. x86 mit initialisierten Daten: `idata`/`idref` und `EBX` als Zeiger auf die statischen
    Daten mit Daten-Bias, der Aufbau des Referenzsystems; dafür muss der Kernel `idata` beim
    Start kopieren.
