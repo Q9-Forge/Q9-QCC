@@ -5,7 +5,7 @@
  *              file header, sections, symbols and relocations. 64-bit fields are accepted only
  *              while they fit into 32 bits, so the reader stays C89 without a 64-bit type.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -14,6 +14,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-11| 0.10| Initial version                                                          | cla
+ * 26-12-11| 0.11| Section name of a symbol, symbol lookup by name                           | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef QMOD_ELF_H
@@ -92,5 +93,7 @@ unsigned long elf_relocation_count(const ElfSection *section);
 int elf_relocation(ElfFile *elf, const ElfSection *section, unsigned long index,
                    ElfRelocation *relocation);
 int elf_symbol(ElfFile *elf, const ElfSection *table, unsigned long index, ElfSymbol *symbol);
+const char *elf_section_label(const ElfFile *elf, unsigned int index);
+int elf_find_symbol(ElfFile *elf, const char *label, ElfSymbol *symbol);
 
 #endif

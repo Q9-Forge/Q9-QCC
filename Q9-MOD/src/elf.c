@@ -4,7 +4,7 @@
  * Description: Bounds-checked reader for linked ELF files (32 and 64 bit, little- and big-endian).
  *              Every offset taken from the file is checked against the file size before use.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -13,6 +13,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-11| 0.10| Initial version                                                          | cla
+ * 26-12-11| 0.11| Section name of a symbol, symbol lookup by name                           | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -371,5 +372,62 @@ int elf_symbol(ElfFile *elf, const ElfSection *table, unsigned long index, ElfSy
     if (end == strings->size)
         return fail(elf, "symbol name not terminated");
     symbol->label = (const char *)elf->raw + strings->offset + name;
+    return 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    elf_section_label
+ * Description: Name of the section a symbol belongs to; "" for undefined, absolute and common
+ *              symbols and other reserved indices.
+ * Parameter:   const ElfFile *elf                    descriptor
+ *              unsigned int index                    section index (st_shndx)
+ * Return:      const char *                          section name
+ *-------------------------------------------------------------------------------------------------*/
+const char *elf_section_label(const ElfFile *elf, unsigned int index)
+{
+    const ElfSection *section;
+    if (index >= elf->count)
+        return "";
+    section = elf->sections + index;
+    return section->label;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    elf_find_symbol
+ * Description: Look up a symbol by name in the first symbol table; the name must occur once.
+ * Parameter:   ElfFile *elf                          descriptor
+ *              const char *label                     symbol name
+ *              ElfSymbol *symbol                     receives the symbol
+ * Return:      int                                   1 if found once, 0 with elf->error set
+ *-------------------------------------------------------------------------------------------------*/
+int elf_find_symbol(ElfFile *elf, const char *label, ElfSymbol *symbol)
+{
+    const ElfSection *table = NULL;
+    unsigned long size = elf->wide ? ELF_SYMBOL64 : ELF_SYMBOL32;
+    unsigned long count;
+    unsigned long i;
+    int found = 0;
+    ElfSymbol entry;
+
+    for (i = 0; i < elf->count && table == NULL; ++i) {
+        const ElfSection *section = elf->sections + i;
+        if (section->type == ELF_SECTION_SYMTAB)
+            table = section;
+    }
+    if (table == NULL)
+        return fail(elf, "no symbol table");
+    count = table->size / size;
+    for (i = 0; i < count; ++i) {
+        if (!elf_symbol(elf, table, i, &entry))
+            return 0;
+        if (strcmp(entry.label, label) != 0)
+            continue;
+        if (found)
+            return fail(elf, "symbol defined more than once");
+        *symbol = entry;
+        found = 1;
+    }
+    if (!found)
+        return fail(elf, "symbol not found");
     return 1;
 }
