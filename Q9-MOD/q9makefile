@@ -26,6 +26,7 @@ $(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/idata.c src/targe
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)/qmod" $(SOURCES)
 test: $(HOST_OUTPUT_DIR)/qmod
 	sh tests/x86_test.sh "$(HOST_OUTPUT_DIR)/qmod"
+	sh tests/rv64_test.sh "$(HOST_OUTPUT_DIR)/qmod"
 clean:
 	rm -f "$(HOST_OUTPUT_DIR)/qmod"
 
@@ -42,6 +43,7 @@ $(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/idata.c src/targe
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)/qmod" $(SOURCES)
 test: $(HOST_OUTPUT_DIR)/qmod
 	sh tests/x86_test.sh "$(HOST_OUTPUT_DIR)/qmod"
+	sh tests/rv64_test.sh "$(HOST_OUTPUT_DIR)/qmod"
 clean:
 	rm -f "$(HOST_OUTPUT_DIR)/qmod"
 

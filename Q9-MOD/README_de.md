@@ -107,7 +107,10 @@ Ersetzt `kernel_riscv64/shared_program.py` (Programme, Shell, Q9-Tools):
   `dbias` in ihrer Mitte; sonst wird an der größten Lücke geteilt, bei der beide Hälften
   passen. Jedes `AUIPC`/`PCREL_LO12_I/S`-Paar auf private Daten wird zu `addi rd,basis,0`
   plus Load/Store/`addi` mit dem Offset im Fenster.
-- Relokationen in Debug-Abschnitten werden übergangen, in anderen Abschnitten abgelehnt.
+- Relokationen in Debug-Abschnitten werden übergangen, in anderen Abschnitten abgelehnt;
+  belegte Abschnitte außer `.image`, `.data`, `.bss` ebenfalls.
+- Abweichend vom Python-Konverter (der diese Fälle ablehnt): Ein `AUIPC`, das mehrere
+  Loads/Stores teilen, wird einmal umgeschrieben, und ein Fenster reicht bis −2048.
 
 Für ARM64 und RV64 gilt: Eine Datei ganz ohne Relokationsabschnitt (gelinkt ohne
 `--emit-relocs`) wird abgelehnt, weil die Datenzugriffe sonst nicht umgeschrieben werden
@@ -134,6 +137,11 @@ und RV64 ist der Code größer als 32 KiB, dafür braucht es `qcc --largedata` (
 `branch too far` beim Aufruf von `tc_mul_i32`).
 
 ## Tests
+
+`tests/rv64_test.sh` baut Module aus `tests/rv64_module.S` (clang für RISC-V, ld.lld) und prüft
+ein gültiges Modul, ein geteiltes `AUIPC`, zwei Datenfenster, das Fensterende −2048 mit
+`--data-bias`, initialisierte Zeiger und die Ablehnung eines eigenen Konstantenabschnitts und
+einer Datei ohne `--emit-relocs`.
 
 `tests/x86_test.sh` baut ein Minimalmodul aus `tests/x86_module.S` und prüft: Umwandlung und
 `--check` eines gültigen Moduls, Modul = `.text` plus Endstück, und die Ablehnung einer

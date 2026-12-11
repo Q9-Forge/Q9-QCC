@@ -9,7 +9,7 @@
  *              AUIPC/LO12 pair that addresses private data becomes "addi rd,base,0" plus the
  *              load, store or addi with the offset inside the window.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +18,8 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-11| 0.10| Initial version, byte-identical to shared_program.py                     | cla
+ * 26-12-11| 0.11| Review: an AUIPC shared by several loads/stores is rewritten once; other | cla
+ *         |     | allocated sections are refused; a window reaches -2048 (signed check)    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -60,6 +62,8 @@ typedef struct HighPart {
     long offset;
     int private;
     int paired;
+    int rewritten;              /* AUIPC already turned into "addi rd,base,0" */
+    unsigned long rd;           /* its destination register */
 } HighPart;
 
 /* A load, store or addi (PCREL_LO12_I/S) and the AUIPC it belongs to. */
@@ -162,6 +166,8 @@ static int rv_add_high(Rv64Job *job, unsigned long place, long offset, int priva
     entry->offset = offset;
     entry->private = private;
     entry->paired = 0;
+    entry->rewritten = 0;
+    entry->rd = 0;
     job->high_count++;
     return 1;
 }
@@ -229,7 +235,17 @@ static int rv_load_sections(Rv64Job *job)
     const ElfSection *data = elf_find_section(elf, ".data");
     const ElfSection *bss = elf_find_section(elf, ".bss");
     unsigned long end;
+    unsigned int i;
 
+    for (i = 0; i < elf->count; ++i) {
+        const ElfSection *section = elf->sections + i;
+        if ((section->flags & ELF_FLAG_ALLOC) && section->size != 0 &&
+            strcmp(section->label, ".image") != 0 && !rv_private_data(section->label)) {
+            fprintf(stderr, "qmod: unsupported allocated section %s (%lu bytes): RV64 modules "
+                    "have .image, .data and .bss only\n", section->label, section->size);
+            return 0;
+        }
+    }
     if (image == NULL) {
         fprintf(stderr, "qmod: no section .image\n");
         return 0;
@@ -460,11 +476,8 @@ static int rv_choose_windows(Rv64Job *job, const ModuleOptions *options)
     for (i = 0; i < count && ok; ++i) {
         long first = (long)items[i] - (long)job->data_bias;
         long second = (long)items[i] - (long)job->second_bias;
-        if (first < 0)
-            first = -first;
-        if (second < 0)
-            second = -second;
-        if (first > RV_WINDOW_HIGH && second > RV_WINDOW_HIGH)
+        if ((first < RV_WINDOW_LOW || first > RV_WINDOW_HIGH) &&
+            (second < RV_WINDOW_LOW || second > RV_WINDOW_HIGH))
             ok = 0;
     }
     if (!ok)
@@ -520,15 +533,20 @@ static int rv_rewrite_pairs(Rv64Job *job)
             fprintf(stderr, "qmod: data reference instruction leaves executable image\n");
             return 0;
         }
-        at = job->module.bytes + MODULE_HEADER_SIZE + upper;
-        auipc = module_get32(at);
-        rd = (auipc >> 7) & RV_REGISTER_MASK;
-        if ((auipc & RV_OPCODE_MASK) != RV_OPCODE_AUIPC) {
-            fprintf(stderr, "qmod: expected AUIPC for private data reference at 0x%lx\n",
-                    low->high_place);
-            return 0;
+        if (!high->rewritten) {
+            at = job->module.bytes + MODULE_HEADER_SIZE + upper;
+            auipc = module_get32(at);
+            rd = (auipc >> 7) & RV_REGISTER_MASK;
+            if ((auipc & RV_OPCODE_MASK) != RV_OPCODE_AUIPC) {
+                fprintf(stderr, "qmod: expected AUIPC for private data reference at 0x%lx\n",
+                        low->high_place);
+                return 0;
+            }
+            module_put32(at, (base << 15) | (rd << 7) | RV_OPCODE_ADDI);
+            high->rewritten = 1;
+            high->rd = rd;
         }
-        module_put32(at, (base << 15) | (rd << 7) | RV_OPCODE_ADDI);
+        rd = high->rd;
         at = job->module.bytes + MODULE_HEADER_SIZE + lower;
         instruction = module_get32(at);
         if (((instruction >> 15) & RV_REGISTER_MASK) != rd) {
