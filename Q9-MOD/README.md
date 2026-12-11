@@ -133,8 +133,10 @@ Replaces `kernel_esp32/relocations.py` and the module part of `kernel_esp32/modu
   constants (`u32` count, then `(location, target)` pairs sorted by location); header `0x48` =
   `"QXR1"`, `0x4C` = text size, `0x50` = table offset. Every `R_XTENSA_32` into text or
   constants becomes a pair; bit 31 of the target selects instruction RAM. Instruction
-  relocations (`SLOT*_OP`) must stay inside `.text`, relaxation metadata is skipped, absolute
-  linker constants (`SHN_ABS`) stay as they are.
+  relocations (`SLOT*_OP`, `OP0`–`OP2`) must stay inside `.text`; relaxation markers
+  (`ASM_EXPAND`, `ASM_SIMPLIFY`) and label differences inside one section (`DIFF*`, `PDIFF*`,
+  `NDIFF*`) are skipped, `PLT` is refused; absolute linker constants (`SHN_ABS`) stay as they
+  are.
 - Resident modules (`--resident`, the Q9Boot modules up to `sysgo`): linked for their flash
   address and taken unchanged; the platform module also carries `.platform_iram`.
 
@@ -164,6 +166,11 @@ the call of `tc_mul_i32`).
 checks a valid module, a shared `AUIPC`, two data windows, the window end −2048 with
 `--data-bias`, initialised pointers, and the refusal of a separate constant section and of a
 file without `--emit-relocs`.
+
+`tests/esp32_test.sh` builds a module from `tests/esp32_module.S` (`Q9E_CC` or
+`xtensa-esp32-elf-gcc`) and checks the QXR1 table with a code and a constant pointer, a label
+difference (`PDIFF32`) in the header, `--resident`, and the refusal of `.data` and of a file
+without `--emit-relocs`.
 
 `tests/x86_test.sh` builds a minimal module from `tests/x86_module.S` and checks:
 conversion and `--check` of a valid module, module = `.text` plus trailer, and refusal of an

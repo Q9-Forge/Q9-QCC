@@ -12,7 +12,7 @@
  *              inside text. Resident modules (--resident) are linked for their final flash
  *              address and are taken as linked, without a table.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,6 +21,9 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-11| 0.10| Initial version, layout as modules.py without its four extra zero bytes  | cla
+ * 26-12-11| 0.11| Review: Xtensa relocation numbers as in binutils/LLVM; PLT refused, OP0-2 | cla
+ *         |     | as instruction relocations, same-section differences (DIFF/PDIFF/NDIFF) |
+ *         |     | skipped                                                                  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -30,15 +33,20 @@
 #include "module.h"
 #include "target.h"
 
-/* Xtensa relocation types. */
-#define R_XTENSA_NONE        0UL
-#define R_XTENSA_32          1UL
-#define R_XTENSA_ASM_EXPAND  6UL
-#define R_XTENSA_DIFF8       8UL   /* listed as relaxation metadata by relocations.py */
-#define R_XTENSA_DIFF16      11UL
-#define R_XTENSA_DIFF32      12UL
-#define R_XTENSA_SLOT0_OP    20UL
-#define R_XTENSA_SLOT14_OP   34UL
+/* Xtensa relocation types (binutils include/elf/xtensa.h, LLVM ELFRelocs/Xtensa.def). */
+#define R_XTENSA_NONE         0UL
+#define R_XTENSA_32           1UL
+#define R_XTENSA_PLT          6UL   /* refused: a module has no PLT */
+#define R_XTENSA_OP0          8UL   /* OP0..OP2: instruction operands, like SLOTn_OP */
+#define R_XTENSA_OP2          10UL
+#define R_XTENSA_ASM_EXPAND   11UL  /* relaxation markers */
+#define R_XTENSA_ASM_SIMPLIFY 12UL
+#define R_XTENSA_DIFF8        17UL  /* DIFF/PDIFF/NDIFF: difference of two labels */
+#define R_XTENSA_DIFF32       19UL
+#define R_XTENSA_SLOT0_OP     20UL
+#define R_XTENSA_SLOT14_OP    34UL
+#define R_XTENSA_PDIFF8       57UL
+#define R_XTENSA_NDIFF32      62UL
 
 #define ES_SECTION_ABS       0xFFF1U
 #define ES_TEXT              ".text"
@@ -250,10 +258,21 @@ static int es_collect(EsJob *job)
                 return 0;
             }
             kind = relocation.kind;
-            if (kind == R_XTENSA_NONE || kind == R_XTENSA_ASM_EXPAND || kind == R_XTENSA_DIFF8 ||
-                kind == R_XTENSA_DIFF16 || kind == R_XTENSA_DIFF32)
+            if (kind == R_XTENSA_NONE || kind == R_XTENSA_ASM_EXPAND ||
+                kind == R_XTENSA_ASM_SIMPLIFY)
                 continue;
-            if (kind >= R_XTENSA_SLOT0_OP && kind <= R_XTENSA_SLOT14_OP) {
+            if ((kind >= R_XTENSA_DIFF8 && kind <= R_XTENSA_DIFF32) ||
+                (kind >= R_XTENSA_PDIFF8 && kind <= R_XTENSA_NDIFF32)) {
+                /* A difference inside one section stays valid when the section moves. */
+                if (symbol.section != section->info) {
+                    fprintf(stderr, "qmod: label difference at 0x%lx spans two sections\n",
+                            relocation.offset);
+                    return 0;
+                }
+                continue;
+            }
+            if ((kind >= R_XTENSA_SLOT0_OP && kind <= R_XTENSA_SLOT14_OP) ||
+                (kind >= R_XTENSA_OP0 && kind <= R_XTENSA_OP2)) {
                 if (target != job->text || symbol.section != job->text_index) {
                     fprintf(stderr, "qmod: instruction at 0x%lx references outside %s\n",
                             relocation.offset, ES_TEXT);

@@ -134,8 +134,10 @@ Ersetzt `kernel_esp32/relocations.py` und den Modulteil von `kernel_esp32/module
   Tabelle QXR1 (`u32` Anzahl, dann nach Ort sortierte Paare `(Ort, Ziel)`), Kopf `0x48` =
   `"QXR1"`, `0x4C` = Textgröße, `0x50` = Tabellenoffset. Jedes `R_XTENSA_32` auf Text oder
   Konstanten wird ein Paar; Bit 31 des Ziels wählt den Befehlsspeicher. Befehlsrelokationen
-  (`SLOT*_OP`) müssen in `.text` bleiben, Relaxations-Metadaten werden übergangen, absolute
-  Linkerkonstanten (`SHN_ABS`) bleiben, wie sie sind.
+  (`SLOT*_OP`, `OP0`–`OP2`) müssen in `.text` bleiben; Relaxationsmarken (`ASM_EXPAND`,
+  `ASM_SIMPLIFY`) und Label-Differenzen innerhalb eines Abschnitts (`DIFF*`, `PDIFF*`, `NDIFF*`)
+  werden übergangen, `PLT` abgelehnt; absolute Linkerkonstanten (`SHN_ABS`) bleiben, wie sie
+  sind.
 - Residente Module (`--resident`, die Module in Q9Boot bis `sysgo`): auf ihre Flash-Adresse
   gelinkt und unverändert übernommen; beim Plattformmodul folgt noch `.platform_iram`.
 
@@ -165,6 +167,11 @@ und RV64 ist der Code größer als 32 KiB, dafür braucht es `qcc --largedata` (
 ein gültiges Modul, ein geteiltes `AUIPC`, zwei Datenfenster, das Fensterende −2048 mit
 `--data-bias`, initialisierte Zeiger und die Ablehnung eines eigenen Konstantenabschnitts und
 einer Datei ohne `--emit-relocs`.
+
+`tests/esp32_test.sh` baut ein Modul aus `tests/esp32_module.S` (`Q9E_CC` oder
+`xtensa-esp32-elf-gcc`) und prüft die QXR1-Tabelle mit Code- und Konstantenzeiger, eine
+Label-Differenz (`PDIFF32`) im Kopf, `--resident` und die Ablehnung von `.data` und einer Datei
+ohne `--emit-relocs`.
 
 `tests/x86_test.sh` baut ein Minimalmodul aus `tests/x86_module.S` und prüft: Umwandlung und
 `--check` eines gültigen Moduls, Modul = `.text` plus Endstück, und die Ablehnung einer
