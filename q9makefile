@@ -6,7 +6,7 @@
 #              section builds and stages the host tools and cross-compiles the 68k tools with
 #              QCC. Invoke from the repository root.
 # Owner:       afoe / cla
-# Version:     0.42
+# Version:     0.43
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -21,6 +21,7 @@
 #         |     | vendor scripts removed                                                   |
 # 26-12-02| 0.41| Staging also depends on qclib.l and q9_start.r                           | cla
 # 26-12-02| 0.42| C libraries in Q9-QCLIB (common, 68k, x86, arm64)                        | cla
+# 26-12-11| 0.43| Module converter Q9-MOD (qmod) in the host sections                      | cla
 #---------+-----+--------------------------------------------------------------------------+------
 [global]
 TOOLCHAIN_FILE = Q9-Make/toolchains/qmake.conf
@@ -38,7 +39,7 @@ help:
 	echo "  clean   clean all builds\n"
 
 [ACA]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-BACKEND-ARM64 Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-MOD Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-BACKEND-ARM64 Q9-OPTIMIZER Q9-QCC
 all:
 macCla:
 clean:
@@ -97,14 +98,14 @@ qcc-qr68k: qcc qcpp qcir qir68k qo68k qr68k ql68k sdk-support
 all-qcc: qcc-qcpp qcc-qcir qcc-qir68k qcc-qo68k qcc-qost qcc-ql68k qcc-qr68k
 
 [ACI]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-MOD Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
 all: macX64
 macX64:
 clean:
 
 
 [LGL]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-BACKEND-x86 Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-MOD Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-BACKEND-x86 Q9-OPTIMIZER Q9-QCC
 all: linux
 linux:
 clean:
@@ -122,7 +123,7 @@ raspberry64:
 clean:
 
 [HGH]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-MOD Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-OPTIMIZER Q9-QCC
 all: raspberry32
 raspberry32:
 clean:
@@ -153,7 +154,7 @@ q9QCC:
 clean:
 
 [WCW]
-SUBDIRS = Q9-Make Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-BACKEND-x86 Q9-OPTIMIZER Q9-QCC
+SUBDIRS = Q9-Make Q9-MOD Q9-FRONTEND-C Q9-BACKEND-68K Q9-QCLIB Q9-BACKEND-x86 Q9-OPTIMIZER Q9-QCC
 all: windows
 windows:
 clean:

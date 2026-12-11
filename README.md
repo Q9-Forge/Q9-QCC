@@ -47,6 +47,7 @@ Q9-QCC/
 ├── Q9-BACKEND-x86/         x86 toolchain area
 ├── Q9-BACKEND-ARM64/       ARM64 toolchain area
 ├── Q9-BACKEND-riscv/       RISC-V toolchain area
+├── Q9-MOD/                module converter: qmod (linked ELF file -> Q9 module)
 └── Q9-QCLIB/               C libraries: common/ shared C code, 68k/, x86/, arm64/
 ```
 
