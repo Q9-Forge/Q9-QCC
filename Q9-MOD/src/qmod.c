@@ -5,7 +5,7 @@
  *              CRC), after checking that it is fit to be one: layout and relocations of the
  *              target's module profile. Also checks finished modules (--check). Portable C89.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.20
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -15,6 +15,9 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-11| 0.10| Initial version: x86 (replaces objcopy, the relocation check and         | cla
  *         |     | q9x86_modfix of the Q9-OS x86 build scripts)                             |
+ * 26-12-11| 0.20| ARM64 and RV64 (replace shared_module.py and shared_program.py); header  | cla
+ *         |     | options --stack, --tylan, --attrev, --data-bias; --check finds the       |
+ *         |     | target from the sync word                                                |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -24,12 +27,14 @@
 #include "module.h"
 #include "target.h"
 
-#define QMOD_VERSION "0.10"
+#define QMOD_VERSION "0.20"
 #define MAX_FILES 256
 
 typedef enum TargetKind {
     TARGET_NONE,
-    TARGET_X86
+    TARGET_X86,
+    TARGET_ARM64,
+    TARGET_RV64
 } TargetKind;
 
 /*-------------------------------------------------------------------------------------------------
@@ -40,11 +45,15 @@ typedef enum TargetKind {
  *-------------------------------------------------------------------------------------------------*/
 static void usage(const char *program)
 {
-    printf("Usage: %s [-t target] [-q] -o module file.elf\n", program);
+    printf("Usage: %s [-t target] [options] [-q] -o module file.elf\n", program);
     printf("       %s --check [-t target] module ...\n", program);
     printf("Turn a linked ELF file into a Q9 module, or check finished modules.\n");
-    printf("  -t, --target NAME  module profile: x86 (default: from the ELF machine)\n");
+    printf("  -t, --target NAME  module profile: x86, arm64, rv64 (default: from the ELF machine)\n");
     printf("  -o FILE            module file to write\n");
+    printf("  -s, --stack N      stack size (default: arm64 16384, rv64 32768)\n");
+    printf("  --tylan N          type/language word, e.g. 0x0E01 for a driver\n");
+    printf("  --attrev N         attribute/revision word, e.g. 0xA000\n");
+    printf("  --data-bias N      rv64: bias of the data window instead of the computed one\n");
     printf("  -q, --quiet        do not print the module summary\n");
     printf("  --check            validate modules: sync, size, name, entry, parity, CRC\n");
     printf("  -?, --help         show this help\n");
@@ -122,6 +131,10 @@ static TargetKind parse_target(const char *name)
 {
     if (strcmp(name, "x86") == 0)
         return TARGET_X86;
+    if (strcmp(name, "arm64") == 0)
+        return TARGET_ARM64;
+    if (strcmp(name, "rv64") == 0)
+        return TARGET_RV64;
     return TARGET_NONE;
 }
 
@@ -135,6 +148,10 @@ static TargetKind target_of_machine(unsigned int machine)
 {
     if (machine == ELF_MACHINE_386)
         return TARGET_X86;
+    if (machine == ELF_MACHINE_AARCH64)
+        return TARGET_ARM64;
+    if (machine == ELF_MACHINE_RISCV)
+        return TARGET_RV64;
     return TARGET_NONE;
 }
 
@@ -149,9 +166,69 @@ static unsigned long target_sync(TargetKind target)
     switch (target) {
     case TARGET_X86:
         return TARGET_X86_SYNC;
+    case TARGET_ARM64:
+        return TARGET_ARM64_SYNC;
+    case TARGET_RV64:
+        return TARGET_RV64_SYNC;
     default:
         return 0;
     }
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    target_of_sync
+ * Description: Target of a finished module, from its sync word.
+ * Parameter:   const unsigned char *data             module contents
+ *              unsigned long size                    module size
+ * Return:      TargetKind                            target or TARGET_NONE
+ *-------------------------------------------------------------------------------------------------*/
+static TargetKind target_of_sync(const unsigned char *data, unsigned long size)
+{
+    unsigned long sync;
+    if (size < 2)
+        return TARGET_NONE;
+    sync = module_get16(data);
+    if (sync == TARGET_X86_SYNC)
+        return TARGET_X86;
+    if (sync == TARGET_ARM64_SYNC)
+        return TARGET_ARM64;
+    if (sync == TARGET_RV64_SYNC)
+        return TARGET_RV64;
+    return TARGET_NONE;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    parse_number
+ * Description: Parse a decimal, octal (leading 0) or hexadecimal (0x) number.
+ * Parameter:   const char *text                      argument
+ *              unsigned long limit                   largest value allowed
+ *              unsigned long *value                  receives the value
+ * Return:      int                                   1 if the whole argument is a valid number
+ *-------------------------------------------------------------------------------------------------*/
+static int parse_number(const char *text, unsigned long limit, unsigned long *value)
+{
+    char *end;
+    if (text == NULL || *text == '\0' || *text == '-')
+        return 0;
+    *value = strtoul(text, &end, 0);
+    return *end == '\0' && *value <= limit;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    apply_options
+ * Description: Put the header values given on the command line into a converted module.
+ * Parameter:   unsigned char *image                  module, header filled in
+ *              const ModuleOptions *options          command-line values
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void apply_options(unsigned char *image, const ModuleOptions *options)
+{
+    if (options->stack_set)
+        module_put32(image + MODULE_STACK, options->stack);
+    if (options->tylan_set)
+        module_put16(image + MODULE_TYLAN, options->tylan);
+    if (options->attrev_set)
+        module_put16(image + MODULE_ATTREV, options->attrev);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -169,7 +246,7 @@ static void print_summary(const ModuleInfo *info)
 /*-------------------------------------------------------------------------------------------------
  * Function:    check_modules
  * Description: Validate finished module files.
- * Parameter:   TargetKind target                     target (TARGET_NONE: x86)
+ * Parameter:   TargetKind target                     target (TARGET_NONE: from the sync word)
  *              int count                             number of files
  *              char **paths                          file names
  *              int quiet                             1 to print errors only
@@ -179,8 +256,6 @@ static int check_modules(TargetKind target, int count, char **paths, int quiet)
 {
     int status = 0;
     int i;
-    if (target == TARGET_NONE)
-        target = TARGET_X86;
     for (i = 0; i < count; ++i) {
         unsigned long size = 0;
         unsigned char *data = read_file(paths[i], &size);
@@ -190,7 +265,9 @@ static int check_modules(TargetKind target, int count, char **paths, int quiet)
             status = 1;
             continue;
         }
-        problem = module_validate(data, size, target_sync(target), &info);
+        problem = module_validate(data, size,
+                                  target_sync(target != TARGET_NONE ? target :
+                                              target_of_sync(data, size)), &info);
         if (problem != NULL) {
             fprintf(stderr, "qmod: %s: %s\n", paths[i], problem);
             status = 1;
@@ -208,10 +285,12 @@ static int check_modules(TargetKind target, int count, char **paths, int quiet)
  * Parameter:   TargetKind target                     target or TARGET_NONE for the default
  *              const char *input                     ELF file
  *              const char *output                    module file
+ *              const ModuleOptions *options          header values from the command line
  *              int quiet                             1 to suppress the summary
  * Return:      int                                   exit status
  *-------------------------------------------------------------------------------------------------*/
-static int convert(TargetKind target, const char *input, const char *output, int quiet)
+static int convert(TargetKind target, const char *input, const char *output,
+                   const ModuleOptions *options, int quiet)
 {
     unsigned long size = 0;
     unsigned char *raw = read_file(input, &size);
@@ -233,16 +312,28 @@ static int convert(TargetKind target, const char *input, const char *output, int
     }
     if (target == TARGET_NONE)
         target = target_of_machine(elf.machine);
+    if (options->data_bias_set && target != TARGET_RV64) {
+        fprintf(stderr, "qmod: --data-bias is only for rv64\n");
+        target = TARGET_NONE;
+    }
     switch (target) {
     case TARGET_X86:
         ok = x86_convert(&elf, &image);
         break;
+    case TARGET_ARM64:
+        ok = arm64_convert(&elf, options, &image);
+        break;
+    case TARGET_RV64:
+        ok = rv64_convert(&elf, options, &image);
+        break;
     default:
-        fprintf(stderr, "qmod: %s: no module profile for ELF machine %u; use -t\n", input,
-                elf.machine);
+        if (!options->data_bias_set)
+            fprintf(stderr, "qmod: %s: no module profile for ELF machine %u; use -t\n", input,
+                    elf.machine);
         break;
     }
     if (ok) {
+        apply_options(image.bytes, options);
         module_finalize(image.bytes, image.size);
         problem = module_validate(image.bytes, image.size, target_sync(target), &info);
         if (problem != NULL) {
@@ -270,6 +361,7 @@ static int convert(TargetKind target, const char *input, const char *output, int
 int main(int argc, char **argv)
 {
     TargetKind target = TARGET_NONE;
+    ModuleOptions options;
     const char *output = NULL;
     char *files[MAX_FILES];
     int count = 0;
@@ -277,6 +369,7 @@ int main(int argc, char **argv)
     int check = 0;
     int i;
 
+    memset(&options, 0, sizeof(options));
     for (i = 1; i < argc; ++i) {
         const char *arg = argv[i];
         if (strcmp(arg, "-?") == 0 || strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
@@ -287,9 +380,33 @@ int main(int argc, char **argv)
             return 0;
         } else if (strcmp(arg, "-t") == 0 || strcmp(arg, "--target") == 0) {
             if (++i == argc || (target = parse_target(argv[i])) == TARGET_NONE) {
-                fprintf(stderr, "qmod: -t needs a target: x86\n");
+                fprintf(stderr, "qmod: -t needs a target: x86, arm64, rv64\n");
                 return 2;
             }
+        } else if (strcmp(arg, "-s") == 0 || strcmp(arg, "--stack") == 0) {
+            if (!parse_number(++i < argc ? argv[i] : NULL, 0xFFFFFFFFUL, &options.stack)) {
+                fprintf(stderr, "qmod: %s needs a size\n", arg);
+                return 2;
+            }
+            options.stack_set = 1;
+        } else if (strcmp(arg, "--tylan") == 0) {
+            if (!parse_number(++i < argc ? argv[i] : NULL, 0xFFFFUL, &options.tylan)) {
+                fprintf(stderr, "qmod: --tylan needs a 16-bit value\n");
+                return 2;
+            }
+            options.tylan_set = 1;
+        } else if (strcmp(arg, "--attrev") == 0) {
+            if (!parse_number(++i < argc ? argv[i] : NULL, 0xFFFFUL, &options.attrev)) {
+                fprintf(stderr, "qmod: --attrev needs a 16-bit value\n");
+                return 2;
+            }
+            options.attrev_set = 1;
+        } else if (strcmp(arg, "--data-bias") == 0) {
+            if (!parse_number(++i < argc ? argv[i] : NULL, 0xFFFFFFFFUL, &options.data_bias)) {
+                fprintf(stderr, "qmod: --data-bias needs a value\n");
+                return 2;
+            }
+            options.data_bias_set = 1;
         } else if (strcmp(arg, "-o") == 0) {
             if (++i == argc) {
                 fprintf(stderr, "qmod: -o needs a file name\n");
@@ -321,5 +438,5 @@ int main(int argc, char **argv)
         usage(argv[0]);
         return 2;
     }
-    return convert(target, files[0], output, quiet);
+    return convert(target, files[0], output, &options, quiet);
 }

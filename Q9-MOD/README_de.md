@@ -11,20 +11,32 @@ eigener Skripte je Port. Es läuft auf den Entwicklungsrechnern und wird wie `qm
 ## Aufruf
 
 ```sh
-qmod [-t ziel] [-q] -o modul datei.elf   # umwandeln
-qmod --check [-t ziel] modul ...         # fertige Module prüfen
+qmod [-t ziel] [optionen] [-q] -o modul datei.elf   # umwandeln
+qmod --check [-t ziel] modul ...                    # fertige Module prüfen
 ```
 
-Das Ziel ergibt sich aus der ELF-Maschine; `-t` nennt es ausdrücklich. Jedes umgewandelte
-oder geprüfte Modul gibt eine Zeile aus (Name, Größe, Typ/Sprache, Einsprung, Parität); `-q`
-schweigt.
+Das Ziel ergibt sich aus der ELF-Maschine; `-t` nennt es ausdrücklich (`x86`, `arm64`,
+`rv64`). `--check` erkennt das Ziel am Sync-Wort. Jedes umgewandelte oder geprüfte Modul gibt
+eine Zeile aus (Name, Größe, Typ/Sprache, Einsprung, Parität); `-q` schweigt.
+
+Kopfwerte, die die Bauskripte bisher übergeben oder nachträglich gesetzt haben:
+
+| Option | Feld | Vorgabe |
+|---|---|---|
+| `-s`, `--stack N` | Stackgröße | ARM64 16384, RV64 32768, x86 aus der Einsprungquelle |
+| `--tylan N` | Typ/Sprache, z. B. `0x0E01` (Treiber), `0x0D01` (Dateimanager) | `0x0101` (Programm) |
+| `--attrev N` | Attribute/Revision, z. B. `0xA000` | `0x8000` |
+| `--data-bias N` | nur RV64: Bias des Datenfensters statt des berechneten | berechnet |
+
+Zahlen dezimal, oktal (`0…`) oder hexadezimal (`0x…`).
 
 ## Ziele
 
 | Ziel | Stand | Modulprofil |
 |---|---|---|
 | x86 | fertig | siehe unten |
-| ARM64, RV64 | geplant | initialisierte Daten mit Verweislisten (`idata`/`idref`), Datenzugriffe auf das Datenbasisregister umgeschrieben |
+| ARM64 | fertig | siehe unten |
+| RV64 | fertig | siehe unten |
 | ESP32 | geplant | Code und Konstanten, Tabelle absoluter Zeiger (`QXR1`) |
 | RV32 | später | wie RV64, ELF32 |
 
@@ -48,19 +60,88 @@ Das Profil der heutigen x86-Module von Q9-OS:
 Damit ersetzt ein Schritt `llvm-objcopy`, die Relokationsprüfung mit `llvm-readelf` und
 `q9x86_modfix` der x86-Bauskripte.
 
+### Gemeinsam für ARM64 und RV64
+
+Der gemeinsame 88-Byte-Kopf (Sync ARM64 `$FF79`, RV64 `$5652`, Formatrevision 2, Einsprung
+direkt hinter dem Kopf) und die initialisierten Daten nach OS-9-Art:
+
+- `idata`: `u32 0`, `u32 Größe`, dann der Anfangsinhalt von `.data`. Initialisierte Zeiger
+  (`ABS64`/`R_RISCV_64`, 8-Byte-ausgerichtet) werden zu Offsets: Zeiger auf Code relativ zum
+  Modulanfang, Zeiger auf Daten relativ zur Datenbasis.
+- `idref`: zwei Verweislisten (Code-Zeiger, dann Daten-Zeiger). Jede Liste besteht aus Gruppen
+  (`u16` obere Hälfte des Offsets, `u16` Anzahl, Anzahl × `u16` untere Hälften, höchstens
+  65535 je Gruppe) und endet mit vier Nullbytes. Der Kernel addiert beim Start Modul- bzw.
+  Datenadresse.
+- Die Größe der statischen Daten ist `.data` plus `.bss` (höchstens 16 MiB); das Modul wird
+  einschließlich Endstück auf ein Vielfaches von 16 Bytes aufgefüllt.
+- Der Modulname ist das Symbol `q9a_module_name` (genau einmal definiert).
+
+Schreiber für Puffer, Offsetlisten, `idata`/`idref` und Kopf liegen in `src/idata.c`; ESP32
+und x86 mit initialisierten Daten sollen sie mitbenutzen.
+
+### ARM64
+
+Ersetzt `kernel_arm64/shared_module.py` (Programme, Q9-Tools, Pi-400-Treiber):
+
+- ELF64 AArch64, gelinkt mit `programs/shared_program.ld` und `--emit-relocs`: `.image`
+  (ab `0x58`) und `.code` an ihren Linkadressen hinter dem Kopf, `.data`/`.bss` ab
+  `0x10000000`. Andere belegte Abschnitte werden abgelehnt, `.data` ist Pflicht.
+- Code erreicht die privaten Daten über `x28` (seitenausgerichtete Datenbasis): Jedes `ADRP`
+  auf eine Datenadresse wird zu `ADD Xd,X28,#seite,LSL #12`, die zugehörige Low-12-Relokation
+  bleibt. Erlaubt sind nur PC-relative Relokationen; GOT-Zugriffe werden mit Hinweis auf
+  `-fvisibility=hidden` abgelehnt.
+- Treiber: `--tylan 0x0E01 --attrev 0xA000` (Dateimanager `0x0D01`) statt des Nachpatchens in
+  `tools_build_drivers.py`.
+
+Die Systemmodule mit `programs/program.ld` (`pipeman`, `platform`, `ioman`, `scf`, …) haben
+kein `.data` und einen eigenen Packweg in `tools_build_modules.py`; qmod lehnt sie ab.
+
+### RV64
+
+Ersetzt `kernel_riscv64/shared_program.py` (Programme, Shell, Q9-Tools):
+
+- ELF64 RISC-V, gelinkt mit `program.ld` und `--emit-relocs`: `.image` ab `0x58`,
+  `.data`/`.bss` ab `0x10000000`.
+- Zwei Datenfenster von ±2 KiB: `s11` = Datenbasis + `dbias` (Kopf `0x44`), `gp` =
+  Datenbasis + zweiter Bias (Kopf `0x48`). Passen alle Datenoffsets in ein Fenster, liegt
+  `dbias` in ihrer Mitte; sonst wird an der größten Lücke geteilt, bei der beide Hälften
+  passen. Jedes `AUIPC`/`PCREL_LO12_I/S`-Paar auf private Daten wird zu `addi rd,basis,0`
+  plus Load/Store/`addi` mit dem Offset im Fenster.
+- Relokationen in Debug-Abschnitten werden übergangen, in anderen Abschnitten abgelehnt;
+  belegte Abschnitte außer `.image`, `.data`, `.bss` ebenfalls.
+- Abweichend vom Python-Konverter (der diese Fälle ablehnt): Ein `AUIPC`, das mehrere
+  Loads/Stores teilen, wird einmal umgeschrieben, und ein Fenster reicht bis −2048.
+
+Für ARM64 und RV64 gilt: Eine Datei ganz ohne Relokationsabschnitt (gelinkt ohne
+`--emit-relocs`) wird abgelehnt, weil die Datenzugriffe sonst nicht umgeschrieben werden
+könnten. Ein Programm ohne eine einzige Relokation in Code und Daten (z. B. `spin`) braucht
+dafür mindestens die Debug-Relokationen von `-g`.
+
+Die Systemmodule aus der Gruppenliste von `build_modules.py` (`platform`, `tkvirt`, `ioman`,
+`scf`, `sc16550`, `rfm`, `dwio`) werden ohne `shared_program.py` gepackt (eigenes `module.ld`,
+kein `idata`, ohne `--emit-relocs`) und gehören nicht zu diesem Profil; qmod lehnt sie ab.
+
 ## Bauen
 
 ```sh
 make            # build/qmod
 make test       # tests/x86_test.sh (braucht clang und ld.lld für i386)
+sh tests/compare_modules.sh build/qmod <q9-os-bau> <arbeitsverz>   # ARM64/RV64, siehe Tests
 qmake -P ACA    # ins SDK: $(HOST_OUTPUT_DIR)/qmod
 ```
 
 Die Quellen sind ISO C89 ohne 64-Bit-Typ: 64-Bit-Felder im ELF werden angenommen, solange sie
-in 32 Bit passen. QCC übersetzt sie für Q9/68k (eine Übersetzungseinheit, die die vier
-Quellen einbindet).
+in 32 Bit passen. QCC übersetzt sie für Q9/68k (eine Übersetzungseinheit, die alle Quellen
+einbindet; deshalb tragen die `static`-Namen der Ziele die Präfixe `a64_`/`rv_`). Seit ARM64
+und RV64 ist der Code größer als 32 KiB, dafür braucht es `qcc --largedata` (sonst
+`branch too far` beim Aufruf von `tc_mul_i32`).
 
 ## Tests
+
+`tests/rv64_test.sh` baut Module aus `tests/rv64_module.S` (clang für RISC-V, ld.lld) und prüft
+ein gültiges Modul, ein geteiltes `AUIPC`, zwei Datenfenster, das Fensterende −2048 mit
+`--data-bias`, initialisierte Zeiger und die Ablehnung eines eigenen Konstantenabschnitts und
+einer Datei ohne `--emit-relocs`.
 
 `tests/x86_test.sh` baut ein Minimalmodul aus `tests/x86_module.S` und prüft: Umwandlung und
 `--check` eines gültigen Moduls, Modul = `.text` plus Endstück, und die Ablehnung einer
@@ -72,14 +153,28 @@ Q9-Tools-Baus (Sitzungsprogramme, I/O-Manager, Dateimanager, Treiber, 39 Tools) 
 byte-gleich zur Ausgabe der Bauskripte; der QEMU-Abbildtest besteht mit qmod-Modulen wie mit
 den alten.
 
+`tests/compare_modules.sh <qmod> <bau> <arbeitsverz>` wandelt jede `<name>.elf` eines
+Q9-OS-Baus um, zu der es `<bau>/modules/<name>.mod` gibt, und vergleicht byteweise; Stack,
+Typ/Sprache und Attribute/Revision kommen aus dem Referenzmodul, so wie die Bauskripte sie
+übergeben. Stand 2026-12-11 (Q9-OS `f73e6ab`, Q9-Tools `0a7096b`):
+
+| Bau | byte-gleich | abgelehnt (anderer Packweg) |
+|---|---|---|
+| ARM64 virt (`kernel_arm64/build.sh`) | 48 von 48 | 9 Systemmodule |
+| ARM64 Pi 400 (`Q9A_BOARD=pi400`, mit 6 Treibern) | 58 von 58 | 9 Systemmodule |
+| RV64 (`kernel_riscv64/build_modules.py`) | 41 von 41 | 7 Systemmodule |
+
+RV64 auf macOS: `riscv64-elf-gcc` aus Homebrew hat keine newlib-Header (der Kernel in
+`build.sh` baut deshalb nicht), und `riscv64-elf-ld` 2.47 bricht beim Linken von `sysgo` mit
+einer BFD-Assertion ab. Die Module baut
+`Q9R_CC=riscv64-elf-gcc Q9R_LD=ld.lld Q9R_OBJCOPY=riscv64-elf-objcopy Q9R_NM=riscv64-elf-nm python3 kernel/kernel_riscv64/build_modules.py <bau>`.
+
 ## Nächste Schritte
 
-1. ARM64 und RV64: die Konverter aus Q9-OS (`kernel_arm64/shared_module.py`,
-   `kernel_riscv64/shared_program.py`), byte-gleich.
-2. ESP32 mit der Zeigertabelle `QXR1`.
-3. Kopf aus Optionen (Name, Typ, Attribute, Edition, Daten, Stack, Einsprungsymbol) statt
-   Kopf-Makros in den Einsprungquellen.
-4. Q9-OS-Bauskripte und qmake-Zielabschnitte benutzen qmod.
-5. x86 mit initialisierten Daten: `idata`/`idref` und `EBX` als Zeiger auf die statischen
+1. ESP32 mit der Zeigertabelle `QXR1`.
+2. Kopf aus Optionen (Name, Typ, Attribute, Edition, Daten, Stack, Einsprungsymbol) statt
+   Kopf-Makros in den Einsprungquellen; `--stack`, `--tylan`, `--attrev` gibt es schon.
+3. Q9-OS-Bauskripte und qmake-Zielabschnitte benutzen qmod.
+4. x86 mit initialisierten Daten: `idata`/`idref` und `EBX` als Zeiger auf die statischen
    Daten mit Daten-Bias, der Aufbau des Referenzsystems; dafür muss der Kernel `idata` beim
    Start kopieren.
