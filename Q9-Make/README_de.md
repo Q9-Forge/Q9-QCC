@@ -185,6 +185,14 @@ sich nur bei Cross-Konfigurationen.
 | `L`  | Linux (Debian) x86_64         |
 | `R`  | Linux (Raspberry OS) arm64    |
 | `W`  | Windows 11 x86_64             |
+| `H`  | Linux ARM32                   |
+| `M`  | Q9 ARM64                      |
+| `V`  | Q9 RV32 (RISC-V 32)           |
+| `Y`  | Q9 RV64 (RISC-V 64)           |
+| `E`  | Q9 ESP32 (Xtensa LX6)         |
+
+Für `Y` und `E` gibt es erst Plattform-Blöcke; ihre Compiler-Blöcke folgen mit den
+Compiler-Hüllen, die ein Q9-Modul verpacken.
 
 ### Compiler-Codes (2. Stelle)
 
@@ -193,11 +201,48 @@ sich nur bei Cross-Konfigurationen.
 | `C`  | Clang                                            |
 | `G`  | GNU GCC                                          |
 | `Q`  | QCC (der eigene Compiler dieses Projekts)        |
+| `M`  | nativer Compiler des Referenzsystems auf Q9      |
+| `X`  | Cross-Compiler des Referenzsystems               |
 
 Der Buchstabe `Q` wird in der System- und in der Compiler-Tabelle wiederverwendet; das ist
 eindeutig, weil die Bedeutung jedes Buchstabens allein von seiner Position
 im Dreibuchstaben-Code abhaengt, nicht vom Buchstaben selbst (dasselbe
 Prinzip wie bei ISO-Laender- gegenueber Waehrungscodes).
+
+### `[target: ...]`-Abschnitte in einer q9makefile
+
+Eine q9makefile kann mehrere Konfigurationen mit einem Abschnitt `[target: COMPILER OS CPU]`
+beschreiben, mit den Wörtern aus `[letters: ...]` in `qmake.conf` und `*` für jeden Wert. Für eine
+Konfiguration nimmt qmake:
+
+1. den Abschnitt mit ihrem genauen Namen (`[AQQ]`), wenn die q9makefile einen hat;
+2. sonst den `[target: ...]`-Abschnitt, der zu ihrem Compiler und Zielsystem passt und die meisten
+   festen Wörter hat. Zwei gleich genau passende Abschnitte sind ein Fehler.
+
+Beispiel: Ein Abschnitt baut ein Programm mit QCC für Q9/68k auf jedem Entwicklungssystem.
+
+```text
+[target: QCC Q9 68K]
+all: $(TARGET_OUTPUT_DIR)/$(APP)
+$(TARGET_OUTPUT_DIR)/$(APP): free.c $(TARGET_TOOL_DEPS)
+	$(TARGET_RUN_PREFIX) $(TARGET_CC) $(TARGET_CFLAGS) -I$(DEFS) -o "$(TARGET_OUTPUT_DIR)/$(APP)" $(SOURCE)
+```
+
+Was sich zwischen den Entwicklungssystemen unterscheidet, steht in den Host-Blöcken von
+`qmake.conf`: `TARGET_RUN_PREFIX` legt das Ausgabeverzeichnis an und findet die Werkzeugkette
+(Windows: nur das Verzeichnis; Q9: leer), `TARGET_TOOL_DEPS` nennt die Dateien, von denen ein
+QCC-Bau abhängt (unter Windows und auf Q9 leer). Eine Variable in den Voraussetzungen darf zu
+mehreren Dateien oder zu keiner werden.
+
+Ohne `-P` führt qmake jede Konfiguration aus, die ein solcher Abschnitt abdeckt: jede Kombination
+der Buchstabentabellen, deren Compiler und Zielsystem passen und die `qmake.conf` vollständig
+beschreibt (ein Abschnitt mit ihrem Namen, oder ein `[host: OS CPU]`- und ein
+`[target: COMPILER OS CPU]`-Block ohne `*`). `--list-configs` zeigt sie. Konfigurationen für ein
+anderes Entwicklungssystem werden wie bisher übersprungen. Eine q9makefile darf bis zu 48
+Konfigurationen haben.
+
+`qmake -P NAME --dump-rules` gibt die Regeln und Befehle aus, die für eine Konfiguration gelten
+(mit dem gewählten Abschnitt), ohne etwas auszuführen.
 
 ### Build-Matrix
 

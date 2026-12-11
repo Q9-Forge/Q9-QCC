@@ -125,9 +125,9 @@ Section assignments in `q9makefile` override the matching profile section;
 environment variables override both, and `-DNAME=value` has highest priority.
 [`toolchains/example.conf`](toolchains/example.conf) lists the available
 settings without assuming unverified compiler-specific flags.
-[`toolchains/qmake.conf`](toolchains/qmake.conf) contains `[ACA]`,
-`[ACI]`, `[AQQ]`, `[LGL]`, `[LQQ]`, `[WCW]`, `[WQQ]`
-and `[QQQ]`. Use `qmake macX64` to build the host tools as Intel
+[`toolchains/qmake.conf`](toolchains/qmake.conf) composes the configurations from blocks (see
+below); the native Q9 configurations `[QQQ]`, `[PQP]`, `[QQP]` and `[MQM]` keep sections of their
+own. Use `qmake macX64` to build the host tools as Intel
 x86_64 Mach-O binaries into `Q9SDK/DEVTOOLS/MACOS_X86_64/BIN`; this profile
 sets a macOS 10.13 deployment target. The artifacts were built and launched
 under Rosetta on Apple Silicon; testing on physical Intel hardware remains
@@ -152,9 +152,43 @@ compiler only, `[target: * Q9 68K]` for the platform only). Blocks with more fix
 variable `CONFIG` holds the name. Two equally specific blocks must not set one variable
 differently, and qmake reports it unless a more specific block sets the variable again. A section
 named like the configuration (`[AQQ]`) takes precedence and disables the composition, so single
-configurations can stay explicit. `qmake -P NAME --dump-config` prints the resulting variables;
-`toolchains/qmake.blocks.conf` holds all configurations of `qmake.conf` as blocks, and
-`tests/blocks_test.sh` checks that both files give the same values.
+configurations can stay explicit. `qmake -P NAME --dump-config` prints the resulting variables.
+`toolchains/qmake.conf` is written in this block form; `tests/qmake.explicit.conf` keeps the former
+file with one section per configuration, and `tests/blocks_test.sh` checks that both give the same
+values.
+
+## `[target: ...]` sections in a q9makefile
+
+A q9makefile can describe several configurations with one section `[target: COMPILER OS CPU]`,
+with the words of `[letters: ...]` in `qmake.conf` and `*` for any value. For a configuration
+qmake uses:
+
+1. the section of its exact name (`[AQQ]`), if the q9makefile has one;
+2. otherwise the `[target: ...]` section that matches its compiler and target system with the
+   most fixed words. Two equally specific matching sections are an error.
+
+Example: one section builds a program with QCC for Q9/68k on every workstation.
+
+```text
+[target: QCC Q9 68K]
+all: $(TARGET_OUTPUT_DIR)/$(APP)
+$(TARGET_OUTPUT_DIR)/$(APP): free.c $(TARGET_TOOL_DEPS)
+	$(TARGET_RUN_PREFIX) $(TARGET_CC) $(TARGET_CFLAGS) -I$(DEFS) -o "$(TARGET_OUTPUT_DIR)/$(APP)" $(SOURCE)
+```
+
+What differs between workstations lives in the host blocks of `qmake.conf`:
+`TARGET_RUN_PREFIX` creates the output directory and finds the tool chain (Windows: the
+directory only; Q9: empty), `TARGET_TOOL_DEPS` names the files a QCC build depends on (empty on
+Windows and Q9). A prerequisite variable may expand to several files or to none.
+
+Without `-P`, qmake runs every configuration such a section covers: every combination of the
+letter tables whose compiler and target system match and that `qmake.conf` defines completely (a
+section of its name, or a `[host: OS CPU]` and a `[target: COMPILER OS CPU]` block without `*`).
+`--list-configs` shows them. Configurations for another workstation are skipped as usual. A
+q9makefile may have up to 48 configurations.
+
+`qmake -P NAME --dump-rules` prints the rules and commands that apply to a configuration (with the
+section that was chosen) without running anything.
 
 ## Initial platform scope
 
@@ -219,6 +253,14 @@ cross-compiling configurations.
 | `L`  | Linux (Debian) x86_64         |
 | `R`  | Linux (Raspberry OS) arm64    |
 | `W`  | Windows 11 x86_64             |
+| `H`  | Linux ARM32                   |
+| `M`  | Q9 ARM64                      |
+| `V`  | Q9 RV32 (RISC-V 32)           |
+| `Y`  | Q9 RV64 (RISC-V 64)           |
+| `E`  | Q9 ESP32 (Xtensa LX6)         |
+
+`Y` and `E` have platform blocks only; their compiler blocks follow with the compiler wrappers
+that package a Q9 module.
 
 ### Compiler codes (2nd letter)
 
@@ -227,6 +269,8 @@ cross-compiling configurations.
 | `C`  | Clang                                          |
 | `G`  | GNU GCC                                        |
 | `Q`  | QCC (this project's own compiler)              |
+| `M`  | native compiler of the reference system on Q9  |
+| `X`  | cross compiler of the reference system         |
 
 The letter `Q` is reused
 between the system table and the compiler table; this is unambiguous because
