@@ -97,6 +97,34 @@ expect_refused "missing --emit-relocs refused" "$work/norelocs.elf" "emit-relocs
 expect_refused "object file refused" "$work/good.o" "not an object file"
 expect_refused "non-ELF input refused" "$here/x86_module.S" "not an ELF file"
 
+# Header from options: a reserved head plus options gives the same module as the header macros.
+build reserved -DNOHEADER
+if "$qmod" -q --entry mod_entry --data 256 --stack 4096 -o "$work/reserved.mod" \
+        "$work/reserved.elf" 2> "$work/err" && cmp -s "$work/reserved.mod" "$work/good.mod"; then
+    pass "reserved head + options = module of the header macros"
+else
+    fail "reserved head + options ($(cat "$work/err"))"
+fi
+expect_refused "reserved head without entry refused" "$work/reserved.elf" "give --entry"
+build noname -DNOHEADER -DNONAME
+if "$qmod" --name appended --entry mod_entry -o "$work/noname.mod" "$work/noname.elf" \
+        > "$work/summary" 2> "$work/err" &&
+   grep -q '^appended .*type 01/01' "$work/summary"; then
+    pass "--name appends the name"
+else
+    fail "--name appends the name ($(cat "$work/err" "$work/summary"))"
+fi
+expect_refused "reserved head without name refused" "$work/noname.elf" "give --name"
+if "$qmod" --type driver --lang object --attr 0xa0 --rev 2 --edition 7 --data 64 \
+        -o "$work/fields.mod" "$work/good.elf" > "$work/summary" 2> "$work/err" &&
+   grep -q 'type 0e/01' "$work/summary" &&
+   [ "$(od -An -tx1 -j 20 -N 4 "$work/fields.mod" | tr -d ' \n')" = 02a00700 ] &&
+   [ "$(od -An -tu4 -j 44 -N 4 "$work/fields.mod" | tr -d ' \n')" = 64 ]; then
+    pass "--type --lang --attr --rev --edition --data set their fields"
+else
+    fail "header fields ($(cat "$work/err" "$work/summary"))"
+fi
+
 # Damage one byte of the code: the CRC must catch it.
 cp "$work/good.mod" "$work/bad.mod"
 printf '\377' | dd of="$work/bad.mod" bs=1 seek=100 conv=notrunc 2> /dev/null

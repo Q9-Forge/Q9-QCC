@@ -7,7 +7,7 @@
  *              (per-instance state comes from the kernel in EBX). Only relocations that stay
  *              valid when the whole module moves are accepted.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.20
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,11 +16,14 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-11| 0.10| Initial version                                                          | cla
+ * 26-12-11| 0.20| Header from options: reserved head (88 zero bytes), --name appended to   | cla
+ *         |     | .text; defaults data 256, stack 8192 as cmds/x86/q9rt_x86_entry.S        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "header.h"
 #include "module.h"
 #include "target.h"
 
@@ -40,6 +43,8 @@
 #define IMAGE_SECTION   ".text"
 #define GOT_SECTION     ".got.plt"
 #define GOT_RESERVED    12UL    /* three reserved words of the GOT, no entries */
+#define DEFAULT_DATA    256UL   /* defaults of a header written from options, as in */
+#define DEFAULT_STACK   8192UL  /* cmds/x86/q9rt_x86_entry.S */
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    relocation_name
@@ -164,12 +169,16 @@ static int check_relocations(ElfFile *elf)
  * Description: Build the module image of a linked Q9/x86 program, driver, file manager or
  *              descriptor: the contents of .text plus the reserved trailer.
  * Parameter:   ElfFile *elf                          linked file
+ *              const ModuleOptions *options          command-line values (name)
  *              ModuleImage *image                    receives the image (caller frees bytes)
  * Return:      int                                   1 on success
  *-------------------------------------------------------------------------------------------------*/
-int x86_convert(ElfFile *elf, ModuleImage *image)
+int x86_convert(ElfFile *elf, const ModuleOptions *options, ModuleImage *image)
 {
     const ElfSection *text;
+    const unsigned char *head;
+    ByteBuffer module;
+    int ok;
 
     if (elf->wide || elf->big || elf->machine != ELF_MACHINE_386) {
         fprintf(stderr, "qmod: x86 needs a little-endian ELF32 file for the i386\n");
@@ -186,17 +195,29 @@ int x86_convert(ElfFile *elf, ModuleImage *image)
     }
     if (!check_sections(elf, text) || !check_relocations(elf))
         return 0;
-    if (text->size < MODULE_HEADER_SIZE ||
-        module_get16(elf->raw + text->offset + MODULE_SYNC) != TARGET_X86_SYNC) {
-        fprintf(stderr, "qmod: %s does not start with an x86 module header\n", IMAGE_SECTION);
+    head = elf->raw + text->offset;
+    image->reserved_head = header_reserved(head, text->size);
+    if (!image->reserved_head && (text->size < MODULE_HEADER_SIZE ||
+                                  module_get16(head + MODULE_SYNC) != TARGET_X86_SYNC)) {
+        fprintf(stderr, "qmod: %s does not start with an x86 module header or 88 reserved zero "
+                "bytes\n", IMAGE_SECTION);
         return 0;
     }
-    image->size = text->size + MODULE_TRAILER_SIZE;
-    image->bytes = (unsigned char *)calloc(image->size, 1);
-    if (image->bytes == NULL) {
-        fprintf(stderr, "qmod: out of memory\n");
+    image->base = 0;
+    image->name_offset = 0;
+    image->default_data = DEFAULT_DATA;
+    image->default_stack = DEFAULT_STACK;
+    image->minimum_data = 0;
+    buffer_init(&module);
+    ok = buffer_append(&module, head, text->size);
+    if (ok && options->name != NULL)
+        ok = header_append_name(&module, options->name, &image->name_offset);
+    ok = ok && buffer_zero(&module, MODULE_TRAILER_SIZE);
+    if (!ok) {
+        buffer_free(&module);
         return 0;
     }
-    memcpy(image->bytes, elf->raw + text->offset, text->size);
+    image->bytes = module.bytes;
+    image->size = module.size;
     return 1;
 }

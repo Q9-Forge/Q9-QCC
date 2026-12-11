@@ -89,10 +89,29 @@ fi
 
 if "$qmod" -q --resident -o "$work/resident.mod" "$work/good.elf" 2> "$work/err" &&
    "$qmod" -q --check "$work/resident.mod"; then
-    [ "$(word "$work/resident.mod" 72)" = 00000000 ] && pass "resident module: no QXR1 table" ||
+    [ "$(word "$work/resident.mod" 72)" = 3f400000 ] && pass "resident module: no QXR1 table, data-bus address kept" ||
         fail "resident module ($(word "$work/resident.mod" 72))"
 else
     fail "resident module converts ($(cat "$work/err"))"
+fi
+
+# Header from options: the ELF entry, q9a_module_name and the defaults (data 256, stack 4096,
+# resident: data-bus address from .rodata) give the same modules as the written header.
+build reserved -DNOHEADER
+if "$qmod" -q -o "$work/reserved.mod" "$work/reserved.elf" 2> "$work/err" &&
+   cmp -s "$work/reserved.mod" "$work/good.mod" &&
+   "$qmod" -q --resident -o "$work/reserved_resident.mod" "$work/reserved.elf" 2>> "$work/err" &&
+   cmp -s "$work/reserved_resident.mod" "$work/resident.mod"; then
+    pass "reserved head = written header (loadable and resident)"
+else
+    fail "reserved head ($(cat "$work/err"))"
+fi
+if "$qmod" -q --name named -o "$work/named.mod" "$work/good.elf" 2> "$work/err" &&
+   "$qmod" --check "$work/named.mod" | grep -q '^named ' &&
+   [ $(( 0x$(word "$work/named.mod" 12) )) -lt $(( 0x$(word "$work/named.mod" 80) )) ]; then
+    pass "--name lies in the constants, before the QXR1 table"
+else
+    fail "--name before the table ($(cat "$work/err"))"
 fi
 
 build data -DDATA

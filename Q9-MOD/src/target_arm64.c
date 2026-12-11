@@ -9,7 +9,7 @@
  *              a data address becomes ADD Xd,X28,#page,LSL #12; the paired low-12 relocation
  *              stays as linked.
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.20
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -19,11 +19,14 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-11| 0.10| Initial version, byte-identical to shared_module.py                      | cla
  * 26-12-11| 0.11| Review: refuse a data page that does not fit the 12-bit ADD immediate    | cla
+ * 26-12-11| 0.20| Header from options: --name appended after the code (then no            | cla
+ *         |     | q9a_module_name needed); --data at least the private data                |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "header.h"
 #include "idata.h"
 #include "module.h"
 #include "target.h"
@@ -391,7 +394,8 @@ static int a64_relocate(Arm64Job *job)
 int arm64_convert(ElfFile *elf, const ModuleOptions *options, ModuleImage *image)
 {
     Arm64Job job;
-    ElfSymbol name;
+    ElfSymbol symbol;
+    unsigned long name = 0;
     unsigned long idata;
     unsigned long idref;
     int ok = 0;
@@ -409,12 +413,20 @@ int arm64_convert(ElfFile *elf, const ModuleOptions *options, ModuleImage *image
     buffer_init(&job.code);
     offsets_init(&job.code_refs);
     offsets_init(&job.data_refs);
-    if (!elf_find_symbol(elf, "q9a_module_name", &name)) {
-        fprintf(stderr, "qmod: q9a_module_name: %s\n", elf->error);
+    image->name_offset = 0;
+    if (options->name == NULL && !elf_find_symbol(elf, "q9a_module_name", &symbol)) {
+        fprintf(stderr, "qmod: q9a_module_name: %s (or give --name)\n", elf->error);
     } else if (a64_load_code(&job) && a64_load_data(&job) && a64_relocate(&job)) {
-        if (name.value >= job.code.size) {
+        if (options->name != NULL) {
+            ok = header_append_name(&job.code, options->name, &image->name_offset);
+            name = image->name_offset;
+        } else if (symbol.value >= job.code.size) {
             fprintf(stderr, "qmod: module name is outside the code\n");
         } else {
+            name = symbol.value;
+            ok = 1;
+        }
+        if (ok) {
             idata = job.code.size;
             ok = idata_write(&job.code, job.data, job.data_length);
             idref = job.code.size;
@@ -423,11 +435,13 @@ int arm64_convert(ElfFile *elf, const ModuleOptions *options, ModuleImage *image
             if (!ok) {
                 fprintf(stderr, "qmod: out of memory\n");
             } else {
-                module_header64(job.code.bytes, TARGET_ARM64_SYNC, name.value, job.data_size,
-                                options->stack_set ? options->stack : A64_DEFAULT_STACK, idata,
-                                idref);
+                module_header64(job.code.bytes, TARGET_ARM64_SYNC, name, job.data_size,
+                                A64_DEFAULT_STACK, idata, idref);
                 image->bytes = job.code.bytes;
                 image->size = job.code.size;
+                image->base = 0;
+                image->reserved_head = 0;
+                image->minimum_data = job.data_size;
                 buffer_init(&job.code);
             }
         }
