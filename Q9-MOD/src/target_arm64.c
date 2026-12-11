@@ -9,7 +9,7 @@
  *              a data address becomes ADD Xd,X28,#page,LSL #12; the paired low-12 relocation
  *              stays as linked.
  * Owner:       afoe / cla
- * Version:     0.10
+ * Version:     0.11
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +18,7 @@
  * Date    | Ver.| Description                                                              | By
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-11| 0.10| Initial version, byte-identical to shared_module.py                      | cla
+ * 26-12-11| 0.11| Review: refuse a data page that does not fit the 12-bit ADD immediate    | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -53,6 +54,7 @@
 #define A64_DATA_BASE_REGISTER 28UL         /* x28 holds the page-aligned private data base */
 #define A64_REGISTER_MASK      31UL
 #define A64_DATA_LIMIT         0x1000000UL  /* 16 MiB of private data */
+#define A64_ADD_IMMEDIATE      0xFFFUL      /* largest page number of ADD ...,LSL #12 */
 #define A64_DEFAULT_STACK      16384UL
 
 /*-------------------------------------------------------------------------------------------------
@@ -257,6 +259,11 @@ static int a64_code_relocation(Arm64Job *job, const ElfRelocation *relocation, l
         if ((instruction & A64_ADRP_MASK) != A64_ADRP_OPCODE ||
             (instruction & A64_REGISTER_MASK) == A64_REGISTER_MASK) {
             fprintf(stderr, "qmod: expected ADRP at 0x%lx\n", relocation->offset);
+            return 0;
+        }
+        if (((unsigned long)offset >> 12) > A64_ADD_IMMEDIATE) {
+            fprintf(stderr, "qmod: data page of the reference at 0x%lx does not fit the ADD "
+                    "immediate (end of a 16 MiB data area)\n", relocation->offset);
             return 0;
         }
         module_put32(at, A64_ADD_X_LSL12 | (((unsigned long)offset >> 12) << 10) |
