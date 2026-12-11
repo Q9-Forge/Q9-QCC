@@ -4,9 +4,10 @@
  * Description: Portable C89 build tool. Reads a q9makefile with configuration sections and a
  *              shared toolchain profile qmake.conf (explicit sections or blocks composed from
  *              [host:], [target:] and [letters:] sections), expands variables, recurses into
- *              SUBDIRS and rebuilds outdated targets.
+ *              SUBDIRS and rebuilds outdated targets. A q9makefile may describe several
+ *              configurations with one [target: COMPILER OS CPU] section.
  * Owner:       afoe / cla
- * Version:     0.22
+ * Version:     0.30
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -24,6 +25,8 @@
  * 26-12-04| 0.22| Compilable by QCC for Q9 ARM64: typedefs after their structs, free cast  | ada
  *         |     | (KNOWN_BUGS 9, 23, 26); on Q9 the configuration's HOST_ARCH must match   |
  *         |     | the CPU qmake was built for (68k, x86, arm64)                            |
+ * 26-12-11| 0.30| [target: COMPILER OS CPU] sections in q9makefiles, selected through the  | cla
+ *         |     | letters of the toolchain; up to 48 configurations; --dump-rules          |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -40,7 +43,8 @@
 #define MAX_VAR_NAME 64
 #define MAX_SUBDIRS 16
 #define MAX_DEPTH 16
-#define MAX_CONFIGS 16
+#define MAX_CONFIGS 48
+#define MAX_LETTERS 32
 
 /* Each typedef follows its struct: QCC cannot yet use a typedef of a struct that is defined
    later (KNOWN_BUGS 9) or a self-reference through it (KNOWN_BUGS 23). */
@@ -85,6 +89,14 @@ static int block_section_count;
 static int loading_layer = -1;         /* >= 0 while a composed layer is loaded */
 static char loading_source[MAX_NAME];  /* section that is being read */
 static int dump_config;
+static int dump_rules;
+/* [target: COMPILER OS CPU] sections of a q9makefile (2026-12-11): project_pass is 1 while the
+   project file is read, project_pattern names the section that applies to the active
+   configuration when the project has no section of its exact name. */
+static int project_pass;
+static int project_has_patterns;
+static char project_pattern[MAX_NAME];
+static char toolchain_path[MAX_COMMAND];   /* toolchain profile of the last load, "" if none */
 static char reported_toolchain_profiles[MAX_CONFIGS][MAX_COMMAND];
 static int reported_toolchain_profile_count;
 static FILE *failed_command_output;
@@ -123,12 +135,14 @@ static void usage(const char *program)
     printf("  -DNAME=value        override a make variable\n");
     printf("  --list-configs      list configuration sections in the project file\n");
     printf("  --dump-config       print the variables of the configuration selected with -P\n");
+    printf("  --dump-rules        print the rules and commands of the configuration selected with -P\n");
 }
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    section_matches
  * Description: Check whether a file section applies to the active configuration: [global] always
- *              applies, otherwise only the selected section.
+ *              applies, otherwise the section of the configuration's name and, in the project
+ *              file, the [target: ...] section selected for it.
  * Parameter:   const char *name                      section name
  * Return:      int                                   1 if the section applies
  *-------------------------------------------------------------------------------------------------*/
@@ -140,7 +154,8 @@ static int section_matches(const char *name)
             if (strcmp(block_sections[i], name) == 0) return 1;
         return 0;
     }
-    return strcmp(name, "global") == 0 || strcmp(name, active_section) == 0;
+    return strcmp(name, "global") == 0 || strcmp(name, active_section) == 0 ||
+           (project_pass && project_pattern[0] != '\0' && strcmp(name, project_pattern) == 0);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -172,6 +187,7 @@ static int discover_configurations(void)
     FILE *file;
     char line[MAX_LINE];
     configuration_count = 0;
+    project_has_patterns = 0;
     if (!add_configuration("global")) return 0;
     file = fopen(project_file, "r");
     if (file == (FILE *)0) {
@@ -183,6 +199,11 @@ static int discover_configurations(void)
         size_t length = strlen(p);
         if (length >= 3 && p[0] == '[' && p[length - 1] == ']') {
             p[length - 1] = '\0';
+            if (strncmp(p + 1, "target:", 7) == 0) {
+                /* a pattern, not a configuration name; expand_pattern_configurations() */
+                project_has_patterns = 1;
+                continue;
+            }
             if (!add_configuration(p + 1)) {
                 fprintf(stderr, "qmake: invalid or too many configuration sections\n");
                 fclose(file);
@@ -954,6 +975,193 @@ static int load_composed_configuration(const char *toolchain_file)
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    configuration_values
+ * Description: Look up the compiler and the target system of a three-letter configuration name in
+ *              the [letters: ...] sections of a toolchain file.
+ * Parameter:   const char *toolchain_file            toolchain profile
+ *              const char *name                      configuration name such as AQQ
+ *              char *compiler                        receives the compiler (MAX_NAME bytes)
+ *              char *os                              receives the target OS (MAX_VAR_NAME bytes)
+ *              char *cpu                             receives the target CPU (MAX_VAR_NAME bytes)
+ * Return:      int                                   1 if all three were found
+ *-------------------------------------------------------------------------------------------------*/
+static int configuration_values(const char *toolchain_file, const char *name, char *compiler,
+                                char *os, char *cpu)
+{
+    char system[MAX_NAME];
+    if (strlen(name) != 3) return 0;
+    return read_letter(toolchain_file, "compiler", name[1], compiler, MAX_NAME) &&
+           read_letter(toolchain_file, "system", name[2], system, sizeof(system)) &&
+           split_system(system, os, cpu);
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    find_project_pattern
+ * Description: Find the [target: COMPILER OS CPU] section of the project file for a compiler and
+ *              a target system: the one with the most words that are not '*'. Two such sections
+ *              of the same rank are an error.
+ * Parameter:   const char *compiler                  compiler name
+ *              const char *os                        target OS
+ *              const char *cpu                       target CPU
+ *              char *out                             receives the section name (MAX_NAME bytes)
+ * Return:      int                                   1 found, 0 none, -1 ambiguous
+ *-------------------------------------------------------------------------------------------------*/
+static int find_project_pattern(const char *compiler, const char *os, const char *cpu, char *out)
+{
+    const char *values[3];
+    int specificity, found = 0;
+    values[0] = compiler;
+    values[1] = os;
+    values[2] = cpu;
+    out[0] = '\0';
+    for (specificity = 3; specificity >= 0 && !found; --specificity) {
+        int count = collect_blocks(project_file, "target", values, 3, specificity);
+        if (count > 1) {
+            fprintf(stderr, "qmake: [%s] and [%s] in %s both apply to %s %s %s\n",
+                    block_sections[0], block_sections[1], project_file, compiler, os, cpu);
+            block_section_count = 0;
+            return -1;
+        }
+        if (count == 1) {
+            strcpy(out, block_sections[0]);
+            found = 1;
+        }
+    }
+    block_section_count = 0;
+    return found;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    select_project_pattern
+ * Description: Decide which [target: ...] section of the project file applies to the active
+ *              configuration: none if the project has a section of the configuration's exact
+ *              name, otherwise the best match for the configuration's compiler and target system.
+ * Parameter:   const char *toolchain_file            toolchain profile with the letter tables
+ * Return:      int                                   1 on success, 0 if two sections are ambiguous
+ *-------------------------------------------------------------------------------------------------*/
+static int select_project_pattern(const char *toolchain_file)
+{
+    char compiler[MAX_NAME], os[MAX_VAR_NAME], cpu[MAX_VAR_NAME];
+    project_pattern[0] = '\0';
+    if (!project_has_patterns || strcmp(active_section, "global") == 0 ||
+        file_has_section(project_file, active_section) ||
+        !configuration_values(toolchain_file, active_section, compiler, os, cpu)) return 1;
+    return find_project_pattern(compiler, os, cpu, project_pattern) >= 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    read_letters
+ * Description: Collect the letters defined in one [letters: kind] section.
+ * Parameter:   const char *path                      toolchain file
+ *              const char *kind                      "system" or "compiler"
+ *              char *out                             receives the letters (MAX_LETTERS + 1 bytes)
+ * Return:      int                                   number of letters
+ *-------------------------------------------------------------------------------------------------*/
+static int read_letters(const char *path, const char *kind, char *out)
+{
+    FILE *file = fopen(path, "r");
+    char line[MAX_LINE];
+    char wanted[MAX_NAME];
+    int in_section = 0, count = 0;
+    out[0] = '\0';
+    if (file == (FILE *)0) return 0;
+    sprintf(wanted, "letters: %s", kind);
+    while (fgets(line, sizeof(line), file) != (char *)0) {
+        char *p = trim(line);
+        size_t length = strlen(p);
+        if (*p == '[') {
+            in_section = length >= 3 && p[length - 1] == ']' &&
+                         strncmp(p + 1, wanted, length - 2) == 0 && strlen(wanted) == length - 2;
+            continue;
+        }
+        if (in_section && *p != '\0' && *p != '#' && count < MAX_LETTERS) {
+            char *key_end = p + 1;
+            while (*key_end == ' ' || *key_end == '\t') ++key_end;
+            if (*key_end == '=') {
+                out[count++] = p[0];
+                out[count] = '\0';
+            }
+        }
+    }
+    fclose(file);
+    return count;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    toolchain_defines
+ * Description: Check whether the toolchain file describes a configuration completely: a section
+ *              of its name, or a [host: OS CPU] block for its workstation and a
+ *              [target: COMPILER OS CPU] block for its compiler and target system, both without
+ *              '*'. Only such configurations are generated from [target: ...] sections.
+ * Parameter:   const char *toolchain_file            toolchain profile
+ *              const char *name                      configuration name
+ * Return:      int                                   1 if defined
+ *-------------------------------------------------------------------------------------------------*/
+static int toolchain_defines(const char *toolchain_file, const char *name)
+{
+    char host[MAX_NAME], host_os[MAX_VAR_NAME], host_cpu[MAX_VAR_NAME];
+    char compiler[MAX_NAME], os[MAX_VAR_NAME], cpu[MAX_VAR_NAME];
+    const char *values[3];
+    int defined;
+    if (file_has_section(toolchain_file, name)) return 1;
+    if (!read_letter(toolchain_file, "system", name[0], host, sizeof(host)) ||
+        !split_system(host, host_os, host_cpu) ||
+        !configuration_values(toolchain_file, name, compiler, os, cpu)) return 0;
+    values[0] = host_os;
+    values[1] = host_cpu;
+    values[2] = (const char *)0;
+    defined = collect_blocks(toolchain_file, "host", values, 2, 2) > 0;
+    values[0] = compiler;
+    values[1] = os;
+    values[2] = cpu;
+    defined = defined && collect_blocks(toolchain_file, "target", values, 3, 3) > 0;
+    block_section_count = 0;
+    return defined;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    expand_pattern_configurations
+ * Description: Add the configurations that the [target: ...] sections of the project file cover
+ *              to the list of configurations: every combination of the toolchain's letters whose
+ *              compiler and target system match a section and that the toolchain defines
+ *              completely. Without -P, qmake runs them like named sections; configurations for
+ *              another workstation are skipped there by their HOST_PLATFORM.
+ * Parameter:   none
+ * Return:      int                                   1 on success, 0 on error
+ *-------------------------------------------------------------------------------------------------*/
+static int expand_pattern_configurations(void)
+{
+    char systems[MAX_LETTERS + 1], compilers[MAX_LETTERS + 1];
+    int h, c, t;
+    if (!project_has_patterns) return 1;
+    strcpy(active_section, "global");
+    if (!load_project_description()) return 0;
+    if (toolchain_path[0] == '\0') return 1;
+    read_letters(toolchain_path, "system", systems);
+    read_letters(toolchain_path, "compiler", compilers);
+    for (h = 0; systems[h] != '\0'; ++h) {
+        for (c = 0; compilers[c] != '\0'; ++c) {
+            for (t = 0; systems[t] != '\0'; ++t) {
+                char name[4], compiler[MAX_NAME], os[MAX_VAR_NAME], cpu[MAX_VAR_NAME];
+                char section[MAX_NAME];
+                name[0] = systems[h];
+                name[1] = compilers[c];
+                name[2] = systems[t];
+                name[3] = '\0';
+                if (!configuration_values(toolchain_path, name, compiler, os, cpu)) continue;
+                if (find_project_pattern(compiler, os, cpu, section) <= 0) continue;
+                if (!toolchain_defines(toolchain_path, name)) continue;
+                if (!add_configuration(name)) {
+                    fprintf(stderr, "qmake: too many configurations\n");
+                    return 0;
+                }
+            }
+        }
+    }
+    return 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    load_project_description
  * Description: Load the toolchain profile and the project file. The profile is located by -C, the
  *              host SDK configuration directory, TOOLCHAIN_FILE or the TARGET_ARCH default; it is
@@ -972,7 +1180,14 @@ static int load_project_description(void)
     int explicit_profile = 0, profile_index, profile_reported = 0;
 
     reset_description();
-    if (!load_description(project_file)) return 0;
+    toolchain_path[0] = '\0';
+    project_pattern[0] = '\0';
+    project_pass = 1;
+    if (!load_description(project_file)) {
+        project_pass = 0;
+        return 0;
+    }
+    project_pass = 0;
     selection = variable_value("TOOLCHAIN_FILE");
     toolchain_file[0] = '\0';
     if (config_dir_is_set) {
@@ -1054,7 +1269,14 @@ static int load_project_description(void)
     }
     if (!load_description(toolchain_file)) return 0;
     if (!load_composed_configuration(toolchain_file)) return 0;
-    if (!load_description(project_file)) return 0;
+    strcpy(toolchain_path, toolchain_file);
+    if (!select_project_pattern(toolchain_file)) return 0;
+    project_pass = 1;
+    if (!load_description(project_file)) {
+        project_pass = 0;
+        return 0;
+    }
+    project_pass = 0;
     return 1;
 }
 
@@ -1698,6 +1920,7 @@ int main(int argc, char **argv)
         }
         else if (strcmp(argv[i], "--list-configs") == 0) list_configs = 1;
         else if (strcmp(argv[i], "--dump-config") == 0) dump_config = 1;
+        else if (strcmp(argv[i], "--dump-rules") == 0) dump_rules = 1;
         else if (strcmp(argv[i], "-v") == 0) verbosity = 1;
         else if (strcmp(argv[i], "-vv") == 0) verbosity = 2;
         else if (strncmp(argv[i], "-D", 2) == 0) {
@@ -1723,6 +1946,7 @@ int main(int argc, char **argv)
         else { fprintf(stderr, "qmake: only one target is supported in this version\n"); return 2; }
     }
     if (!discover_configurations()) return 1;
+    if (selected_section[0] == '\0' && !expand_pattern_configurations()) return 1;
     if (list_configs) {
         for (i = 0; i < configuration_count; ++i)
             printf("%s\n", configuration_names[i]);
@@ -1746,6 +1970,36 @@ int main(int argc, char **argv)
             if (!expand_text(variables[order[j]].value, expanded, sizeof(expanded), 0))
                 strcpy(expanded, variables[order[j]].value);
             printf("%s = %s\n", variables[order[j]].name, expanded);
+        }
+        return 0;
+    }
+    if (dump_rules) {
+        int j;
+        if (selected_section[0] == '\0') {
+            fprintf(stderr, "qmake: --dump-rules needs -P configuration\n");
+            return 2;
+        }
+        strcpy(active_section, selected_section);
+        if (!load_project_description()) return 1;
+        if (project_pattern[0] != '\0') printf("# section [%s]\n", project_pattern);
+        for (j = 0; j < rule_count; ++j) {
+            char expanded[MAX_COMMAND];
+            Recipe *recipe;
+            int d;
+            if (!expand_text(rules[j].target, expanded, sizeof(expanded), 0))
+                strcpy(expanded, rules[j].target);
+            printf("%s:", expanded);
+            for (d = 0; d < rules[j].dep_count; ++d) {
+                if (!expand_text(rules[j].deps[d], expanded, sizeof(expanded), 0))
+                    strcpy(expanded, rules[j].deps[d]);
+                printf(" %s", expanded);
+            }
+            printf("\n");
+            for (recipe = rules[j].recipes; recipe != (Recipe *)0; recipe = recipe->next) {
+                if (!expand_text(recipe->command, expanded, sizeof(expanded), 0))
+                    strcpy(expanded, recipe->command);
+                printf("\t%s\n", expanded);
+            }
         }
         return 0;
     }
@@ -1776,7 +2030,9 @@ int main(int argc, char **argv)
         int found = 0;
         for (i = 0; i < configuration_count; ++i)
             if (strcmp(configuration_names[i], selected_section) == 0) found = 1;
-        if (!found) {
+        /* A [target: ...] section may cover the name; process_directory() then reports a
+           configuration that defines no target. */
+        if (!found && !project_has_patterns) {
             fprintf(stderr, "qmake: unknown configuration '%s'\n", selected_section);
             return 2;
         }
