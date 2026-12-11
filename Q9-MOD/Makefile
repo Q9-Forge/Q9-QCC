@@ -32,6 +32,7 @@ $(TARGET): $(SOURCES) $(HEADERS)
 
 test: $(TARGET)
 	sh tests/x86_test.sh $(TARGET)
+	sh tests/rv64_test.sh $(TARGET)
 
 clean:
 	rm -rf $(BUILD)

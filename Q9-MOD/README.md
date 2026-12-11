@@ -108,7 +108,10 @@ Replaces `kernel_riscv64/shared_program.py` (programs, shell, Q9-Tools):
   otherwise they are split at the widest gap that leaves both halves within reach. Every
   `AUIPC`/`PCREL_LO12_I/S` pair addressing private data becomes `addi rd,base,0` plus the
   load/store/`addi` with the offset inside the window.
-- Relocations in debug sections are skipped, in any other section refused.
+- Relocations in debug sections are skipped, in any other section refused; so are allocated
+  sections other than `.image`, `.data`, `.bss`.
+- Unlike the Python converter (which refuses these cases): an `AUIPC` shared by several
+  loads/stores is rewritten once, and a window reaches −2048.
 
 For ARM64 and RV64 a file without any relocation section (linked without `--emit-relocs`) is
 refused, as its data accesses could not be rewritten. A program without a single relocation in
@@ -156,6 +159,11 @@ RV64 the code is larger than 32 KiB and needs `qcc --largedata` (otherwise `bran
 the call of `tc_mul_i32`).
 
 ## Tests
+
+`tests/rv64_test.sh` builds modules from `tests/rv64_module.S` (clang for RISC-V, ld.lld) and
+checks a valid module, a shared `AUIPC`, two data windows, the window end −2048 with
+`--data-bias`, initialised pointers, and the refusal of a separate constant section and of a
+file without `--emit-relocs`.
 
 `tests/x86_test.sh` builds a minimal module from `tests/x86_module.S` and checks:
 conversion and `--check` of a valid module, module = `.text` plus trailer, and refusal of an
