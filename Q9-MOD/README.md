@@ -15,7 +15,8 @@ qmod [-t target] [options] [-q] -o module file.elf   # convert
 qmod --check [-t target] module ...                 # validate finished modules
 ```
 
-The target follows from the ELF machine; `-t` names it explicitly (`x86`, `arm64`, `rv64`).
+The target follows from the ELF machine; `-t` names it explicitly (`x86`, `arm64`, `rv64`,
+`esp32`).
 `--check` takes the target from the sync word. Each converted or checked module prints one
 summary line (name, size, type/language, entry, parity); `-q` keeps quiet.
 
@@ -27,6 +28,7 @@ Header values the build scripts passed in or patched afterwards:
 | `--tylan N` | type/language, e.g. `0x0E01` (driver), `0x0D01` (file manager) | `0x0101` (program) |
 | `--attrev N` | attributes/revision, e.g. `0xA000` | `0x8000` |
 | `--data-bias N` | RV64 only: bias of the data window instead of the computed one | computed |
+| `--resident` | ESP32 only: resident module linked for its flash address, no QXR1 | loadable with QXR1 |
 
 Numbers in decimal, octal (`0…`) or hexadecimal (`0x…`).
 
@@ -37,7 +39,7 @@ Numbers in decimal, octal (`0…`) or hexadecimal (`0x…`).
 | x86 | done | see below |
 | ARM64 | done | see below |
 | RV64 | done | see below |
-| ESP32 | planned | text and constants, table of absolute pointers (`QXR1`) |
+| ESP32 | done | see below |
 | RV32 | later | like RV64, ELF32 |
 
 68k modules are written by `ql68k` directly and stay outside qmod.
@@ -116,6 +118,28 @@ The system modules of the group list in `build_modules.py` (`platform`, `tkvirt`
 `scf`, `sc16550`, `rfm`, `dwio`) are packed without `shared_program.py` (own `module.ld`, no
 `idata`, no `--emit-relocs`) and are not part of this profile; qmod refuses them.
 
+### ESP32
+
+Replaces `kernel_esp32/relocations.py` and the module part of `kernel_esp32/modules.py`
+(`objcopy`, QXR1, `q9x86_modfix`, `seal.py`):
+
+- ELF32 Xtensa, linked with the script of `modules.py` and `--emit-relocs`. The module is
+  `.text` (starting with the header of `header.S`, sync `$5854`) followed by `.rodata`. Other
+  allocated sections (`.data`, `.bss`) are refused: state lives in the per-instance area.
+- Loadable modules (default, the disk commands in `/dd/CMDS`): the table QXR1 follows the
+  constants (`u32` count, then `(location, target)` pairs sorted by location); header `0x48` =
+  `"QXR1"`, `0x4C` = text size, `0x50` = table offset. Every `R_XTENSA_32` into text or
+  constants becomes a pair; bit 31 of the target selects instruction RAM. Instruction
+  relocations (`SLOT*_OP`) must stay inside `.text`, relaxation metadata is skipped, absolute
+  linker constants (`SHN_ABS`) stay as they are.
+- Resident modules (`--resident`, the Q9Boot modules up to `sysgo`): linked for their flash
+  address and taken unchanged; the platform module also carries `.platform_iram`.
+
+**Difference to `modules.py`:** `modules.py` appends four zero bytes, and since Q9-OS
+`8217c86` (2026-12-09) `q9x86_modfix` appends the trailer once more. Its modules are therefore
+four bytes longer, and `Q9E_LoadNative` refuses the QXR1 commands (`table+4+count*8` must equal
+`size-4`). qmod writes the layout the loader expects.
+
 ## Building
 
 ```sh
@@ -153,6 +177,12 @@ in. Status 2026-12-11 (Q9-OS `f73e6ab`, Q9-Tools `0a7096b`):
 | ARM64 virt (`kernel_arm64/build.sh`) | 48 of 48 | 9 system modules |
 | ARM64 Pi 400 (`Q9A_BOARD=pi400`, with 6 drivers) | 58 of 58 | 9 system modules |
 | RV64 (`kernel_riscv64/build_modules.py`) | 41 of 41 | 7 system modules |
+| ESP32 (`kernel_esp32/build.py`, `modules.py`) | 58 of 58 (14 resident, 44 QXR1) | – |
+
+`tests/compare_esp32.sh <qmod> <kernel_esp32/build> <work-dir>` does the same for ESP32; the
+four extra zero bytes of the reference are checked, removed, and the reference is sealed
+again. The toolchain is Espressif's `xtensa-esp32-elf-gcc` 14.2 (`esp-14.2.0_20241119`); the gcc
+8.4 of PlatformIO does not know `-mabi=call0`.
 
 RV64 on macOS: Homebrew's `riscv64-elf-gcc` has no newlib headers (so the kernel part of
 `build.sh` does not build), and `riscv64-elf-ld` 2.47 stops with a BFD assertion when linking
@@ -161,9 +191,8 @@ RV64 on macOS: Homebrew's `riscv64-elf-gcc` has no newlib headers (so the kernel
 
 ## Next steps
 
-1. ESP32 with the pointer table `QXR1`.
-2. Header from options (name, type, attributes, edition, data, stack, entry symbol) instead of
+1. Header from options (name, type, attributes, edition, data, stack, entry symbol) instead of
    header macros in the entry sources; `--stack`, `--tylan`, `--attrev` exist already.
-3. Q9-OS build scripts and qmake target sections use qmod.
-4. x86 with initialised data: `idata`/`idref` and `EBX` as static data pointer with a data
+2. Q9-OS build scripts and qmake target sections use qmod.
+3. x86 with initialised data: `idata`/`idref` and `EBX` as static data pointer with a data
    bias, the layout of the reference system; needs the kernel to copy `idata` at start.

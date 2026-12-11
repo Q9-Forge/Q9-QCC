@@ -5,7 +5,7 @@
 #              tool directory of the SDK (HOST_OUTPUT_DIR); "test" runs the x86 tests. The
 #              prerequisites are spelled out: qmake before 0.30 reads a variable there as one file.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.30
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -15,14 +15,15 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-12-11| 0.10| Initial version                                                          | cla
 # 26-12-11| 0.20| ARM64 and RV64 sources                                                   | cla
+# 26-12-11| 0.30| ESP32 source                                                             | cla
 #---------+-----+--------------------------------------------------------------------------+------
 [global]
 TOOLCHAIN_FILE = ../Q9-Make/toolchains/qmake.conf
-SOURCES = src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c
+SOURCES = src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/target_esp32.c
 
 [ACA]
 all: $(HOST_OUTPUT_DIR)/qmod
-$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/elf.h src/module.h src/idata.h src/target.h
+$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/target_esp32.c src/elf.h src/module.h src/idata.h src/target.h
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)/qmod" $(SOURCES)
 test: $(HOST_OUTPUT_DIR)/qmod
 	sh tests/x86_test.sh "$(HOST_OUTPUT_DIR)/qmod"
@@ -31,14 +32,14 @@ clean:
 
 [ACI]
 all: $(HOST_OUTPUT_DIR)/qmod
-$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/elf.h src/module.h src/idata.h src/target.h
+$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/target_esp32.c src/elf.h src/module.h src/idata.h src/target.h
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)/qmod" $(SOURCES)
 clean:
 	rm -f "$(HOST_OUTPUT_DIR)/qmod"
 
 [LGL]
 all: $(HOST_OUTPUT_DIR)/qmod
-$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/elf.h src/module.h src/idata.h src/target.h
+$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/target_esp32.c src/elf.h src/module.h src/idata.h src/target.h
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)/qmod" $(SOURCES)
 test: $(HOST_OUTPUT_DIR)/qmod
 	sh tests/x86_test.sh "$(HOST_OUTPUT_DIR)/qmod"
@@ -47,15 +48,15 @@ clean:
 
 [HGH]
 all: $(HOST_OUTPUT_DIR)/qmod
-$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/elf.h src/module.h src/idata.h src/target.h
+$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/target_esp32.c src/elf.h src/module.h src/idata.h src/target.h
 	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)/qmod" $(SOURCES)
 clean:
 	rm -f "$(HOST_OUTPUT_DIR)/qmod"
 
 [WCW]
 all: $(HOST_OUTPUT_DIR)\qmod.exe
-$(HOST_OUTPUT_DIR)\qmod.exe: src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/elf.h src/module.h src/idata.h src/target.h
+$(HOST_OUTPUT_DIR)\qmod.exe: src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c src/target_rv64.c src/target_esp32.c src/elf.h src/module.h src/idata.h src/target.h
 	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
-	$(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)\qmod.exe" src\qmod.c src\elf.c src\module.c src\idata.c src\target_x86.c src\target_arm64.c src\target_rv64.c
+	$(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)\qmod.exe" src\qmod.c src\elf.c src\module.c src\idata.c src\target_x86.c src\target_arm64.c src\target_rv64.c src\target_esp32.c
 clean:
 	if exist "$(HOST_OUTPUT_DIR)\qmod.exe" del "$(HOST_OUTPUT_DIR)\qmod.exe"

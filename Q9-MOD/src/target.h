@@ -6,7 +6,7 @@
  *              last MODULE_TRAILER_SIZE bytes are reserved; the driver then finalises size,
  *              parity and CRC.
  * Owner:       afoe / cla
- * Version:     0.20
+ * Version:     0.30
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -16,6 +16,7 @@
  *---------+-----+--------------------------------------------------------------------------+------
  * 26-12-11| 0.10| Initial version: x86                                                     | cla
  * 26-12-11| 0.20| ARM64 and RV64; header options for every converter                       | cla
+ * 26-12-11| 0.30| ESP32                                                                    | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #ifndef QMOD_TARGET_H
@@ -26,6 +27,7 @@
 #define TARGET_X86_SYNC   0x4AFCUL
 #define TARGET_ARM64_SYNC 0xFF79UL
 #define TARGET_RV64_SYNC  0x5652UL
+#define TARGET_ESP32_SYNC 0x5854UL
 
 /* Header values given on the command line; a field is used only when its flag is set. */
 typedef struct ModuleOptions {
@@ -37,6 +39,7 @@ typedef struct ModuleOptions {
     int tylan_set;
     int attrev_set;
     int data_bias_set;
+    int resident;               /* esp32: linked for its final address, no QXR1 table */
 } ModuleOptions;
 
 typedef struct ModuleImage {
@@ -47,5 +50,6 @@ typedef struct ModuleImage {
 int x86_convert(ElfFile *elf, ModuleImage *image);
 int arm64_convert(ElfFile *elf, const ModuleOptions *options, ModuleImage *image);
 int rv64_convert(ElfFile *elf, const ModuleOptions *options, ModuleImage *image);
+int esp32_convert(ElfFile *elf, const ModuleOptions *options, ModuleImage *image);
 
 #endif
