@@ -179,6 +179,13 @@ in. Status 2026-12-11 (Q9-OS `f73e6ab`, Q9-Tools `0a7096b`):
 | RV64 (`kernel_riscv64/build_modules.py`) | 41 of 41 | 7 system modules |
 | ESP32 (`kernel_esp32/build.py`, `modules.py`) | 58 of 58 (14 resident, 44 QXR1) | – |
 
+Runtime test ESP32: at the last working state (Q9-OS `4e9c39e`, Q9-Tools `6eec234`, before the
+four-byte doubling) all 58 qmod modules are directly byte-identical, the flash image packed from
+them is bit-identical to the original, and `kernel_esp32/tests/system_test.py` passes in
+Espressif's QEMU (`esp_develop_9.2.2_20250817`). On `main` (`f73e6ab`) `pack.py` already stops at
+the doubling ("boot modules must be contiguous", the kernel is four bytes too long); without it
+the kernel stops in `Q9E_BindKernel` (`Q9X_g.sched.idle` is NULL), independent of the modules.
+
 `tests/compare_esp32.sh <qmod> <kernel_esp32/build> <work-dir>` does the same for ESP32; the
 four extra zero bytes of the reference are checked, removed, and the reference is sealed
 again. The toolchain is Espressif's `xtensa-esp32-elf-gcc` 14.2 (`esp-14.2.0_20241119`); the gcc

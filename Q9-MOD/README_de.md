@@ -180,6 +180,13 @@ Typ/Sprache und Attribute/Revision kommen aus dem Referenzmodul, so wie die Baus
 | RV64 (`kernel_riscv64/build_modules.py`) | 41 von 41 | 7 Systemmodule |
 | ESP32 (`kernel_esp32/build.py`, `modules.py`) | 58 von 58 (14 resident, 44 QXR1) | – |
 
+Lauftest ESP32: Am letzten lauffähigen Stand (Q9-OS `4e9c39e`, Q9-Tools `6eec234`, vor der
+4-Byte-Doppelung) sind alle 58 qmod-Module direkt byte-gleich, das daraus gepackte Flash-Abbild
+ist bitgleich zum Original, und `kernel_esp32/tests/system_test.py` besteht in Espressifs QEMU
+(`esp_develop_9.2.2_20250817`). Auf `main` (`f73e6ab`) bricht schon `pack.py` an der Doppelung
+ab („boot modules must be contiguous“, der Kernel ist 4 Bytes zu lang); ohne sie hält der Kernel
+in `Q9E_BindKernel` an (`Q9X_g.sched.idle` ist NULL), unabhängig von den Modulen.
+
 `tests/compare_esp32.sh <qmod> <kernel_esp32/build> <arbeitsverz>` vergleicht entsprechend
 für ESP32. Die 4 überzähligen Nullbytes der Referenz werden dabei geprüft, entfernt, und die
 Referenz wird neu versiegelt. Die Toolchain ist Espressifs `xtensa-esp32-elf-gcc` 14.2
