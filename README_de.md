@@ -108,6 +108,7 @@ Q9-QCC/
 ├── Q9-BACKEND-x86/         x86-Werkzeugkette
 ├── Q9-BACKEND-ARM64/       ARM64-Werkzeugkette
 ├── Q9-BACKEND-riscv/       RISC-V-Werkzeugkette
+├── Q9-MOD/                Modulkonverter: qmod (gelinkte ELF-Datei -> Q9-Modul)
 └── Q9-QCLIB/               C-Bibliotheken: common/ gemeinsamer C-Code, 68k/, x86/, arm64/
 ```
 

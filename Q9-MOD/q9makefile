@@ -1,0 +1,60 @@
+#-------------------------------------------------------------------------------------------------
+# File:        q9makefile
+#
+# Description: qmake build of qmod for the development hosts: writes the program into the host's
+#              tool directory of the SDK (HOST_OUTPUT_DIR); "test" runs the x86 tests. The
+#              prerequisites are spelled out: qmake before 0.30 reads a variable there as one file.
+# Owner:       afoe / cla
+# Version:     0.10
+#
+# This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+#
+# Edition History
+#---------+-----+--------------------------------------------------------------------------+------
+# Date    | Ver.| Description                                                              | By
+#---------+-----+--------------------------------------------------------------------------+------
+# 26-12-11| 0.10| Initial version                                                          | cla
+#---------+-----+--------------------------------------------------------------------------+------
+[global]
+TOOLCHAIN_FILE = ../Q9-Make/toolchains/qmake.conf
+SOURCES = src/qmod.c src/elf.c src/module.c src/target_x86.c
+
+[ACA]
+all: $(HOST_OUTPUT_DIR)/qmod
+$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/target_x86.c src/elf.h src/module.h src/target.h
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)/qmod" $(SOURCES)
+test: $(HOST_OUTPUT_DIR)/qmod
+	sh tests/x86_test.sh "$(HOST_OUTPUT_DIR)/qmod"
+clean:
+	rm -f "$(HOST_OUTPUT_DIR)/qmod"
+
+[ACI]
+all: $(HOST_OUTPUT_DIR)/qmod
+$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/target_x86.c src/elf.h src/module.h src/target.h
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)/qmod" $(SOURCES)
+clean:
+	rm -f "$(HOST_OUTPUT_DIR)/qmod"
+
+[LGL]
+all: $(HOST_OUTPUT_DIR)/qmod
+$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/target_x86.c src/elf.h src/module.h src/target.h
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)/qmod" $(SOURCES)
+test: $(HOST_OUTPUT_DIR)/qmod
+	sh tests/x86_test.sh "$(HOST_OUTPUT_DIR)/qmod"
+clean:
+	rm -f "$(HOST_OUTPUT_DIR)/qmod"
+
+[HGH]
+all: $(HOST_OUTPUT_DIR)/qmod
+$(HOST_OUTPUT_DIR)/qmod: src/qmod.c src/elf.c src/module.c src/target_x86.c src/elf.h src/module.h src/target.h
+	mkdir -p "$(HOST_OUTPUT_DIR)" && $(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)/qmod" $(SOURCES)
+clean:
+	rm -f "$(HOST_OUTPUT_DIR)/qmod"
+
+[WCW]
+all: $(HOST_OUTPUT_DIR)\qmod.exe
+$(HOST_OUTPUT_DIR)\qmod.exe: src/qmod.c src/elf.c src/module.c src/target_x86.c src/elf.h src/module.h src/target.h
+	if not exist "$(HOST_OUTPUT_DIR)" mkdir "$(HOST_OUTPUT_DIR)"
+	$(HOST_CC) $(HOST_CFLAGS) -Isrc -o "$(HOST_OUTPUT_DIR)\qmod.exe" src\qmod.c src\elf.c src\module.c src\target_x86.c
+clean:
+	if exist "$(HOST_OUTPUT_DIR)\qmod.exe" del "$(HOST_OUTPUT_DIR)\qmod.exe"
