@@ -26,7 +26,8 @@
  *         |     | (KNOWN_BUGS 9, 23, 26); on Q9 the configuration's HOST_ARCH must match   |
  *         |     | the CPU qmake was built for (68k, x86, arm64)                            |
  * 26-12-11| 0.30| [target: COMPILER OS CPU] sections in q9makefiles, selected through the  | cla
- *         |     | letters of the toolchain; up to 48 configurations; --dump-rules          |
+ *         |     | letters of the toolchain; up to 48 configurations; --dump-rules; a       |
+ *         |     | prerequisite variable may expand to several files or to none             |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -1320,21 +1321,36 @@ static int build(const char *target)
     if (rule->state == 2) return 1;
     rule->state = 1;
     for (i = 0; i < rule->dep_count; ++i) {
-        char dependency[MAX_COMMAND];
-        long dependency_time;
-        if (!expand_text(rule->deps[i], dependency, sizeof(dependency), 0)) {
+        char expanded[MAX_COMMAND];
+        char *word;
+        if (!expand_text(rule->deps[i], expanded, sizeof(expanded), 0)) {
             fprintf(stderr, "qmake: prerequisite expansion failed for '%s'\n",
                     rule->deps[i]);
             return 0;
         }
-        if (verbosity > 1)
-            printf("qmake: checking prerequisite '%s' of '%s'\n",
-                   dependency, target);
-        if (!build(dependency)) {
-            return 0;
+        /* A variable may expand to several prerequisites or to none (for example
+           $(TARGET_TOOL_DEPS), which is empty on some workstations). */
+        word = expanded;
+        while (*word != '\0') {
+            char dependency[MAX_COMMAND];
+            long dependency_time;
+            size_t length;
+            while (*word == ' ' || *word == '\t') ++word;
+            if (*word == '\0') break;
+            length = 0;
+            while (word[length] != '\0' && word[length] != ' ' && word[length] != '\t') ++length;
+            memcpy(dependency, word, length);
+            dependency[length] = '\0';
+            word += length;
+            if (verbosity > 1)
+                printf("qmake: checking prerequisite '%s' of '%s'\n",
+                       dependency, target);
+            if (!build(dependency)) {
+                return 0;
+            }
+            if (qmake_file_info(dependency, &dependency_time) &&
+                dependency_time > newest) newest = dependency_time;
         }
-        if (qmake_file_info(dependency, &dependency_time) &&
-            dependency_time > newest) newest = dependency_time;
     }
     exists = qmake_file_info(target, &target_time);
     if (!exists || (newest >= 0L && newest > target_time)) needs_build = 1;
@@ -1984,18 +2000,19 @@ int main(int argc, char **argv)
         if (project_pattern[0] != '\0') printf("# section [%s]\n", project_pattern);
         for (j = 0; j < rule_count; ++j) {
             char expanded[MAX_COMMAND];
+            Rule *rule = &rules[j];   /* through a pointer: QCC cannot index rules[j].deps[d] */
             Recipe *recipe;
             int d;
-            if (!expand_text(rules[j].target, expanded, sizeof(expanded), 0))
-                strcpy(expanded, rules[j].target);
+            if (!expand_text(rule->target, expanded, sizeof(expanded), 0))
+                strcpy(expanded, rule->target);
             printf("%s:", expanded);
-            for (d = 0; d < rules[j].dep_count; ++d) {
-                if (!expand_text(rules[j].deps[d], expanded, sizeof(expanded), 0))
-                    strcpy(expanded, rules[j].deps[d]);
+            for (d = 0; d < rule->dep_count; ++d) {
+                if (!expand_text(rule->deps[d], expanded, sizeof(expanded), 0))
+                    strcpy(expanded, rule->deps[d]);
                 printf(" %s", expanded);
             }
             printf("\n");
-            for (recipe = rules[j].recipes; recipe != (Recipe *)0; recipe = recipe->next) {
+            for (recipe = rule->recipes; recipe != (Recipe *)0; recipe = recipe->next) {
                 if (!expand_text(recipe->command, expanded, sizeof(expanded), 0))
                     strcpy(expanded, recipe->command);
                 printf("\t%s\n", expanded);
