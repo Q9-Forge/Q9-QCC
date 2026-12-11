@@ -5,7 +5,7 @@
  *              CRC), after checking that it is fit to be one: layout and relocations of the
  *              target's module profile. Also checks finished modules (--check). Portable C89.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.40
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,16 +20,19 @@
  *         |     | target from the sync word                                                |
  * 26-12-11| 0.30| ESP32 (replaces relocations.py, the QXR1 part of modules.py and          | cla
  *         |     | q9x86_modfix/seal.py there); --resident                                  |
+ * 26-12-11| 0.40| Header from options: --name, --type, --lang, --attr, --rev, --edition,  | cla
+ *         |     | --data, --entry; header written by qmod into 88 reserved zero bytes      |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "elf.h"
+#include "header.h"
 #include "module.h"
 #include "target.h"
 
-#define QMOD_VERSION "0.30"
+#define QMOD_VERSION "0.40"
 #define MAX_FILES 256
 
 typedef enum TargetKind {
@@ -53,9 +56,21 @@ static void usage(const char *program)
     printf("Turn a linked ELF file into a Q9 module, or check finished modules.\n");
     printf("  -t, --target NAME  module profile: x86, arm64, rv64, esp32 (default: ELF machine)\n");
     printf("  -o FILE            module file to write\n");
-    printf("  -s, --stack N      stack size (default: arm64 16384, rv64 32768)\n");
+    printf("Header (all targets; numbers decimal, 0octal or 0xhex):\n");
+    printf("  --name NAME        module name, appended to the code part\n");
+    printf("  --type T           type: program, subroutine, multi, data, trap, system,\n");
+    printf("                     fileman, driver, descriptor or a number\n");
+    printf("  --lang L           language: object or a number\n");
+    printf("  --attr N           attributes, e.g. 0x80 re-entrant, 0xA0 also system state\n");
+    printf("  --rev N            revision\n");
+    printf("  --edition N        edition\n");
+    printf("  --data N           static data size\n");
+    printf("  -s, --stack N      stack size\n");
+    printf("  --entry SYMBOL     execution entry\n");
     printf("  --tylan N          type/language word, e.g. 0x0E01 for a driver\n");
     printf("  --attrev N         attribute/revision word, e.g. 0xA000\n");
+    printf("  If the code starts with 88 zero bytes, qmod writes the whole header (name from\n");
+    printf("  --name or q9a_module_name, entry from --entry or the ELF entry).\n");
     printf("  --data-bias N      rv64: bias of the data window instead of the computed one\n");
     printf("  --resident         esp32: module linked for its flash address, no QXR1 table\n");
     printf("  -q, --quiet        do not print the module summary\n");
@@ -227,20 +242,29 @@ static int parse_number(const char *text, unsigned long limit, unsigned long *va
 }
 
 /*-------------------------------------------------------------------------------------------------
- * Function:    apply_options
- * Description: Put the header values given on the command line into a converted module.
- * Parameter:   unsigned char *image                  module, header filled in
- *              const ModuleOptions *options          command-line values
- * Return:      void
+ * Function:    parse_type
+ * Description: Parse a module type: an OS-9 type name or a number up to 255.
+ * Parameter:   const char *text                      argument
+ *              unsigned long *value                  receives the type
+ * Return:      int                                   1 if valid
  *-------------------------------------------------------------------------------------------------*/
-static void apply_options(unsigned char *image, const ModuleOptions *options)
+static int parse_type(const char *text, unsigned long *value)
 {
-    if (options->stack_set)
-        module_put32(image + MODULE_STACK, options->stack);
-    if (options->tylan_set)
-        module_put16(image + MODULE_TYLAN, options->tylan);
-    if (options->attrev_set)
-        module_put16(image + MODULE_ATTREV, options->attrev);
+    static const char *const names[] = {
+        "program", "subroutine", "multi", "data", "trap", "system", "fileman", "driver",
+        "descriptor"
+    };
+    static const unsigned long types[] = { 1, 2, 3, 4, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F };
+    unsigned int i;
+    if (text == NULL)
+        return 0;
+    for (i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        if (strcmp(text, names[i]) == 0) {
+            *value = types[i];
+            return 1;
+        }
+    }
+    return parse_number(text, 0xFFUL, value);
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -314,8 +338,7 @@ static int convert(TargetKind target, const char *input, const char *output,
 
     if (raw == NULL)
         return 1;
-    image.bytes = NULL;
-    image.size = 0;
+    memset(&image, 0, sizeof(image));
     if (!elf_open(&elf, raw, size)) {
         fprintf(stderr, "qmod: %s: %s\n", input, elf.error);
         elf_close(&elf);
@@ -333,7 +356,7 @@ static int convert(TargetKind target, const char *input, const char *output,
     }
     switch (target) {
     case TARGET_X86:
-        ok = x86_convert(&elf, &image);
+        ok = x86_convert(&elf, options, &image);
         break;
     case TARGET_ARM64:
         ok = arm64_convert(&elf, options, &image);
@@ -350,8 +373,9 @@ static int convert(TargetKind target, const char *input, const char *output,
                     elf.machine);
         break;
     }
+    if (ok)
+        ok = header_finish(&elf, &image, options, target_sync(target));
     if (ok) {
-        apply_options(image.bytes, options);
         module_finalize(image.bytes, image.size);
         problem = module_validate(image.bytes, image.size, target_sync(target), &info);
         if (problem != NULL) {
@@ -407,6 +431,58 @@ int main(int argc, char **argv)
                 return 2;
             }
             options.stack_set = 1;
+        } else if (strcmp(arg, "--name") == 0) {
+            if (++i == argc) {
+                fprintf(stderr, "qmod: --name needs a module name\n");
+                return 2;
+            }
+            options.name = argv[i];
+        } else if (strcmp(arg, "--entry") == 0) {
+            if (++i == argc) {
+                fprintf(stderr, "qmod: --entry needs a symbol\n");
+                return 2;
+            }
+            options.entry = argv[i];
+        } else if (strcmp(arg, "--type") == 0) {
+            if (!parse_type(++i < argc ? argv[i] : NULL, &options.type)) {
+                fprintf(stderr, "qmod: --type needs a type name or a number up to 255\n");
+                return 2;
+            }
+            options.type_set = 1;
+        } else if (strcmp(arg, "--lang") == 0) {
+            const char *text = ++i < argc ? argv[i] : NULL;
+            if (text != NULL && strcmp(text, "object") == 0) {
+                options.language = 1;
+            } else if (!parse_number(text, 0xFFUL, &options.language)) {
+                fprintf(stderr, "qmod: --lang needs object or a number up to 255\n");
+                return 2;
+            }
+            options.language_set = 1;
+        } else if (strcmp(arg, "--attr") == 0 || strcmp(arg, "--rev") == 0) {
+            unsigned long value;
+            if (!parse_number(++i < argc ? argv[i] : NULL, 0xFFUL, &value)) {
+                fprintf(stderr, "qmod: %s needs a number up to 255\n", arg);
+                return 2;
+            }
+            if (arg[2] == 'a') {
+                options.attributes = value;
+                options.attributes_set = 1;
+            } else {
+                options.revision = value;
+                options.revision_set = 1;
+            }
+        } else if (strcmp(arg, "--edition") == 0) {
+            if (!parse_number(++i < argc ? argv[i] : NULL, 0xFFFFUL, &options.edition)) {
+                fprintf(stderr, "qmod: --edition needs a number up to 65535\n");
+                return 2;
+            }
+            options.edition_set = 1;
+        } else if (strcmp(arg, "--data") == 0) {
+            if (!parse_number(++i < argc ? argv[i] : NULL, 0xFFFFFFFFUL, &options.data)) {
+                fprintf(stderr, "qmod: --data needs a size\n");
+                return 2;
+            }
+            options.data_set = 1;
         } else if (strcmp(arg, "--tylan") == 0) {
             if (!parse_number(++i < argc ? argv[i] : NULL, 0xFFFFUL, &options.tylan)) {
                 fprintf(stderr, "qmod: --tylan needs a 16-bit value\n");

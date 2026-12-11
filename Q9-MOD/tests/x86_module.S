@@ -25,6 +25,9 @@
     .section .text, "ax"
     .globl mod_start
 mod_start:
+#ifdef NOHEADER
+    .space 88                           /* header written by qmod from options */
+#else
     .word 0x4AFC                        /* 0x00 sync */
     .word 0x0002                        /* 0x02 system revision */
     .long 0                             /* 0x04 size (set by qmod) */
@@ -44,9 +47,14 @@ mod_start:
     .word 0                             /* 0x4C ident */
     .long 0, 0                          /* 0x4E spare */
     .word 0                             /* 0x56 parity (set by qmod) */
+#endif
+#ifndef NONAME
+    .globl q9a_module_name
+q9a_module_name:
 mod_name:
     .asciz "qmodtest"
     .balign 4
+#endif
 
 mod_entry:
     call 1f

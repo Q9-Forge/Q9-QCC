@@ -9,7 +9,7 @@
  *              AUIPC/LO12 pair that addresses private data becomes "addi rd,base,0" plus the
  *              load, store or addi with the offset inside the window.
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.20
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,11 +20,14 @@
  * 26-12-11| 0.10| Initial version, byte-identical to shared_program.py                     | cla
  * 26-12-11| 0.11| Review: an AUIPC shared by several loads/stores is rewritten once; other | cla
  *         |     | allocated sections are refused; a window reaches -2048 (signed check)    |
+ * 26-12-11| 0.20| Header from options: --name appended after .image (then no             | cla
+ *         |     | q9a_module_name needed); name offset relative to .image                  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "header.h"
 #include "idata.h"
 #include "module.h"
 #include "target.h"
@@ -595,7 +598,7 @@ static int rv_module_name(Rv64Job *job, unsigned long *offset)
         fprintf(stderr, "qmod: module name is outside immutable image\n");
         return 0;
     }
-    *offset = name.value;
+    *offset = name.value - job->image_start + MODULE_HEADER_SIZE;
     return 1;
 }
 
@@ -634,7 +637,13 @@ int rv64_convert(ElfFile *elf, const ModuleOptions *options, ModuleImage *image)
         fprintf(stderr, "qmod: initialized data exceeds private data area\n");
         ok = 0;
     }
-    ok = ok && rv_module_name(&job, &name);
+    image->name_offset = 0;
+    if (ok && options->name != NULL) {
+        ok = header_append_name(&job.module, options->name, &image->name_offset);
+        name = image->name_offset;
+    } else {
+        ok = ok && rv_module_name(&job, &name);
+    }
     if (ok) {
         unsigned long rest = job.module.size % 4;
         ok = buffer_zero(&job.module, rest ? 4 - rest : 0);
@@ -648,11 +657,14 @@ int rv64_convert(ElfFile *elf, const ModuleOptions *options, ModuleImage *image)
     }
     if (ok) {
         module_header64(job.module.bytes, TARGET_RV64_SYNC, name, job.data_size,
-                        options->stack_set ? options->stack : RV_DEFAULT_STACK, idata, idref);
+                        RV_DEFAULT_STACK, idata, idref);
         module_put32(job.module.bytes + MODULE_DBIAS, job.data_bias);
         module_put32(job.module.bytes + MODULE_DBIAS2, job.second_bias);
         image->bytes = job.module.bytes;
         image->size = job.module.size;
+        image->base = job.image_start - MODULE_HEADER_SIZE;
+        image->reserved_head = 0;
+        image->minimum_data = job.data_size;
         buffer_init(&job.module);
     }
     free((char *)job.data);
