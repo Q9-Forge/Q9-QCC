@@ -127,6 +127,20 @@ if convert pointer; then
         fail "initialised pointers (code $code, lists $lists)"
 fi
 
+if "$qmod" --name rvname --type driver --edition 3 --entry q9a_program_entry --data 64 \
+        -o "$work/options.mod" "$work/good.elf" > "$work/summary" 2> "$work/err" &&
+   grep -q '^rvname .*type 0e/01  exec 0058' "$work/summary"; then
+    pass "header options: --name --type --edition --entry --data"
+else
+    fail "header options ($(cat "$work/err" "$work/summary"))"
+fi
+if "$qmod" -q --data 4 -o "$work/out" "$work/good.elf" 2> "$work/err"; then
+    fail "--data below the private data refused (accepted)"
+else
+    grep -q "smaller than the private data" "$work/err" && pass "--data below the private data refused" ||
+        fail "--data below the private data refused ($(cat "$work/err"))"
+fi
+
 build rodata -DRODATA
 expect_refused rodata "unsupported allocated section"
 build norelocs --no-relocs

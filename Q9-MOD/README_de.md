@@ -19,17 +19,37 @@ Das Ziel ergibt sich aus der ELF-Maschine; `-t` nennt es ausdrücklich (`x86`, `
 `rv64`, `esp32`). `--check` erkennt das Ziel am Sync-Wort. Jedes umgewandelte oder geprüfte Modul gibt
 eine Zeile aus (Name, Größe, Typ/Sprache, Einsprung, Parität); `-q` schweigt.
 
-Kopfwerte, die die Bauskripte bisher übergeben oder nachträglich gesetzt haben:
+### Kopf aus Optionen
+
+Jedes Kopffeld lässt sich für jedes Ziel als Option setzen; eine Option ersetzt den Wert aus der
+Einsprungquelle oder die Vorgabe des Ziels:
 
 | Option | Feld | Vorgabe |
 |---|---|---|
-| `-s`, `--stack N` | Stackgröße | ARM64 16384, RV64 32768, x86 aus der Einsprungquelle |
-| `--tylan N` | Typ/Sprache, z. B. `0x0E01` (Treiber), `0x0D01` (Dateimanager) | `0x0101` (Programm) |
-| `--attrev N` | Attribute/Revision, z. B. `0xA000` | `0x8000` |
+| `--name NAME` | Modulname; wird ans Ende des Codeteils gehängt (ESP32: vor die QXR1-Tabelle) | `q9a_module_name` bzw. Kopf der Quelle |
+| `--type T` | Typ: `program`, `subroutine`, `multi`, `data`, `trap`, `system`, `fileman`, `driver`, `descriptor` oder Zahl | `program` |
+| `--lang L` | Sprache: `object` oder Zahl | `object` |
+| `--attr N` | Attribute, z. B. `0x80` wiedereintrittsfähig, `0xA0` dazu Systemzustand | `0x80` |
+| `--rev N` | Revision | 0 |
+| `--edition N` | Edition | 1 |
+| `--data N` | Größe der statischen Daten (ARM64/RV64: mindestens `.data`+`.bss`) | x86/ESP32 256, ARM64/RV64 berechnet |
+| `-s`, `--stack N` | Stackgröße | x86 8192, ESP32 4096, ARM64 16384, RV64 32768 |
+| `--entry SYMBOL` | Einsprung | ELF-Einsprung (reservierter Kopf), sonst Quelle bzw. `0x58` |
+| `--tylan N` | Typ/Sprache als Wort, z. B. `0x0E01` (Treiber), `0x0D01` (Dateimanager) | `0x0101` |
+| `--attrev N` | Attribute/Revision als Wort, z. B. `0xA000` | `0x8000` |
 | `--data-bias N` | nur RV64: Bias des Datenfensters statt des berechneten | berechnet |
 | `--resident` | nur ESP32: residentes Modul, auf seine Flash-Adresse gelinkt, ohne QXR1 | ladbar mit QXR1 |
 
-Zahlen dezimal, oktal (`0…`) oder hexadezimal (`0x…`).
+Zahlen dezimal, oktal (`0…`) oder hexadezimal (`0x…`). `--tylan`/`--attrev` gelten vor
+`--type`/`--lang`/`--attr`/`--rev`.
+
+**Reservierter Kopf (x86, ESP32):** Beginnt `.text` mit 88 Nullbytes statt mit einem Modulkopf,
+schreibt qmod den ganzen Kopf: Sync des Ziels, Revision 2, Zugriff `$555`, die Vorgaben oben,
+Name aus `--name` oder dem Symbol `q9a_module_name`, Einsprung aus `--entry` oder dem
+ELF-Einsprung (er muss hinter dem Kopf im Modul liegen). Bei residenten ESP32-Modulen kommt die
+Datenbus-Adresse (`0x48`) aus `.rodata`. Eine Einsprungquelle braucht dann nur noch
+`.space 88` statt der Kopf-Makros; mit denselben Werten entsteht byteweise dasselbe Modul. ARM64
+und RV64 schreiben den Kopf ohnehin selbst.
 
 ## Ziele
 
@@ -176,12 +196,17 @@ ohne `--emit-relocs`.
 `tests/x86_test.sh` baut ein Minimalmodul aus `tests/x86_module.S` und prüft: Umwandlung und
 `--check` eines gültigen Moduls, Modul = `.text` plus Endstück, und die Ablehnung einer
 absoluten Adresse, eines privaten Datenabschnitts, einer ohne `--emit-relocs` gelinkten
-Datei, einer Objektdatei, einer Nicht-ELF-Datei und eines beschädigten Moduls (CRC).
+Datei, einer Objektdatei, einer Nicht-ELF-Datei und eines beschädigten Moduls (CRC). Kopf aus
+Optionen: Reservierter Kopf plus `--entry`/`--data`/`--stack` ergibt dasselbe Modul wie die
+Kopf-Makros; `--name` hängt den Namen an; ein reservierter Kopf ohne Name oder Einsprung wird
+abgelehnt; `--type`/`--lang`/`--attr`/`--rev`/`--edition`/`--data` setzen ihre Felder.
+`rv64_test.sh` und `esp32_test.sh` prüfen Optionen und reservierten Kopf für ihre Ziele ebenso.
 
 Geprüft gegen den x86-Bau von Q9-OS (2026-12-11): Alle 89 Module des Abbilds und des
 Q9-Tools-Baus (Sitzungsprogramme, I/O-Manager, Dateimanager, Treiber, 39 Tools) sind
 byte-gleich zur Ausgabe der Bauskripte; der QEMU-Abbildtest besteht mit qmod-Modulen wie mit
-den alten.
+den alten. Seit Q9-OS #89 (kein zweites Endstück) sind alle 50 Module des Abbildtests direkt
+byte-gleich (2026-12-11, qmod 0.40).
 
 `tests/compare_modules.sh <qmod> <bau> <arbeitsverz>` wandelt jede `<name>.elf` eines
 Q9-OS-Baus um, zu der es `<bau>/modules/<name>.mod` gibt, und vergleicht byteweise; Stack,
@@ -214,9 +239,8 @@ einer BFD-Assertion ab. Die Module baut
 
 ## Nächste Schritte
 
-1. Kopf aus Optionen (Name, Typ, Attribute, Edition, Daten, Stack, Einsprungsymbol) statt
-   Kopf-Makros in den Einsprungquellen; `--stack`, `--tylan`, `--attrev` gibt es schon.
-2. Q9-OS-Bauskripte und qmake-Zielabschnitte benutzen qmod.
-3. x86 mit initialisierten Daten: `idata`/`idref` und `EBX` als Zeiger auf die statischen
+1. Q9-OS-Bauskripte und qmake-Zielabschnitte benutzen qmod; Einsprungquellen mit
+   reserviertem Kopf (`.space 88`) statt Kopf-Makros (mit Boisy abstimmen).
+2. x86 mit initialisierten Daten: `idata`/`idref` und `EBX` als Zeiger auf die statischen
    Daten mit Daten-Bias, der Aufbau des Referenzsystems; dafür muss der Kernel `idata` beim
    Start kopieren.

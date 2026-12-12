@@ -20,17 +20,37 @@ The target follows from the ELF machine; `-t` names it explicitly (`x86`, `arm64
 `--check` takes the target from the sync word. Each converted or checked module prints one
 summary line (name, size, type/language, entry, parity); `-q` keeps quiet.
 
-Header values the build scripts passed in or patched afterwards:
+### Header from options
+
+Every header field can be given as an option for every target; an option replaces the value of
+the entry source or the default of the target:
 
 | Option | Field | Default |
 |---|---|---|
-| `-s`, `--stack N` | stack size | ARM64 16384, RV64 32768, x86 from the entry source |
-| `--tylan N` | type/language, e.g. `0x0E01` (driver), `0x0D01` (file manager) | `0x0101` (program) |
-| `--attrev N` | attributes/revision, e.g. `0xA000` | `0x8000` |
+| `--name NAME` | module name; appended to the code part (ESP32: before the QXR1 table) | `q9a_module_name` or the header of the source |
+| `--type T` | type: `program`, `subroutine`, `multi`, `data`, `trap`, `system`, `fileman`, `driver`, `descriptor` or a number | `program` |
+| `--lang L` | language: `object` or a number | `object` |
+| `--attr N` | attributes, e.g. `0x80` re-entrant, `0xA0` also system state | `0x80` |
+| `--rev N` | revision | 0 |
+| `--edition N` | edition | 1 |
+| `--data N` | static data size (ARM64/RV64: at least `.data`+`.bss`) | x86/ESP32 256, ARM64/RV64 computed |
+| `-s`, `--stack N` | stack size | x86 8192, ESP32 4096, ARM64 16384, RV64 32768 |
+| `--entry SYMBOL` | execution entry | ELF entry (reserved head), else source or `0x58` |
+| `--tylan N` | type/language as a word, e.g. `0x0E01` (driver), `0x0D01` (file manager) | `0x0101` |
+| `--attrev N` | attributes/revision as a word, e.g. `0xA000` | `0x8000` |
 | `--data-bias N` | RV64 only: bias of the data window instead of the computed one | computed |
 | `--resident` | ESP32 only: resident module linked for its flash address, no QXR1 | loadable with QXR1 |
 
-Numbers in decimal, octal (`0…`) or hexadecimal (`0x…`).
+Numbers in decimal, octal (`0…`) or hexadecimal (`0x…`). `--tylan`/`--attrev` apply before
+`--type`/`--lang`/`--attr`/`--rev`.
+
+**Reserved head (x86, ESP32):** when `.text` starts with 88 zero bytes instead of a module
+header, qmod writes the whole header: sync of the target, revision 2, access `$555`, the
+defaults above, the name from `--name` or the symbol `q9a_module_name`, the entry from `--entry`
+or the ELF entry (it must lie in the module after the header). For resident ESP32 modules the
+data-bus address (`0x48`) comes from `.rodata`. An entry source then needs only `.space 88`
+instead of the header macros; with the same values the module is byte-identical. ARM64 and RV64
+write the header themselves anyway.
 
 ## Targets
 
@@ -175,12 +195,17 @@ without `--emit-relocs`.
 `tests/x86_test.sh` builds a minimal module from `tests/x86_module.S` and checks:
 conversion and `--check` of a valid module, module = `.text` plus trailer, and refusal of an
 absolute address, a private data section, a file linked without `--emit-relocs`, an object
-file, a non-ELF file and a damaged module (CRC).
+file, a non-ELF file and a damaged module (CRC). Header from options: a reserved head plus
+`--entry`/`--data`/`--stack` gives the same module as the header macros; `--name` appends the
+name; a reserved head without name or entry is refused; `--type`/`--lang`/`--attr`/`--rev`/
+`--edition`/`--data` set their fields. `rv64_test.sh` and `esp32_test.sh` check the options and
+the reserved head for their targets too.
 
 Checked against the Q9-OS x86 build (2026-12-11): all 89 modules of the image and of the
 Q9-Tools build (session programs, I/O manager, file managers, drivers, 39 tools) are
 byte-identical to the output of the build scripts; the QEMU image test passes with qmod
-modules as with the old ones.
+modules as with the old ones. Since Q9-OS #89 (no second trailer) all 50 modules of the image
+test are byte-identical directly (2026-12-11, qmod 0.40).
 
 `tests/compare_modules.sh <qmod> <build> <work-dir>` converts every `<name>.elf` of a Q9-OS
 build that has a `<build>/modules/<name>.mod` and compares byte for byte; stack, type/language
@@ -213,8 +238,7 @@ RV64 on macOS: Homebrew's `riscv64-elf-gcc` has no newlib headers (so the kernel
 
 ## Next steps
 
-1. Header from options (name, type, attributes, edition, data, stack, entry symbol) instead of
-   header macros in the entry sources; `--stack`, `--tylan`, `--attrev` exist already.
-2. Q9-OS build scripts and qmake target sections use qmod.
-3. x86 with initialised data: `idata`/`idref` and `EBX` as static data pointer with a data
+1. Q9-OS build scripts and qmake target sections use qmod; entry sources with a reserved head
+   (`.space 88`) instead of header macros (to be agreed with Boisy).
+2. x86 with initialised data: `idata`/`idref` and `EBX` as static data pointer with a data
    bias, the layout of the reference system; needs the kernel to copy `idata` at start.

@@ -18,9 +18,9 @@
 CC ?= cc
 CFLAGS ?= -std=c89 -pedantic -O2 -Wall -Wextra
 BUILD ?= build
-SOURCES = src/qmod.c src/elf.c src/module.c src/idata.c src/target_x86.c src/target_arm64.c \
+SOURCES = src/qmod.c src/elf.c src/module.c src/idata.c src/header.c src/target_x86.c src/target_arm64.c \
           src/target_rv64.c src/target_esp32.c
-HEADERS = src/elf.h src/module.h src/idata.h src/target.h
+HEADERS = src/elf.h src/module.h src/idata.h src/header.h src/target.h
 TARGET = $(BUILD)/qmod
 
 .PHONY: all test clean

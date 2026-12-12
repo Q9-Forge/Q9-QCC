@@ -12,7 +12,7 @@
  *              inside text. Resident modules (--resident) are linked for their final flash
  *              address and are taken as linked, without a table.
  * Owner:       afoe / cla
- * Version:     0.11
+ * Version:     0.20
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -24,11 +24,15 @@
  * 26-12-11| 0.11| Review: Xtensa relocation numbers as in binutils/LLVM; PLT refused, OP0-2 | cla
  *         |     | as instruction relocations, same-section differences (DIFF/PDIFF/NDIFF) |
  *         |     | skipped                                                                  |
+ * 26-12-11| 0.20| Header from options: reserved head (88 zero bytes; resident: dbase from  | cla
+ *         |     | .rodata), --name after the constants (resident: at the end); defaults   |
+ *         |     | data 256, stack 4096 as kernel_esp32/modules.py                          |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "header.h"
 #include "idata.h"
 #include "module.h"
 #include "target.h"
@@ -56,6 +60,9 @@
 #define ES_QXR1_FIELD        0x48UL             /* marker, text size, table offset */
 #define ES_TARGET_TEXT       0x80000000UL       /* target bit: instruction RAM */
 #define ES_PAIRS_START       64UL
+#define ES_DBASE_FIELD       0x48UL             /* resident: data-bus address of the module */
+#define ES_DEFAULT_DATA      256UL              /* defaults of a header written from options, */
+#define ES_DEFAULT_STACK     4096UL             /* as in kernel_esp32/modules.py */
 
 /* One entry of the QXR1 table. */
 typedef struct EsFix {
@@ -71,6 +78,7 @@ typedef struct EsJob {
     unsigned int text_index;
     unsigned int rodata_index;
     unsigned long rodata_size;
+    int reserved;               /* .text starts with 88 reserved zero bytes */
     EsFix *fixes;
     unsigned long count;
     unsigned long capacity;
@@ -111,9 +119,11 @@ static int es_check_sections(EsJob *job, int resident)
         fprintf(stderr, "qmod: no loadable section %s\n", ES_TEXT);
         return 0;
     }
-    if (job->text->size < MODULE_HEADER_SIZE ||
-        module_get16(elf->raw + job->text->offset + MODULE_SYNC) != TARGET_ESP32_SYNC) {
-        fprintf(stderr, "qmod: %s does not start with an ESP32 module header\n", ES_TEXT);
+    job->reserved = header_reserved(elf->raw + job->text->offset, job->text->size);
+    if (!job->reserved && (job->text->size < MODULE_HEADER_SIZE ||
+        module_get16(elf->raw + job->text->offset + MODULE_SYNC) != TARGET_ESP32_SYNC)) {
+        fprintf(stderr, "qmod: %s does not start with an ESP32 module header or 88 reserved "
+                "zero bytes\n", ES_TEXT);
         return 0;
     }
     job->rodata_size = 0;
@@ -372,21 +382,40 @@ int esp32_convert(ElfFile *elf, const ModuleOptions *options, ModuleImage *image
     memset(&job, 0, sizeof(job));
     job.elf = elf;
     buffer_init(&module);
+    image->name_offset = 0;
     ok = es_check_sections(&job, options->resident);
+    if (ok && job.reserved && options->resident && job.rodata == NULL) {
+        fprintf(stderr, "qmod: a resident module with a reserved header needs .rodata to find "
+                "its data-bus address\n");
+        ok = 0;
+    }
     ok = ok && buffer_append(&module, elf->raw + job.text->offset, job.text->size);
     if (ok && job.rodata_size)
         ok = buffer_append(&module, elf->raw + job.rodata->offset, job.rodata_size);
     if (ok && options->resident) {
+        /* .platform_iram is loaded right after the constants: the name goes to the end. */
         iram = elf_find_section(elf, ES_PLATFORM_IRAM);
         if (iram != NULL && iram->type != ELF_SECTION_NOBITS)
             ok = buffer_append(&module, elf->raw + iram->offset, iram->size);
+        if (ok && options->name != NULL)
+            ok = header_append_name(&module, options->name, &image->name_offset);
+        if (ok && job.reserved)
+            module_put32(module.bytes + ES_DBASE_FIELD, job.rodata->address - job.text->size);
     } else if (ok) {
-        ok = es_collect(&job) && es_write_table(&job, &module);
+        /* The name belongs to the constants, which the loader copies up to the table. */
+        if (options->name != NULL)
+            ok = header_append_name(&module, options->name, &image->name_offset);
+        ok = ok && es_collect(&job) && es_write_table(&job, &module);
     }
     ok = ok && buffer_zero(&module, MODULE_TRAILER_SIZE);
     if (ok) {
         image->bytes = module.bytes;
         image->size = module.size;
+        image->base = job.text->address;
+        image->reserved_head = job.reserved;
+        image->default_data = ES_DEFAULT_DATA;
+        image->default_stack = ES_DEFAULT_STACK;
+        image->minimum_data = 0;
         buffer_init(&module);
     }
     free((char *)job.fixes);
