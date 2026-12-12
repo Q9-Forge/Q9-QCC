@@ -7,7 +7,7 @@
  *              SUBDIRS and rebuilds outdated targets. A q9makefile may describe several
  *              configurations with one [target: COMPILER OS CPU] section.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.31
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -28,6 +28,7 @@
  * 26-12-11| 0.30| [target: COMPILER OS CPU] sections in q9makefiles, selected through the  | cla
  *         |     | letters of the toolchain; up to 48 configurations; --dump-rules; a       |
  *         |     | prerequisite variable may expand to several files or to none             |
+ * 26-12-12| 0.31| Compilable by QCC for Q9 ARM64 again: pointer advance by an int         | afoe
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -1341,7 +1342,7 @@ static int build(const char *target)
             while (word[length] != '\0' && word[length] != ' ' && word[length] != '\t') ++length;
             memcpy(dependency, word, length);
             dependency[length] = '\0';
-            word += length;
+            word += (int)length;  /* QCC for Q9 ARM64: pointer += only with an int */
             if (verbosity > 1)
                 printf("qmake: checking prerequisite '%s' of '%s'\n",
                        dependency, target);
