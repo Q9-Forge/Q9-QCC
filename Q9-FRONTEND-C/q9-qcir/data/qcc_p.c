@@ -3124,6 +3124,8 @@ static void tcLoadTarget(void) {
 static void tcCompoundAssign(void) {
 	TCType right = tcTypePop(), left = tcTypePop();
 	if (tcIsPointer(left)) {
+		/* A long long offset (size_t on LP64) is narrowed as for "p + n": Q2I, then PADD/PSUB. */
+		if (tcIsLongLong(right)) { printf("Q2I\n"); right = tcMakeType('i', 0); }
 		if ((tcAssignOp[0] != '+' && tcAssignOp[0] != '-') || !tcIsInteger(right)) tcTypeError("pointer compound assignment", tcMakeType('i', 0), right);
 		else printf("P%s %c\n", tcAssignOp[0] == '+' ? "ADD" : "SUB", tcTypeTag(tcPointee(left)));
 		tcTypePush(left); return;
