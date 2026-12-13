@@ -5,7 +5,7 @@
  *              optimizer, the assembler and the linker as one configurable pipeline, either on a
  *              development host or natively on Q9.
  * Owner:       afoe / cla
- * Version:     0.38
+ * Version:     0.39
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -38,6 +38,8 @@
  * 26-12-06| 0.37| --regabi removed: the register convention is the only 68k mode of qir68k | cla
  *         |     | (step 8 of docs/PLAN_REGISTER_ABI.md)                                    |
  * 26-12-07| 0.38| -ansi and -std=c89/c90/c99 are passed to qcpp (__STDC_VERSION__)         | ada
+ * 26-12-13| 0.39| On Q9 the temporary directory is build/qcc_tmp: '-' ends a name on RBF  | cla
+ *         |     | (Q$PrsNam), so build/qcc-tmp/input.i became the file build/qcc on 68k  |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -304,7 +306,12 @@ static int large_data;
 /* A Q9 module needs stack space even for a small C program. 8K is the
  * default; --stack can override it for larger tools. */
 static char stack_size[TEXT] = "8K";
+#if defined(QCC_NATIVE)
+/* A valid Q9 file name: on RBF volumes '-' ends a name (Q$PrsNam). */
+static char tmpdir[TEXT] = "build/qcc_tmp";
+#else
 static char tmpdir[TEXT] = "build/qcc-tmp";
+#endif
 static char output[TEXT] = "";
 static int tmpdir_set;
 static char config_section[TEXT] = "global";

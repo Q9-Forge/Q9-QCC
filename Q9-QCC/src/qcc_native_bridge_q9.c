@@ -5,7 +5,7 @@
  *              its parameter block, forks it, waits for it and optionally redirects its standard
  *              output into a file. Uses only the _os_* system call interface of qclib.
  * Owner:       afoe / cla
- * Version:     0.31
+ * Version:     0.32
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,10 +18,15 @@
  * 26-11-29| 0.30| Header layout as in all files, function headers, English comments,       | cla
  *         |     | renamed to qcc_native_bridge_q9.c, entry points to q9_exec_module*       |
  * 26-12-02| 0.31| _os_create stores a 16-bit path number                                   | cla
+ * 26-12-13| 0.32| _os_load with the qclib signature (name, &head, &entry, mode, &type_lang, | cla
+ *         |     | &attr_rev, color): the old one gave no header, so every stage "failed"   |
  *---------+-----+--------------------------------------------------------------------------+------
  */
-extern int _os_load(char *name, int mode, int color, void **module);
+extern int _os_load(const char *name, void **head, void **entry, unsigned long mode,
+		    unsigned short *type_lang, unsigned short *attr_rev, unsigned long color);
 extern int _os_unlink(void *module);
+
+#define Q9_LOAD_MODE 1               /* Q$Load access mode: read */
 extern int _os_fork(int typelang, long addmem, long paramsize, int numpaths,
 		    int priority, char *name, char *params);
 extern int _os_wait(int *status);
@@ -139,7 +144,7 @@ int q9_exec_module(const char *module, char **argv, char **environment)
 	param_size = used;
 	header = 0;
 	legacy_params = 0;
-	rc = _os_load(load_path, 1, 0, &header);
+	rc = _os_load(load_path, &header, 0, Q9_LOAD_MODE, 0, 0, 0);
 	if (rc != 0 || header == 0) {
 		/* Compiler stages live in CMDS_QCC; system utilities such as
 		 * makdir, copy and del live in the normal command directory. */
@@ -151,7 +156,7 @@ int q9_exec_module(const char *module, char **argv, char **environment)
 		if (used < 0) return -1;
 		load_path[used] = '\0';
 		header = 0;
-		rc = _os_load(load_path, 1, 0, &header);
+		rc = _os_load(load_path, &header, 0, Q9_LOAD_MODE, 0, 0, 0);
 		if (rc != 0 || header == 0) return -1;
 		legacy_params = 1;
 	}
