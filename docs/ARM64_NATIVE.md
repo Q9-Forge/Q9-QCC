@@ -34,7 +34,7 @@ The script compiles every tool with `qcc --target Q9-ARM64 --stack 64K` and inst
 | `/dd/CMDS_QCC` | empty; output directory of `qmake -P MQM` |
 
 The driver also starts `del` and `makdir` from the system tools (Q9-Tools). Its temporary files
-go to `build/qcc-tmp` below the current data directory.
+go to `build/qcc_tmp` below the current data directory.
 
 `tools/test_native_arm64.py` checks the whole path under QEMU: it builds the kernel of
 `$Q9_FORGE_ROOT/Q9-OS`, installs the compiler with this script into a temporary `/dd`, compiles a
