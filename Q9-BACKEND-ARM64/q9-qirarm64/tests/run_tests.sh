@@ -8,7 +8,7 @@
 #              - Covers bitfields, varargs, function pointers, external calls, large stack frames,
 #                64-bit double/long long, CPU profile flags and Q9-OS x28-relative ABI emission.
 # Owner:       afoe / cla
-# Version:     0.12
+# Version:     0.13
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -20,6 +20,7 @@
 # 26-12-03| 0.11| 10: a 32-bit push popped as a pointer has no stale upper half (BUGS 25)  | ada
 # 26-12-06| 0.12| 11-12: LP64 cases from the review of Q9-QCC #67 (structure before "...",| cla
 #         |     | two va_lists, float ++/--, float argument classes, initializers)         |
+# 26-12-13| 0.13| 13: pointer += / -= with an unsigned long offset (qmake.c on LP64)       | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -eu
 
@@ -428,6 +429,23 @@ int main(void) {
 	putint(sub > 0.0 ? 1 : 0);
 	putint((int)(big / 65536));
 	putint((int)(negbig / 65536));
+	return 0;
+}
+EOF
+
+# 13. Pointer += / -= with an unsigned long offset (size_t on LP64), as qmake.c does: the
+#     offset is narrowed like for "p + n".
+run_lp64_expect "13_lp64_pointer_compound_long" "108 101 104 3 " <<'EOF'
+char text[] = "hello";
+int main(void) {
+	char *p;
+	unsigned long n;
+	char *start;
+	p = text; start = p;
+	n = 2; p += n; putint(*p);
+	n = 1; p -= n; putint(*p);
+	p = start; n = 0; p += n; putint(*p);
+	n = 3; p += n; putint((int)(p - start));
 	return 0;
 }
 EOF

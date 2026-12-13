@@ -1062,7 +1062,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.74
+ * Version:     0.75
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -1138,6 +1138,7 @@
  * 26-12-08| 0.73| Compound literals with run-time values (items are expressions)           | ada
  * 26-12-08| 0.74| Pointer to array as a global variable; p[i] of a pointer to array is the | ada
  *         |     | address of row i                                                         |
+ * 26-12-13| 0.75| Pointer += / -= with a long long offset (size_t on LP64): Q2I as for p+n | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -2130,8 +2131,7 @@ postfixIndex = index .
    array at translation time (GARRAY/GINIT, see tc_string) and yields its
    address as a value of type char* -- exactly the same IR opcodes as an
    initialized global char array, no new opcode and no backend change
-   needed (as with 2D arrays). Model for the grammar: data/oberon07.ebnf
-   ("\042" is the EBNF tool's octal escape for a literal quotation ma
+   needed (as with 2D arrays). Model for the
 [END]
 
 [TS-SYMBOL-TABLE]
@@ -7208,6 +7208,8 @@ static void tcLoadTarget(void) {
 static void tcCompoundAssign(void) {
 	TCType right = tcTypePop(), left = tcTypePop();
 	if (tcIsPointer(left)) {
+		/* A long long offset (size_t on LP64) is narrowed as for "p + n": Q2I, then PADD/PSUB. */
+		if (tcIsLongLong(right)) { printf("Q2I\n"); right = tcMakeType('i', 0); }
 		if ((tcAssignOp[0] != '+' && tcAssignOp[0] != '-') || !tcIsInteger(right)) tcTypeError("pointer compound assignment", tcMakeType('i', 0), right);
 		else printf("P%s %c\n", tcAssignOp[0] == '+' ? "ADD" : "SUB", tcTypeTag(tcPointee(left)));
 		tcTypePush(left); return;

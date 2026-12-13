@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.74
+ * Version:     0.75
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -81,6 +81,7 @@
  * 26-12-08| 0.73| Compound literals with run-time values (items are expressions)           | ada
  * 26-12-08| 0.74| Pointer to array as a global variable; p[i] of a pointer to array is the | ada
  *         |     | address of row i                                                         |
+ * 26-12-13| 0.75| Pointer += / -= with a long long offset (size_t on LP64): Q2I as for p+n | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
