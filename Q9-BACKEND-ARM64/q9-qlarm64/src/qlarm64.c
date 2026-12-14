@@ -844,6 +844,17 @@ static void linkAndEmit(const char* outPath, const char* modName, const char* en
 
 /* ================================================================ CLI */
 
+static void printUsage(FILE* out, const char* prog) {
+	fprintf(out, "usage: %s [-o <out.mod>] [-n <name>] [-s <stack>] [-e <entry>] [-l <lib.l>] [--stats] <obj.r> ...\n", prog);
+	fprintf(out, "  -o <out.mod>     output Q9-ARM64 module path (default: a.mod)\n");
+	fprintf(out, "  -n <name>        module name (default: derived from output path)\n");
+	fprintf(out, "  -s <stack>       stack size in bytes (supports K/M suffix)\n");
+	fprintf(out, "  -e <entry>       override entry point symbol\n");
+	fprintf(out, "  -l <lib.l>       link ROF64 archive/library\n");
+	fprintf(out, "  --stats          print link statistics to stderr\n");
+	fprintf(out, "  -?, -h, --help   show this help\n");
+}
+
 int main(int argc, char* argv[]) {
 	const char* outPath = "a.mod";
 	const char* modName = NULL;
@@ -853,10 +864,15 @@ int main(int argc, char* argv[]) {
 	int showStats = 0;
 	int i, inputs = 0;
 
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "-?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+			printUsage(stdout, argv[0]);
+			return 0;
+		}
+	}
+
 	if (argc < 2) {
-		fprintf(stderr,
-			"usage: %s [-o <out.mod>] [-n <name>] [-s <stack>] [-e <entry>] [-l <lib.l>] [--stats] <obj.r> ...\n",
-			argv[0]);
+		printUsage(stderr, argv[0]);
 		return 2;
 	}
 

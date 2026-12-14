@@ -253,6 +253,12 @@ static void flushTop(FILE* out, int keepCount) {
 	}
 }
 
+static void printUsage(FILE* out, const char* prog) {
+	fprintf(out, "usage: %s <input.s> <output.s> [--stats]\n", prog);
+	fprintf(out, "  --stats          print peephole optimization statistics to stderr\n");
+	fprintf(out, "  -?, -h, --help   show this help\n");
+}
+
 int main(int argc, char* argv[]) {
 	FILE* in;
 	FILE* out;
@@ -260,8 +266,15 @@ int main(int argc, char* argv[]) {
 	int showStats = 0;
 	int i;
 
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "-?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+			printUsage(stdout, argv[0]);
+			return 0;
+		}
+	}
+
 	if (argc < 3) {
-		fprintf(stderr, "usage: %s <input.s> <output.s> [--stats]\n", argv[0]);
+		printUsage(stderr, argv[0]);
 		return 2;
 	}
 	for (i = 3; i < argc; i++) {

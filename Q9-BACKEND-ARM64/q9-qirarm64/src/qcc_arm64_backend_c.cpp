@@ -2523,16 +2523,17 @@ static int findCpuProfile(const char* name) {
 	return -1;
 }
 
-static void printUsage(const char* prog) {
+static void printUsage(FILE* out, const char* prog) {
 	int i;
-	fprintf(stderr, "usage: %s <input.ir> <output.s> [options]\n", prog);
-	fprintf(stderr, "  -part                multi-file module (no main required)\n");
-	fprintf(stderr, "  -target=darwin|q9    output ABI (default: darwin)\n");
-	fprintf(stderr, "  -mcpu=<cpu>          target CPU profile:\n");
+	fprintf(out, "usage: %s <input.ir> <output.s> [options]\n", prog);
+	fprintf(out, "  -part                multi-file module (no main required)\n");
+	fprintf(out, "  -target=darwin|q9    output ABI (default: darwin)\n");
+	fprintf(out, "  -mcpu=<cpu>          target CPU profile:\n");
 	for (i = 0; i < CPU_PROFILE_COUNT; i++) {
-		fprintf(stderr, "                         %-14s %s\n", cpuNames[i], cpuDescs[i]);
+		fprintf(out, "                         %-14s %s\n", cpuNames[i], cpuDescs[i]);
 	}
-	fprintf(stderr, "  --stats              print arena memory and IR statistics to stderr\n");
+	fprintf(out, "  --stats              print arena memory and IR statistics to stderr\n");
+	fprintf(out, "  -?, -h, --help       show this help\n");
 }
 
 /*-------------------------------------------------------------------------------------------------
@@ -2547,8 +2548,15 @@ int main(int argc, char* argv[]) {
 	FILE* out;
 	int i;
 
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "-?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+			printUsage(stdout, argv[0]);
+			return 0;
+		}
+	}
+
 	if (argc < 3) {
-		printUsage(argv[0]);
+		printUsage(stderr, argv[0]);
 		return 2;
 	}
 
@@ -2567,7 +2575,7 @@ int main(int argc, char* argv[]) {
 			cpuProfileIdx = findCpuProfile(c);
 			if (cpuProfileIdx < 0) {
 				fprintf(stderr, "unknown CPU profile: %s\n", c);
-				printUsage(argv[0]);
+				printUsage(stderr, argv[0]);
 				return 2;
 			}
 		} else {

@@ -10,6 +10,7 @@
 #                /dd/DEFS/Q9   Q9-DEFS/include
 #                /dd/LIBS/Q9   q9_start.r qclib.l (Q9-QCLIB/arm64/build)
 #                /dd/SYS       qcc.conf (target Q9-ARM64), qmake.conf (Q9-Make/toolchains)
+#                /dd/SYS/MAN   EN/<tool>.1 and DE/<tool>.1 manpages for the 8 compiler tools
 #                /dd/CMDS_QCC  output directory of qmake -P MQM (created empty)
 #              The driver also starts del and makdir; they come with the system tools (Q9-Tools)
 #              and are only checked here.
@@ -19,7 +20,7 @@
 #              The DD directory must not be in use by a running emulator.
 #              Exit status: 0 installed, 1 a tool did not build, 2 setup error.
 # Owner:       afoe / cla
-# Version:     0.12
+# Version:     0.13
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -30,6 +31,7 @@
 # 26-12-04| 0.10| Initial version                                                          | ada
 # 26-12-04| 0.11| qmake (Q9-Make with the ARM64 platform adapter), qmake.conf, CMDS_QCC    | ada
 # 26-12-05| 0.12| qcc.conf with datamodel=LP64 (the library is built in LP64)              | cla
+# 26-12-14| 0.13| Install EN and DE manpages into /dd/SYS/MAN/EN and /dd/SYS/MAN/DE        | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -55,6 +57,18 @@ TOOLS=(
 	"qmake      Q9-Make/src/qmake_arm64.c"
 )
 
+# tool name and directory containing <tool>_EN.md and <tool>_DE.md, relative to the repository
+MANPAGES=(
+	"qcc        Q9-QCC"
+	"qcpp       Q9-FRONTEND-C/q9-qcpp"
+	"qcir       Q9-FRONTEND-C/q9-qcir"
+	"qirarm64   Q9-BACKEND-ARM64/q9-qirarm64"
+	"qoarm64    Q9-BACKEND-ARM64/q9-qoarm64"
+	"qrarm64    Q9-BACKEND-ARM64/q9-qrarm64"
+	"qlarm64    Q9-BACKEND-ARM64/q9-qlarm64"
+	"qmake      Q9-Make"
+)
+
 #-------------------------------------------------------------------------------------------------
 # Function:    die
 # Description: Report a setup error and leave with exit code 2.
@@ -75,7 +89,7 @@ if command -v pgrep >/dev/null 2>&1 && pgrep -f "q9-dhf,root=$(cd "$DD" && pwd)"
 	die "an emulator is running with $DD as its /dd; stop it first"
 fi
 
-mkdir -p "$DD/CMDS" "$DD/CMDS_QCC" "$DD/DEFS/Q9" "$DD/LIBS/Q9" "$DD/SYS" || die "cannot create directories in $DD"
+mkdir -p "$DD/CMDS" "$DD/CMDS_QCC" "$DD/DEFS/Q9" "$DD/LIBS/Q9" "$DD/SYS" "$DD/SYS/MAN/EN" "$DD/SYS/MAN/DE" || die "cannot create directories in $DD"
 
 failed=0
 cd "$REPO/Q9-QCC" || die "cannot enter $REPO/Q9-QCC"
@@ -95,6 +109,11 @@ done
 cp -R "$DEFS/." "$DD/DEFS/Q9/" || die "cannot copy the headers"
 cp "$LIB/q9_start.r" "$LIB/qclib.l" "$DD/LIBS/Q9/" || die "cannot copy the C library"
 cp "$REPO/Q9-Make/toolchains/qmake.conf" "$DD/SYS/qmake.conf" || die "cannot copy qmake.conf"
+for entry in "${MANPAGES[@]}"; do
+	read -r name dir <<< "$entry"
+	cp "$REPO/$dir/${name}_EN.md" "$DD/SYS/MAN/EN/$name.1" || die "cannot copy ${name}_EN.md"
+	cp "$REPO/$dir/${name}_DE.md" "$DD/SYS/MAN/DE/$name.1" || die "cannot copy ${name}_DE.md"
+done
 cat > "$DD/SYS/qcc.conf" <<EOF || die "cannot write qcc.conf"
 [global]
 target=Q9-ARM64

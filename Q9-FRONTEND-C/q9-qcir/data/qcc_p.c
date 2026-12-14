@@ -23723,6 +23723,15 @@ static char* inputFileBuf;
 
 int main(int argc, char** argv) {
 	FILE* inputFile; size_t inputLen; size_t inputCap; size_t inputGot; char* inputGrow;
+	if (argc >= 2 && (strcmp(argv[1], "-?") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
+		printf("Usage: %s <@input.i | c-source>\n", argv[0]);
+		printf("Translate preprocessed C source into Q9 stack IR on stdout.\n");
+		printf("  @<file>          read preprocessed C source from file\n");
+		printf("  <c-source>       parse literal C source string\n");
+		printf("  -?, -h, --help   show this help\n");
+		QCC_OUTPUT_FLUSH();
+		return 0;
+	}
 	if (argc < 2) { fprintf(stderr, "usage: %s <input>\n", argv[0]); return 2; }
 	if (*argv[1] == '@') {
 		inputFile = fopen(argv[1] + 1, "r");
