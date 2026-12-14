@@ -1507,10 +1507,24 @@ static int parseCpuId(const char* name) {
 	return -1;
 }
 
+static void printUsage(FILE* out, const char* prog) {
+	fprintf(out, "usage: %s <input.s> <output.r> [-mcpu=<cpu>] [--stats]\n", prog);
+	fprintf(out, "  -mcpu=<cpu>      target CPU profile (cortex-a72, apple-silicon, apple-m1..m6)\n");
+	fprintf(out, "  --cpu=<cpu>      alias for -mcpu=<cpu>\n");
+	fprintf(out, "  --stats          print assembly and memory statistics to stderr\n");
+	fprintf(out, "  -?, -h, --help   show this help\n");
+}
+
 int main(int argc, char* argv[]) {
 	int i;
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "-?") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+			printUsage(stdout, argv[0]);
+			return 0;
+		}
+	}
 	if (argc < 3) {
-		fprintf(stderr, "usage: %s <input.s> <output.r> [-mcpu=<cpu>] [--stats]\n", argv[0]);
+		printUsage(stderr, argv[0]);
 		return 2;
 	}
 	for (i = 3; i < argc; i++) {

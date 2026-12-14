@@ -419,7 +419,7 @@ static void usage(const char *name)
 	printf("  -std=c99         also set __STDC_VERSION__ to 199901L\n");
 	printf("  -E               preprocess only\n  -S               generate assembly only\n  -c               generate object file only\n");
 	printf("  --no-optimizer   skip the optimizer\n");
-	printf("  --help, --version\n");
+	printf("  -?, -h, --help, --version\n");
 }
 /*-------------------------------------------------------------------------------------------------
  * Function:    config_space
@@ -667,7 +667,7 @@ int main(int argc, char **argv)
             cpp_options[cpp_count++] = argv[i];
             continue;
         }
-		if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) { usage(argv[0]); return 0; }
+		if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "-?") == 0) { usage(argv[0]); return 0; }
 		if (strcmp(argv[i], "--version") == 0) { printf("qcc %s\n", QCC_VERSION); return 0; }
 		if (strcmp(argv[i], "--dry-run") == 0) { dry_run = 1; continue; }
 		if (strcmp(argv[i], "--emit-ir") == 0) { emit_ir = 1; continue; }
