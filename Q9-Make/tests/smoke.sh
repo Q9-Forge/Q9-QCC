@@ -5,7 +5,7 @@
 # Description: Smoke test of qmake: options, rules, variables, implicit rules, configuration
 #              sections, toolchain profiles, SUBDIRS and EXPORT.
 # Owner:       afoe / cla
-# Version:     0.20
+# Version:     0.21
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -18,6 +18,7 @@
 # 26-11-25| 0.12| EXPORT test; Windows command check allows extra CFLAGS                   | afoe
 # 26-11-29| 0.20| Header layout as in all files; neutral name for the cross-profile        | cla
 #         |     | fixture                                                                  |
+# 26-12-16| 0.21| INTERACTIVE targets run on the terminal                                  | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -eu
 unset Q9SDK
@@ -529,4 +530,12 @@ while [ "$i" -le 48 ]; do
 done
 ./qmake -n rule48 > many-rules.out
 grep -q '^echo rule48$' many-rules.out
+printf '[global]\nINTERACTIVE = start\nstart:\n\tsh -c '"'"'read answer; echo "got $answer"'"'"'\nquiet:\n\techo hidden\n' > q9makefile
+echo yes | ./qmake start > interactive.out
+grep -q '^got yes$' interactive.out
+if grep -q 'start \[' interactive.out; then echo 'interactive target got a status line' >&2; exit 1; fi
+./qmake quiet > captured.out
+if grep -q '^hidden$' captured.out; then echo 'output of a normal target was not captured' >&2; exit 1; fi
+echo yes | ./qmake -DINTERACTIVE= start > captured-start.out
+if grep -q '^got yes$' captured-start.out; then echo 'INTERACTIVE= still ran visibly' >&2; exit 1; fi
 echo 'qmake smoke test: OK'
