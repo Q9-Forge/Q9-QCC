@@ -31,6 +31,8 @@ qmake -?
 
 Wird kein Ziel angegeben, erstellt `qmake` das globale Standardziel oder das erste Ziel jedes passenden Konfigurationsprofils.
 
+Die Ausgabe der Rezepte wird mitgeschnitten und bei Fehlern oder mit `-vv` gezeigt. Ziele, die in der Variable `INTERACTIVE` stehen (zum Beispiel `INTERACTIVE = start`), laufen direkt am Terminal ohne Mitschnitt und können so mit dem Benutzer sprechen.
+
 ## Beispiele
 
 ```text

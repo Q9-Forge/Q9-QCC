@@ -161,7 +161,10 @@ unter `/dd/SYS/qmake.conf`; qmake liest sie dort ohne weitere Option, und
 
 Ohne Zielargument nimmt `qmake` in jedem Konfigurationsabschnitt dessen erste
 lokale Regel. Ein erstes `help:`-Ziel kann also je Konfiguration eine Hilfe
-ausgeben. Erzeugt das Rezept keine gleichnamige Datei, wird es bei jedem Aufruf
+ausgeben. Die Ausgabe der Rezepte wird mitgeschnitten; Ziele, die in
+`INTERACTIVE = start …` stehen, laufen dagegen direkt am Terminal, ohne
+Mitschnitt und Statuszeile, und können Eingaben lesen, etwa um einen Emulator
+zu starten. Erzeugt das Rezept keine gleichnamige Datei, wird es bei jedem Aufruf
 ausgefuehrt. Fuer abgeschlossene Buildschritte koennen Rezepte eine Markerdatei
 (z. B. mit `touch .built`) erstellen; deren Zeitstempel wird bei Folgelaeufen
 fuer die Aktualitaetspruefung verwendet.

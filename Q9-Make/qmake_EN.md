@@ -31,6 +31,8 @@ qmake -?
 
 When no target is specified, `qmake` builds the global default target or the first target of each matching configuration profile.
 
+Recipe output is captured and shown on failure or with `-vv`. Targets listed in the variable `INTERACTIVE` (for example `INTERACTIVE = start`) run on the terminal without capture, so they can talk to the user.
+
 ## Examples
 
 ```text

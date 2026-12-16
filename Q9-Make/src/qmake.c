@@ -7,7 +7,7 @@
  *              SUBDIRS and rebuilds outdated targets. A q9makefile may describe several
  *              configurations with one [target: COMPILER OS CPU] section.
  * Owner:       afoe / cla
- * Version:     0.30
+ * Version:     0.31
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -28,6 +28,7 @@
  * 26-12-11| 0.30| [target: COMPILER OS CPU] sections in q9makefiles, selected through the  | cla
  *         |     | letters of the toolchain; up to 48 configurations; --dump-rules; a       |
  *         |     | prerequisite variable may expand to several files or to none             |
+ * 26-12-16| 0.31| Targets listed in INTERACTIVE run on the terminal without capture        | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -110,6 +111,7 @@ static void reset_description(void);
 static int valid_path_component(const char *component);
 static char *trim(char *s);
 static int should_report_target(const char *target);
+static int is_interactive_target(const char *target);
 static int is_cross_profile_host_helper(const char *target);
 static void report_target_start(const char *target);
 static void report_target_finish(int success, int up_to_date, double elapsed);
@@ -1423,6 +1425,32 @@ static void reset_description(void)
 }
 
 /*-------------------------------------------------------------------------------------------------
+ * Function:    is_interactive_target
+ * Description: Tell whether the variable INTERACTIVE lists the target. Such a target talks to the
+ *              user (for example an emulator start): its recipe runs on the terminal without
+ *              capture and without a status line.
+ * Parameter:   const char *target                    target name
+ * Return:      int                                   1 if the target is interactive
+ *-------------------------------------------------------------------------------------------------*/
+static int is_interactive_target(const char *target)
+{
+    char names[MAX_LINE];
+    const char *p;
+    const char *start;
+    size_t length = strlen(target);
+    if (length == 0) return 0;
+    if (!expand_text(variable_value("INTERACTIVE"), names, sizeof(names), 0)) return 0;
+    p = names;
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t') p++;
+        start = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') p++;
+        if ((size_t)(p - start) == length && strncmp(start, target, length) == 0) return 1;
+    }
+    return 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
  * Function:    should_report_target
  * Description: Decide whether a target gets a status line; phony targets and object files do not.
  * Parameter:   const char *target                    target name
@@ -1437,6 +1465,7 @@ static int should_report_target(const char *target)
     if (strcmp(target, "check-sdk") == 0 || strcmp(target, "help") == 0 ||
         strcmp(target, "all") == 0 || strcmp(target, "clean") == 0 ||
         strcmp(target, "test") == 0) return 0;
+    if (is_interactive_target(target)) return 0;
     slash = strrchr(base, '/');
     backslash = strrchr(base, '\\');
     if (slash != (const char *)0 && slash + 1 > base) base = slash + 1;
@@ -1550,8 +1579,8 @@ static void replay_output(FILE *input, FILE *output)
 /*-------------------------------------------------------------------------------------------------
  * Function:    run_command
  * Description: Expand and execute one recipe line. Output is captured in a temporary file and
- *              shown only on failure or in verbose mode; without a temporary file the command
- *              runs visibly.
+ *              shown only on failure or in verbose mode; without a temporary file, and for the
+ *              targets listed in INTERACTIVE, the command runs visibly on the terminal.
  * Parameter:   const char *raw_command               recipe line before expansion
  *              const char *target                    target the recipe belongs to
  * Return:      int                                   1 on success, 0 on failure
@@ -1570,6 +1599,11 @@ static int run_command(const char *raw_command, const char *target)
     }
     if (verbosity > 1 || dry_run) printf("%s\n", command);
     if (dry_run) return 1;
+    if (is_interactive_target(target)) {
+        status = qmake_run(command);
+        failed_command_status = status;
+        return status == 0;
+    }
     if (strlen(command) + sizeof(" 2>&1") > sizeof(capture_command)) {
         fprintf(stderr, "qmake: command too long to capture output for '%s'\n", target);
         return 0;

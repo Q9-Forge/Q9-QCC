@@ -216,7 +216,10 @@ the environment and `-D` still win. An explicitly requested target is
 forwarded to children; otherwise,
 each directory selects its own first rule. A rule with no recipe acts as an
 aggregate rule. With no command-line target, the first rule is selected; a
-first `help:` rule can therefore print a target summary. A recipe with no
+first `help:` rule can therefore print a target summary. Recipe output is
+captured; targets listed in `INTERACTIVE = start …` instead run on the terminal
+without capture or status line and can read input, for example to start an
+emulator. A recipe with no
 output file runs on every invocation because its target remains absent. To
 cache a completed step, have the recipe create a marker (for example with
 `touch .built`) and make that marker depend on the step's inputs. POSIX is
