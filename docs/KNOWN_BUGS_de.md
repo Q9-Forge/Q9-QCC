@@ -51,6 +51,11 @@ des Namens.
 - **`--*p` und `++*p` ohne Klammern** (17.12.2026, Q9-OS #111): Die Präfixform durch einen
   Zeiger war ein Syntaxfehler (`syntax error near '*p;'`); nur `--(*p)` wurde angenommen. Jetzt
   ist sie dasselbe wie `--(*p)` (gleiches IR). Test: `make test` in `q9-qcir`. Gefunden in `q9sh`.
+- **qcir las höchstens 512 KB Eingabe** (17.12.2026, Regression des Fixes oben): Der Parser war
+  mit einem veralteten Parsec-Build neu erzeugt worden, dessen `main` einen festen Eingabepuffer
+  und kein `--help` hatte; der 68k-Bau von qcir (`qcc_p.c`, vorverarbeitet 600 KB) scheiterte mit
+  `syntax error at end of input`. Mit Parsec aus der aktuellen Quelle neu erzeugt, `--help` wieder
+  eingefügt (es gehört nicht zu Parsec). Test: `make test` in `q9-qcir` liest 600 KB Eingabe.
 - **`bsr` über 32 KB in qr68** (17.12.2026, Q9-OS #111): Ein Aufruf einer Laufzeit-Hilfsroutine
   in derselben Datei (`tc_mod_i32` …), die mehr als 32 KB entfernt liegt, endete mit „branch too
   far for the word form“. qr68 0.34 erzeugt stattdessen eine positionsunabhängige 26-Byte-Folge

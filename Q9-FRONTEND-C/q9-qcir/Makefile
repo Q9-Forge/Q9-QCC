@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.47
+# Version:     0.48
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -38,6 +38,7 @@
 # 26-12-08| 0.46| Float suffix and leading dot, long strings, u[i][j], run-time compound   | ada
 #         |     | literal items, unsigned int <-> double                                   |
 # 26-12-17| 0.47| Prefix ++/-- through a pointer without parentheses: --*p as --(*p)       | cla
+# 26-12-17| 0.48| Input file over 512 KB (growing buffer of Parsec) and --help             | cla
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -268,6 +269,11 @@ test: $(TARGET)
 	@$(TARGET) 'int f(int *p){ --(*p); return ++(*p); }' > $(BUILD)/preinc-deref-paren.ir
 	@grep -q '^OK$$' $(BUILD)/preinc-deref.ir
 	@cmp -s $(BUILD)/preinc-deref.ir $(BUILD)/preinc-deref-paren.ir
+	@awk 'BEGIN { for (i = 0; i < 24000; i++) printf "int f%d(void) { return %d; }\n", i, i; print "int main(void) { return f23999(); }" }' > $(BUILD)/big.i
+	@test `wc -c < $(BUILD)/big.i` -gt 600000
+	@$(TARGET) @$(BUILD)/big.i > $(BUILD)/big.ir
+	@grep -q '^FUNC main' $(BUILD)/big.ir
+	@$(TARGET) --help | grep -q '^Usage:'
 	@echo 'qcir smoke test: OK'
 
 clean:

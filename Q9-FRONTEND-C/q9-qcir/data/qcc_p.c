@@ -23727,18 +23727,36 @@ L1308:	p = entry; actionLogLen = entryLog;
 	return 0;
 }
 
-#define INPUT_FILE_MAX 524288
+#define INPUT_FILE_CHUNK 524288
 static char* inputFileBuf;
 
 int main(int argc, char** argv) {
-	FILE* inputFile; size_t inputLen;
+	FILE* inputFile; size_t inputLen; size_t inputCap; size_t inputGot; char* inputGrow;
+	if (argc >= 2 && (strcmp(argv[1], "-?") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
+		printf("Usage: %s <@input.i | c-source>\n", argv[0]);
+		printf("Translate preprocessed C source into Q9 stack IR on stdout.\n");
+		printf("  @<file>          read preprocessed C source from file\n");
+		printf("  <c-source>       parse literal C source string\n");
+		printf("  -?, -h, --help   show this help\n");
+		QCC_OUTPUT_FLUSH();
+		return 0;
+	}
 	if (argc < 2) { fprintf(stderr, "usage: %s <input>\n", argv[0]); return 2; }
 	if (*argv[1] == '@') {
 		inputFile = fopen(argv[1] + 1, "r");
 		if (!inputFile) { fprintf(stderr, "can't open %s\n", argv[1] + 1); return 2; }
-		inputFileBuf = realloc(0, INPUT_FILE_MAX);
+		inputCap = INPUT_FILE_CHUNK;
+		inputFileBuf = realloc(0, inputCap);
 		if (!inputFileBuf) { fclose(inputFile); fprintf(stderr, "out of memory\n"); return 2; }
-		inputLen = fread(inputFileBuf, 1, INPUT_FILE_MAX - 1, inputFile);
+		inputLen = 0;
+		for (;;) {
+			inputGot = fread(inputFileBuf + inputLen, 1, inputCap - 1 - inputLen, inputFile);
+			inputLen = inputLen + inputGot;
+			if (inputLen < inputCap - 1) break;
+			inputGrow = realloc(inputFileBuf, inputCap * 2);
+			if (!inputGrow) { fclose(inputFile); fprintf(stderr, "out of memory\n"); return 2; }
+			inputFileBuf = inputGrow; inputCap = inputCap * 2;
+		}
 		fclose(inputFile); inputFileBuf[inputLen] = '\0'; p = inputFileBuf;
 	} else p = argv[1];
 	parserInputStart = p;
