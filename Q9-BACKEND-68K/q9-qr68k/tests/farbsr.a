@@ -1,0 +1,13 @@
+* farbsr.a -- bsr beyond the word range (qr68 0.34, Q9-OS #111): a near target keeps the word
+* form, a far target forwards and backwards gets the 26-byte far call sequence (see emitFarBsr).
+* Checked by hand: far forwards imm = $00009C6A, backwards imm = $FFFF6394.
+        psect   farbsr,0,0,0,0,0
+back:   rts
+        ds.b    40000
+start:  bsr     near
+        bsr     far
+        bsr     back
+near:   rts
+        ds.b    40000
+far:    rts
+        ends
