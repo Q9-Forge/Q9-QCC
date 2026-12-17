@@ -5,7 +5,7 @@
  *              a loadable 68k module (or a raw binary image).
  *              Usage: ql68 [options] <input.r> -O=<module>
  * Owner:       afoe / cla
- * Version:     0.26
+ * Version:     0.27
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -26,6 +26,8 @@
  *         |     | index                                                                    |
  * 26-12-17| 0.26| Trap library (type 11): mod_exec header like a program, but the name     | cla
  *         |     | after the code (was the 12-byte driver header: wrong stack, no IData)   |
+ * 26-12-17| 0.27| -s=<file>: link map in the format of the reference linker (psects with   | cla
+ *         |     | their bases, globals as "name COD|DAT offset"); was accepted and ignored |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -95,6 +97,7 @@ static int *rLocalAt;
 static int *rLocalN;
 static int *rDebugAt;
 static int *rDebugN;
+static int *rFile;    /* Input file index (inPath), -1 for a library member. */
 
 /* Psect locations after layout in the module and data areas. */
 static int *bCode;    /* Code module offset. */
@@ -162,6 +165,8 @@ static int irefDataN;
    are sufficient: one counts and one writes. */
 static int optJumpTab;         /* -a. */
 static int optSourceLines;      /* -g: write a .lines sidecar. */
+static const char *optMapPath;  /* -s=<file>: write a link map. */
+static int curFile = -1;        /* Input file index while its ROFs are parsed. */
 static int jtPlan;             /* 1 = counting pass. */
 static int JT_MAX;
 static int *jtSym;             /* One entry per symbol, not per call. */
@@ -307,6 +312,7 @@ static void qlGrowRof(int need)
 	rLocalN = qlGrowInts(rLocalN, ROF_MAX, n);
 	rDebugAt = qlGrowInts(rDebugAt, ROF_MAX, n);
 	rDebugN = qlGrowInts(rDebugN, ROF_MAX, n);
+	rFile = qlGrowInts(rFile, ROF_MAX, n);
 	bCode = qlGrowInts(bCode, ROF_MAX, n);
 	bUninit = qlGrowInts(bUninit, ROF_MAX, n);
 	bInit = qlGrowInts(bInit, ROF_MAX, n);
@@ -668,6 +674,7 @@ static int rofParse(int at0)
 	    (inputByte(at0 + 2) & 255) != 0xFA || (inputByte(at0 + 3) & 255) != 0xCE)
 		fatal("not a ROF file (sync is not $DEADFACE)", "");
 
+	rFile[k] = curFile;
 	rTyLan[k] = be16(at0 + 4);
 	rAttRev[k] = be16(at0 + 6);
 	if (be16(at0 + 8) != 0)
@@ -1892,6 +1899,7 @@ static void emit(void)
  *              int requested                         1 if -g was given
  * Return:      void
  *---------------------------------------------------------------------------------------------------*/
+static void writeLinkMap(const char *mapPath, const char *outPath);
 static void writeLineMap(const char *outPath, int requested)
 {
 	int k, pos, end, kind, offset, lineCol, line, col, i, srcEnd, srcLen, sourceTag, dirLen, pathLen;
@@ -2023,6 +2031,7 @@ static void usage(void)
 	puts("  -x=<n>                  align only the code start (2/4/8/16)");
 	puts("  -a                      jump table for calls that are too far");
 	puts("  -g                      write the Flux source line map <module>.lines");
+	puts("  -s=<file>               write the link map (psect bases, globals)");
 	puts("  -S                      module stays in memory (sticky)");
 	puts("  -R=<n>                  revision number (below 256)");
 	exit(2);
@@ -2417,6 +2426,10 @@ int main(int argc, char **argv)
 			optSourceLines = 1;
 			continue;
 		}
+		if (argStarts(a, "-s=") && a[3] != 0) {
+			optMapPath = &a[3];
+			continue;
+		}
 		if (a[0] == '-' && harmlessOpt(a)) {
 			/* -a enables the jump table, including when it appears as a
 			   letter in a bundle ("-swam"). Look only at the pure letter
@@ -2459,9 +2472,11 @@ int main(int argc, char **argv)
 		inputAppend(fp);
 		fclose(fp);
 		at = start;
+		curFile = i;
 		while (at < inLen)
 			at = rofParse(at);
 	}
+	curFile = -1;           /* library members picked later */
 
 	/* Index libraries now, then include only required modules in one pass.
 	   The old order worked only while libraries contained constants alone. */
@@ -2524,5 +2539,131 @@ int main(int argc, char **argv)
 	}
 	fclose(fp);
 	writeLineMap(outPath, optSourceLines);
+	if (optMapPath != 0)
+		writeLinkMap(optMapPath, outPath);
 	return 0;
+}
+
+/* Link map (-s=<file>), in the layout of the reference linker so the existing readers work
+   unchanged (Q9-Flux Q9_SYMBOL_DIR, kernel_68k tools/q9rof_lines.py and build.sh):
+
+     Linkage map for module '<name>' in file <output>
+     '<psect>' psect from file: <input>
+     \tC:<code> M:<ds data> D:<dc data> RM:<remote> RD:<remote>
+      <global> COD <offset> | <global> MEM <offset> | ...   (three per line)
+
+   COD is code (module offset), MEM uninitialized and DAT initialized or remote data (offset in
+   the data area); equ symbols are not listed. The root psect also lists the symbols of the
+   linker (_btext, btext, _bdata, bdata, _etext, etext, _bname, bname, _enddata, end), as the
+   reference linker does. A psect taken from a library shows "(library)". */
+/*---------------------------------------------------------------------------------------------------
+ * Function:    mapEntry
+ * Description: Put one "name KIND offset |" entry into the link map, three per line.
+ * Parameter:   char* fp                              map file
+ *              int* col                              entries on the current line
+ *              const char* name                      symbol name
+ *              const char* kind                      COD, MEM or DAT
+ *              int v                                 offset
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void mapEntry(char *fp, int *col, const char *name, const char *kind, int v);
+static void mapLinkerSym(char *fp, int *col, const char *name, const char *kind);
+/*---------------------------------------------------------------------------------------------------
+ * Function:    writeLinkMap
+ * Description: Write the link map with the bases and globals of every psect.
+ * Parameter:   const char* mapPath                   map file
+ *              const char* outPath                   output module (for the title line)
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void mapEntry(char *fp, int *col, const char *name, const char *kind, int v)
+{
+	char text[320];
+
+	sprintf(text, " %-9s %s %08x |", name, kind, (unsigned)v);
+	fwrite(text, 1, strLen(text), fp);
+	*col = *col + 1;
+	if (*col == 3) {
+		fwrite("\n", 1, 1, fp);
+		*col = 0;
+	}
+}
+
+/*---------------------------------------------------------------------------------------------------
+ * Function:    mapLinkerSym
+ * Description: Put one symbol of the linker into the link map, if this module layout defines it
+ *              (a driver or system module has no "end"; its etext is the end of the name).
+ * Parameter:   char* fp                              map file
+ *              int* col                              entries on the current line
+ *              const char* name                      symbol name
+ *              const char* kind                      COD or DAT
+ * Return:      void
+ *---------------------------------------------------------------------------------------------------*/
+static void mapLinkerSym(char *fp, int *col, const char *name, const char *kind)
+{
+	int si;
+
+	si = symFind(name);
+	if (si >= 0)
+		mapEntry(fp, col, name, kind, symResolve(si));
+}
+
+static void writeLinkMap(const char *mapPath, const char *outPath)
+{
+	char *fp;
+	int k;
+	int i;
+	int at;
+	int nameAt;
+	int t;
+	int v;
+	int col;
+	char text[320];
+	char name[256];
+
+	fp = fopen(mapPath, "wb");
+	if (!fp) fatal("cannot write link map: ", mapPath);
+	sprintf(text, "Linkage map for module '%s' in file %s\n\n\n", modName, outPath);
+	fwrite(text, 1, strLen(text), fp);
+	for (k = 0; k < rofN; k++) {
+		inCopyStr(rNameAt[k], name, sizeof(name));
+		sprintf(text, "'%s' psect from file: %s\n", name,
+			rFile[k] >= 0 ? inPath[rFile[k]] : "(library)");
+		fwrite(text, 1, strLen(text), fp);
+		sprintf(text, "\tC:%08x M:%08x D:%08x RM:%08x RD:%08x\n", (unsigned)bCode[k],
+			(unsigned)bUninit[k], (unsigned)bInit[k], (unsigned)bRemote[k], (unsigned)bRemote[k]);
+		fwrite(text, 1, strLen(text), fp);
+		col = 0;
+		if (k == rofRoot) {
+			mapLinkerSym(fp, &col, "_btext", "COD");
+			mapLinkerSym(fp, &col, "_bdata", "DAT");
+			mapLinkerSym(fp, &col, "btext", "COD");
+			mapLinkerSym(fp, &col, "bdata", "DAT");
+		}
+		at = rGlobAt[k];
+		for (i = 0; i < rGlobN[k]; i++) {
+			nameAt = at;
+			at = skipName(at);
+			t = be16(at);
+			v = be32(at + 2);
+			at = at + 6;
+			if (t == 6) continue;
+			inCopyStr(nameAt, name, sizeof(name));
+			if (t == 4) v = bCode[k] + v;
+			else if (t == 1) v = bInit[k] + v;
+			else if (t == 0) v = bUninit[k] + v;
+			else v = bRemote[k] + v;
+			mapEntry(fp, &col, name, t == 4 ? "COD" : (t == 0 ? "MEM" : "DAT"), v);
+		}
+		if (k == rofRoot) {
+			mapLinkerSym(fp, &col, "_etext", "COD");
+			mapLinkerSym(fp, &col, "etext", "COD");
+			mapLinkerSym(fp, &col, "_bname", "COD");
+			mapLinkerSym(fp, &col, "bname", "COD");
+			mapLinkerSym(fp, &col, "_enddata", "DAT");
+			mapLinkerSym(fp, &col, "end", "DAT");
+		}
+		if (col) fwrite("\n", 1, 1, fp);
+		fwrite("\n", 1, 1, fp);
+	}
+	fclose(fp);
 }

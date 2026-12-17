@@ -37,12 +37,13 @@ linked in command-line order; a file may contain several ROFs.
 | `-x=<n>` | Align only the code start to `n` (2, 4, 8, 16). |
 | `-a` | Jump table for calls that are too far for a 16-bit displacement. |
 | `-g` | Write the Flux source line map `<module>.lines`. |
+| `-s=<file>` | Write the link map (see below). |
 | `-S` | Sticky module: adds `$4000` to the attribute word. |
 | `-R=<n>` | Revision number (below 256), low byte of the attribute word. |
 | `-t=os9_68k` | Target name; only this value is accepted, anything else aborts. |
 
 Options that do not change the module are accepted and ignored so that
-existing makefiles keep working: `-m[=]`, `-s[=]`, `-w`, `-j`, `-v`, `-c`,
+existing makefiles keep working: `-m[=]`, `-s` (without `=`), `-w`, `-j`, `-v`, `-c`,
 `-i`, `-q`, `-f=`, `-mt<x>`. Single letters may be bundled (`-swam` is
 `-s -w -a -m`); an `a` inside such a bundle enables the jump table.
 
@@ -207,6 +208,18 @@ pointer to code stored in data stays relative and is adjusted by the startup
 code through the pointer list. The data bias is omitted; the startup code
 sets up the data pointer itself. If exactly one of the two pointer lists is
 empty, four zero bytes follow.
+
+## Link map (`-s=<file>`)
+
+The map has the layout of the reference linker, so its readers work unchanged (Q9-Flux
+`Q9_SYMBOL_DIR/<module>.map`, `kernel_68k/tools/q9rof_lines.py`, `kernel_68k/build.sh`): a title
+line, then per psect `'<psect>' psect from file: <input>`, a line `C:<code> M:<ds data> D:<dc data>
+RM:<remote> RD:<remote>` with its bases, and its globals three per line as `<name> COD|MEM|DAT
+<offset> |` (COD module offset; MEM uninitialized, DAT initialized or remote data, offset in the
+data area; equ symbols are left out). The root psect also lists the linker symbols this module
+layout defines (`_btext`, `etext`, `bname`, `end` …). For the 68k kernel all 805 globals and every
+psect base match the map of the reference linker; only `etext`, `bdata` and `end` of a system
+module differ (the reference linker defines them there as well).
 
 ## Source line map (`-g`)
 

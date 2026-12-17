@@ -1,0 +1,13 @@
+Linkage map for module 'mapmod' in file mapmod
+
+
+'mmain' psect from file: multi_mmain.r
+	C:00000050 M:00000000 D:0000000c RM:0000001c RD:0000001c
+ _btext    COD 00000000 | btext     COD 00000000 | _etext    COD 0000007c |
+ etext     COD 0000007c | _bname    COD 00000048 | bname     COD 00000048 |
+ _enddata  DAT 0000001c | end       DAT 0000001c |
+
+'msub' psect from file: multi_msub.r
+	C:0000005c M:00000004 D:00000014 RM:0000001c RD:0000001c
+ sub1      COD 0000005c |
+

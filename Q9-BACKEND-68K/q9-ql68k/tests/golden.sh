@@ -7,7 +7,7 @@
 #              byte for byte with tests/expect/<case>. With --update the expected modules are
 #              regenerated from the current build.
 # Owner:       afoe / cla
-# Version:     0.12
+# Version:     0.13
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -19,6 +19,7 @@
 # 26-12-17| 0.11| Raw binaries also at FE000000 (CB030 ROM; a base of $80000000 or more    | cla
 #         |     | used to give a module)                                                   |
 # 26-12-17| 0.12| trap: trap library (type 11), name after the code                        | cla
+# 26-12-17| 0.13| multi_map.txt: link map (-s=) of a module with two psects                | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -86,6 +87,19 @@ done
 
 # Several psects; the root psect (mmain) must come first.
 check multi multi_mmain.r multi_msub.r
+
+# Link map (-s=): relative paths, so the title and the file names are the same on every run.
+if (cd "$TMP" && "$QL68" multi_mmain.r multi_msub.r -O=mapmod -s=multi.map) > "$TMP/map.msg" 2>&1; then
+	if [ $update -eq 1 ]; then
+		cp "$TMP/multi.map" "$EXPECT/multi_map.txt"; ok=$((ok + 1))
+	elif cmp -s "$TMP/multi.map" "$EXPECT/multi_map.txt"; then
+		ok=$((ok + 1))
+	else
+		echo "  multi.map: differs from tests/expect/multi_map.txt"; bad=$((bad + 1))
+	fi
+else
+	echo "  multi.map: ql68k failed"; sed 's/^/      /' "$TMP/map.msg" | head -3; bad=$((bad + 1))
+fi
 
 # Option combinations (input objects | options).
 CASES="
