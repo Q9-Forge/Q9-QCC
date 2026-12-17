@@ -5,7 +5,7 @@
  *              optimizer, the assembler and the linker as one configurable pipeline, either on a
  *              development host or natively on Q9.
  * Owner:       afoe / cla
- * Version:     0.39
+ * Version:     0.40
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -40,6 +40,8 @@
  * 26-12-07| 0.38| -ansi and -std=c89/c90/c99 are passed to qcpp (__STDC_VERSION__)         | ada
  * 26-12-13| 0.39| On Q9 the temporary directory is build/qcc_tmp: '-' ends a name on RBF  | cla
  *         |     | (Q$PrsNam), so build/qcc-tmp/input.i became the file build/qcc on 68k  |
+ * 26-12-17| 0.40| --cpu/-mcpu= for the 68k: -cpu=<cpu> to qir68k and -m<n> to qr68k      | cla
+ *         |     | (68000 default, 68010 ... 68060, cpu32; from 68020 on long calls)        |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdio.h>
@@ -132,6 +134,10 @@ static int q9_host_exec(const char *module, char **args)
 static char target[TEXT] = "Q9-68K";
 static char frontend[TEXT] = "c";
 static char cpu[TEXT] = "68000";
+/* 68k: options for qir68k (-cpu=<cpu>) and qr68k (-m<n>) from --cpu; both empty for the 68000,
+   so the default pipeline stays exactly as before (set by m68k_cpu_options()). */
+static char m68k_backend_opt[TEXT] = "";
+static char m68k_asm_opt[TEXT] = "";
 static char optimizer[TEXT] = "qo68k";
 static char backend[TEXT] = "qir68k";
 static char assembler[TEXT] = "qr68k";
@@ -402,12 +408,46 @@ static int is_standalone_module(const char *dir)
  * Parameter:   const char *name                      program name
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
+/*-------------------------------------------------------------------------------------------------
+ * Function:    m68k_cpu_options
+ * Description: Check the CPU type of a 68k target and set the options for qir68k and qr68k: none
+ *              for the 68000, else -cpu=<cpu> and -m<n> (from the 68020 on and for CPU32 calls to
+ *              other files become bsr.l, see q9-qir68k/README.md).
+ * Parameter:   none
+ * Return:      int                                   0 = ok, 2 = unknown CPU type
+ *-------------------------------------------------------------------------------------------------*/
+static int m68k_cpu_options(void)
+{
+	int level;
+
+	m68k_backend_opt[0] = '\0';
+	m68k_asm_opt[0] = '\0';
+	if (strcmp(target, "Q9-ARM64") == 0) return 0;
+	level = -1;
+	if (strcmp(cpu, "68000") == 0) level = 0;
+	if (strcmp(cpu, "68010") == 0) level = 1;
+	if (strcmp(cpu, "68020") == 0) level = 2;
+	if (strcmp(cpu, "cpu32") == 0 || strcmp(cpu, "CPU32") == 0) level = 2;
+	if (strcmp(cpu, "68030") == 0) level = 3;
+	if (strcmp(cpu, "68040") == 0) level = 4;
+	if (strcmp(cpu, "68060") == 0) level = 6;
+	if (level < 0) {
+		fprintf(stderr, "qcc: unknown 68k CPU type %s (68000, 68010, 68020, 68030, 68040, 68060, cpu32)\n", cpu);
+		return 2;
+	}
+	if (level == 0) return 0;
+	sprintf(m68k_backend_opt, "-cpu=%s", cpu);
+	sprintf(m68k_asm_opt, "-m%d", level);
+	return 0;
+}
+
 static void usage(const char *name)
 {
 	printf("Usage: %s [options] input...\n", name);
 	printf("  --target NAME    target profile\n  --frontend NAME  frontend (default: c)\n");
 	printf("  --cpu TYPE       pass the CPU type to the matching tools\n");
 	printf("  -mcpu=TYPE       alias for --cpu TYPE (e.g. cortex-a72, apple-silicon)\n");
+	printf("                   68k: 68000 (default), 68010, 68020, 68030, 68040, 68060, cpu32\n");
 	printf("  --dry-run        show the pipeline only\n  --print-config   show the configuration\n");
 	printf("  --emit-ir        stop after Q9 stack IR\n  --tmpdir DIR     intermediate directory\n");
 	printf("  -g               emit source line information\n");
@@ -709,6 +749,7 @@ int main(int argc, char **argv)
 		if (argv[i][0] == '-') { fprintf(stderr, "qcc: unknown option: %s\n", argv[i]); return 2; }
 		++inputs;
 	}
+	if (m68k_cpu_options() != 0) return 2;
 	if (print_config) show_config();
 	if (inputs == 0 && !print_config) { fprintf(stderr, "qcc: no input file (see --help)\n"); return 2; }
 	if (inputs == 0) return 0;
@@ -960,6 +1001,7 @@ preprocess:
 						stage_argv[sa++] = "-largedata";
 						stage_argv[sa++] = "-remotedata";
 					}
+					if (m68k_backend_opt[0] != '\0') stage_argv[sa++] = m68k_backend_opt;
 				}
 				stage_argv[sa] = NULL;
 				if (q9_exec_argv(backend, stage_argv) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
@@ -968,8 +1010,8 @@ preprocess:
 			if (strcmp(target, "Q9-ARM64") == 0)
 				sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s -part", backend, tmpdir, tmpdir, cpu);
 			else
-				sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir,
-					large_data ? " -largedata -remotedata" : "");
+				sprintf(command, "%s %s/output.ir %s/output.s68k -native%s %s", backend, tmpdir, tmpdir,
+					large_data ? " -largedata -remotedata" : "", m68k_backend_opt);
 			if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 			#endif
 			if (optimizer[0] != '\0') {
@@ -991,7 +1033,7 @@ preprocess:
 			if (object_only) {
 				#if defined(QCC_NATIVE)
 				{
-					char *stage_argv[5];
+					char *stage_argv[6];
 					char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
 					int stage_status;
 					sprintf(stage_in, "%s/%s", tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k");
@@ -1001,6 +1043,9 @@ preprocess:
 					if (strcmp(target, "Q9-ARM64") == 0) {
 						sprintf(cpu_arg, "-mcpu=%s", cpu);
 						stage_argv[3] = cpu_arg;
+						stage_argv[4] = NULL;
+					} else if (m68k_asm_opt[0] != '\0') {
+						stage_argv[3] = m68k_asm_opt;
 						stage_argv[4] = NULL;
 					}
 					stage_status = q9_exec_argv(assembler, stage_argv);
@@ -1016,7 +1061,7 @@ preprocess:
 				if (strcmp(target, "Q9-ARM64") == 0)
 					sprintf(command, "%s %s/%s %s/output.r -mcpu=%s", assembler, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir, cpu);
 				else
-					sprintf(command, "%s %s/%s %s/output.r", assembler, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir);
+					sprintf(command, "%s %s %s/%s %s/output.r", assembler, m68k_asm_opt, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir);
 				if (q9_system(command) != 0) { fprintf(stderr, "qcc: assembler failed\n"); return 4; }
 				#endif
 			}
@@ -1064,6 +1109,7 @@ preprocess:
 					stage_argv[sa++] = "-largedata";
 					stage_argv[sa++] = "-remotedata";
 				}
+				if (m68k_backend_opt[0] != '\0') stage_argv[sa++] = m68k_backend_opt;
 			}
 			stage_argv[sa] = NULL;
 			if (q9_exec_argv(backend, stage_argv) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
@@ -1072,8 +1118,8 @@ preprocess:
 		if (strcmp(target, "Q9-ARM64") == 0)
 			sprintf(command, "%s %s/output.ir %s/output.s68k -target=q9 -mcpu=%s", backend, tmpdir, tmpdir, cpu);
 		else
-			sprintf(command, "%s %s/output.ir %s/output.s68k -native%s", backend, tmpdir, tmpdir,
-				large_data ? " -largedata -remotedata" : "");
+			sprintf(command, "%s %s/output.ir %s/output.s68k -native%s %s", backend, tmpdir, tmpdir,
+				large_data ? " -largedata -remotedata" : "", m68k_backend_opt);
 		if (q9_system(command) != 0) { fprintf(stderr, "qcc: backend failed\n"); return 4; }
 		#endif
 		/*--- stage 4: optimizer (optional) --------------------------------------------------*/
@@ -1093,12 +1139,15 @@ preprocess:
 		/*--- stage 5: assembler -------------------------------------------------------------*/
 		#if defined(QCC_NATIVE)
 		{
-			char *stage_argv[5]; char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
+			char *stage_argv[6]; char stage_in[TEXT]; char stage_out[TEXT]; char cpu_arg[TEXT];
 			sprintf(stage_in, "%s/%s", tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k"); sprintf(stage_out, "%s/output.r", tmpdir);
 			stage_argv[0] = (char *)assembler; stage_argv[1] = stage_in; stage_argv[2] = stage_out; stage_argv[3] = NULL;
 			if (strcmp(target, "Q9-ARM64") == 0) {
 				sprintf(cpu_arg, "-mcpu=%s", cpu);
 				stage_argv[3] = cpu_arg;
+				stage_argv[4] = NULL;
+			} else if (m68k_asm_opt[0] != '\0') {
+				stage_argv[3] = m68k_asm_opt;
 				stage_argv[4] = NULL;
 			}
 			if (q9_exec_argv(assembler, stage_argv) != 0) { fprintf(stderr, "qcc: qr68k failed\n"); return 4; }
@@ -1107,7 +1156,7 @@ preprocess:
 		if (strcmp(target, "Q9-ARM64") == 0)
 			sprintf(command, "%s %s/%s %s/output.r -mcpu=%s", assembler, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir, cpu);
 		else
-			sprintf(command, "%s %s/%s %s/output.r", assembler, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir);
+			sprintf(command, "%s %s %s/%s %s/output.r", assembler, m68k_asm_opt, tmpdir, optimizer[0] != '\0' ? "output.opt.s68k" : "output.s68k", tmpdir);
 		if (q9_system(command) != 0) { fprintf(stderr, "qcc: assembler failed\n"); return 4; }
 		#endif
 		/*--- stage 6: linker ----------------------------------------------------------------*/

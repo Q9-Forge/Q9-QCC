@@ -15,7 +15,7 @@ qcc -?
 | --- | --- |
 | `--target <name>` | Select the target profile from `qcc.conf` |
 | `--frontend <name>` | Select the frontend (default: `c`) |
-| `--cpu <type>` | Pass the CPU profile to backend and assembler |
+| `--cpu <type>` | Pass the CPU profile to backend and assembler. 68k: `68000` (default), `68010`, `68020`, `68030`, `68040`, `68060`, `cpu32`; becomes `qir68k -cpu=<type>` and `qr68k -m<n>`, from the 68020 on calls to functions of other files are `bsr.l` (any program size) |
 | `-mcpu=<type>` | Alias for `--cpu <type>` (e.g. `cortex-a72`, `apple-silicon`) |
 | `-o <file>`, `-o=<file>` | Set the output path (default: `output.mod` next to the C file) |
 | `-I<dir>` | Add a header search directory for the preprocessor |

@@ -1,0 +1,19 @@
+* trap.a -- trap library (module type 11): the same 24-byte header extension as a program, but the
+* name after the code; the code starts with the two entry longwords "dc.l init, term" (ql68 0.26).
+* Checked byte for byte against the reference linker (with and without static storage).
+        psect   trap,(11<<8)!1,($80<<8)!1,1,$100,TrapEnt
+        dc.l    TrapInit
+        dc.l    TrapTerm
+TrapEnt:
+        rts
+TrapTerm:
+        rts
+TrapInit:
+        lea     count(a6),a0
+        addq.l  #1,(a0)
+        moveq   #0,d1
+        rts
+        vsect
+count:  ds.l    1
+        ends
+        ends

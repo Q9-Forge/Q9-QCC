@@ -5,7 +5,7 @@
  *              a loadable 68k module (or a raw binary image).
  *              Usage: ql68 [options] <input.r> -O=<module>
  * Owner:       afoe / cla
- * Version:     0.25
+ * Version:     0.26
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -24,6 +24,8 @@
  * 26-12-17| 0.25| -r= with a base of $80000000 or more (CB030 ROM at $FE000000) gave a     | cla
  *         |     | module instead of raw output: switch and base are separate now           |
  *         |     | index                                                                    |
+ * 26-12-17| 0.26| Trap library (type 11): mod_exec header like a program, but the name     | cla
+ *         |     | after the code (was the 12-byte driver header: wrong stack, no IData)   |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -1521,6 +1523,7 @@ static void emit(void)
 {
 	int isDesc;
 	int isDrvr;
+	int isTrap;
 	int nameAt;
 	int idataAt;
 	int irefAt;
@@ -1548,13 +1551,17 @@ static void emit(void)
 	     Language 0  no extension, code at $30, name after code
 	     Other       12-byte _mexec/_mexcpt/_mdata extension, code at $3c
 	     Type 1      mod_exec with 24-byte extension, name before code,
+	     Type 11     (trap library) the same extension, but the name AFTER
+	                 the code: the code starts at $48 with the two entry
+	                 longwords "dc.l init, term" of the library,
 	                 followed by IData and IRefs sections
 
 	   A type-only rule would be wrong: type 12 occurs in both forms
 	   depending on the language. */
 	i = (rTyLan[rofRoot] >> 8) & 255;
 	isDesc = (rTyLan[rofRoot] & 255) == 0;
-	isDrvr = !isDesc && i != 1;
+	isTrap = !isDesc && i == 11;
+	isDrvr = !isDesc && i != 1 && !isTrap;
 	dataBias = 0;
 	rawCodeBias = 0;
 	if (!isDesc && !isDrvr)
@@ -1779,14 +1786,16 @@ static void emit(void)
 		return;
 	}
 
-	/* --- Name, padded to an even offset ------------------------------- */
-	nameAt = outLen;
-	n = strLen(modName);
-	for (i = 0; i < n; i++)
-		put8(modName[i]);
-	put8(0);
-	if ((outLen % 2) != 0)
+	/* --- Name, padded to an even offset (a trap library: after the code) -- */
+	if (!isTrap) {
+		nameAt = outLen;
+		n = strLen(modName);
+		for (i = 0; i < n; i++)
+			put8(modName[i]);
 		put8(0);
+		if ((outLen % 2) != 0)
+			put8(0);
+	}
 
 	/* --- Code for all psects, in command-line order -------------------- */
 	alignTo(optXAlign);
@@ -1795,6 +1804,15 @@ static void emit(void)
 		bCode[k] = outLen;
 		for (i = 0; i < rCod[k]; i++)
 			put8(inputByte(rCodeAt[k] + i));
+	}
+	if (isTrap) {
+		nameAt = outLen;
+		n = strLen(modName);
+		for (i = 0; i < n; i++)
+			put8(modName[i]);
+		put8(0);
+		if ((outLen % 2) != 0)
+			put8(0);
 	}
 
 	/* --- Initialized data: <offset><count><bytes> --------------------- */
