@@ -5,7 +5,7 @@
  *              native assembler syntax and writes a relocatable object file in the ROF format.
  *              Usage: qr68 [options] <input.a> <output.r>
  * Owner:       afoe / cla
- * Version:     0.33
+ * Version:     0.34
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -20,6 +20,8 @@
  * 26-12-08| 0.32| Host PENT 65536, SYM 65536 (hashes 8192/16384): self-compiling qcir      | ada
  *         |     | needs more after the C99 work                                            |
  * 26-12-08| 0.33| Dynamic tables: name pool and entries, symbols, references, QCC lines    | ada
+ * 26-12-17| 0.34| bsr to a local target beyond the word range: position-independent far   | cla
+ *         |     | call sequence instead of an error (Q9-OS #111, q9sh)                     |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -4317,6 +4319,49 @@ static void needControl(int k)
 		fatal("this operand is not a control address: ", lnArg);
 }
 
+/* bsr beyond the reach of the word form. The 68000 has no bsr.l; this sequence calls a target
+   anywhere in the same section, position-independent and without changing a register, the
+   condition codes aside. At the target the stack holds only the return address, exactly as
+   after a bsr, so the callee may also take arguments from the stack:
+       pea     Lret(pc)                $487A $0018
+       move.l  a0,-(sp)                $2F08
+       movea.l #target-L1,a0           $207C imm32
+   L1: lea     L1(pc,a0.l),a0          $41FB $88FE   a0 = L1 + (target - L1)
+       move.l  a0,-(sp)                $2F08
+       movea.l 4(sp),a0                $206F $0004   a0 of the caller again
+       move.l  (sp)+,(sp)              $2E9F         target over the saved a0
+       rts                             $4E75         to the target
+   Lret:                                             26 bytes
+   Code only grows from pass to pass, so a distance only grows as well: a bsr that once needed
+   this form keeps it, and the passes reach a fixed point. */
+#define FAR_BSR_LEN         26          /* bytes of the far call sequence */
+#define FAR_BSR_L1          12          /* offset of L1 in the sequence */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitFarBsr
+ * Description: Emit the far call sequence of a bsr to a local target (see above).
+ * Parameter:   int v                                 target address in the current section
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitFarBsr(int v)
+{
+	int imm;
+
+	imm = v - (curPC + FAR_BSR_L1);
+	emitWord(0x487A);
+	emitWord(FAR_BSR_LEN - 2);
+	emitWord(0x2F08);
+	emitWord(0x207C);
+	emitWord((imm >> 16) & 0xFFFF);
+	emitWord(imm & 0xFFFF);
+	emitWord(0x41FB);
+	emitWord(0x88FE);
+	emitWord(0x2F08);
+	emitWord(0x206F);
+	emitWord(0x0004);
+	emitWord(0x2E9F);
+	emitWord(0x4E75);
+}
+
 /* Branch instructions. */
 /*-------------------------------------------------------------------------------------------------
  * Function:    doBranch
@@ -4346,6 +4391,14 @@ static void doBranch(int cond, int size)
 	if (size == 'l')
 		fatal("long branch form not supported: ",
 		      lnOp);
+	/* bsr to a local target out of the word range: far call sequence. */
+	if (cond == 1 && ext < 0 && !exOpen && size != 's' && size != 'b') {
+		d = v - (curPC + 2);
+		if (d < -32768 || d > 32767) {
+			emitFarBsr(v);
+			return;
+		}
+	}
 
 	/* With -b, the branch size is chosen AUTOMATICALLY and an explicit
 	   size letter is ignored: "bra.w" to a near target becomes short,

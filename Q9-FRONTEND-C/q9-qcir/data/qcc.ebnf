@@ -5,7 +5,7 @@
  *              directives and the modul calling-convention prefix). Parsec turns it, together
  *              with qcc.lextab, into the generated parser qcc_p.c.
  * Owner:       afoe / cla
- * Version:     0.75
+ * Version:     0.76
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -82,6 +82,7 @@
  * 26-12-08| 0.74| Pointer to array as a global variable; p[i] of a pointer to array is the | ada
  *         |     | address of row i                                                         |
  * 26-12-13| 0.75| Pointer += / -= with a long long offset (size_t on LP64): Q2I as for p+n | cla
+ * 26-12-17| 0.76| Prefix ++/-- through a pointer without parentheses (--*p, Q9-OS #111)   | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -1245,7 +1246,9 @@ castOperand = sizeofExpr
    already on the stack and is reused there via DUP/SWAP instead of being
    recomputed. */
 /* "x.field++" and "p->field++". member covers both notations. */
-preIncDec  = incdecOp derefIncTarget | incdecOp memberIncTarget | incdecOp indexIncTarget | incdecOp ident .
+/* "--*p" -- the prefix form also without parentheses (C: ++*p is ++(*p)); the postfix form has
+   no such alternative, "*p++" increments the pointer. */
+preIncDec  = incdecOp derefIncTarget | incdecOp "*" ident | incdecOp memberIncTarget | incdecOp indexIncTarget | incdecOp ident .
 postIncDec = derefIncTarget incdecOp | memberIncTarget incdecOp | indexIncTarget incdecOp | ident incdecOp .
 /* Includes both x.field and x.field[i].  The latter is needed for normal
    C89 idioms such as vm->state[i]++ (and is not the same as x[i].field). */
