@@ -1,5 +1,5 @@
 /*-------------------------------------------------------------------------------------------------
- * File:        target_global_ptr_index_store.tc
+ * File:        target_glob_ptr_idx_store.tc
  *
  * Description: Target regression: storing through a global pointer with a global index.
  * Owner:       afoe / cla

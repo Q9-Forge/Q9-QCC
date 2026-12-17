@@ -1,8 +1,7 @@
 /*-------------------------------------------------------------------------------------------------
- * File:        target_indirect_largeframe_nameend.tc
+ * File:        target_nested_ptr_return.tc
  *
- * Description: Target regression: an indirect call into a function with a 256-byte frame that
- *              calls name_end(); prints '['.
+ * Description: Target regression: a pointer returned through nested calls; prints 'B'.
  * Owner:       afoe / cla
  * Version:     0.20
  *
@@ -16,48 +15,42 @@
  * 26-11-29| 0.20| File and function headers, renamed to target_*                           | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
-typedef void (*Fn)(const char*, const char*);
-
 /*-------------------------------------------------------------------------------------------------
- * Function:    name_end
- * Description: Return the end of a name: the first '[', '.' or '-' before e.
- * Parameter:   const char* s                         start of the text
- *              const char* e                         end of the text
- * Return:      const char*                           end of the name
+ * Function:    skip_one
+ * Description: Skip one character.
+ * Parameter:   const char* p                         current position
+ *              const char* end                       end of the text (unused)
+ * Return:      const char*                           next position
  *-------------------------------------------------------------------------------------------------*/
-const char* name_end(const char* s, const char* e) {
- const char* p = s;
- while (p < e && *p != '[' && *p != '.' && *p != '-') p++;
- return p;
+const char* skip_one(const char* p, const char* end) {
+  (void)end;
+  return p + 1;
 }
 
 /*-------------------------------------------------------------------------------------------------
- * Function:    target
- * Description: Indirect call target with a large frame; prints the character after the name.
- * Parameter:   const char* s                         start of the text
- *              const char* e                         end of the text
- * Return:      void
+ * Function:    skip_all
+ * Description: Skip all leading '[' characters.
+ * Parameter:   const char* p                         current position
+ *              const char* end                       end of the text
+ * Return:      const char*                           first other character
  *-------------------------------------------------------------------------------------------------*/
-void target(const char* s, const char* e) {
- char pad[256];
- const char* p;
- pad[0] = 0;
- p = name_end(s, e);
- putchar(*p);
+const char* skip_all(const char* p, const char* end) {
+  while (p < end && *p == '[') p = skip_one(p, end);
+  return p;
 }
 
 /*-------------------------------------------------------------------------------------------------
  * Function:    main
  * Description: Run the test case.
  * Parameter:   none
- * Return:      int                                   0 on success
+ * Return:      int                                   no explicit return value
  *-------------------------------------------------------------------------------------------------*/
 int main() {
- char text[12];
- Fn fn;
- text[0]='e'; text[1]='n'; text[2]='t'; text[3]='r'; text[4]='i';
- text[5]='e'; text[6]='s'; text[7]='['; text[8]='0'; text[9]=']'; text[10]=0;
- fn = target;
- fn(text, text + 10);
- return 0;
+  char text[3];
+  const char* q;
+  text[0] = '[';
+  text[1] = 66;
+  text[2] = 0;
+  q = skip_all(text, text + 2);
+  putchar(*q);
 }
