@@ -4,7 +4,7 @@
  * Status: the _os_* prototypes are belegt; process_id is derived. The 68k
  * process descriptor (struct pdsc) gives the fields that tools read, at the
  * offsets of the 68k system (checked against the descriptor of the Q9 68k
- * kernel, docs/KERNEL_PROCESS_DESCRIPTOR.md).
+ * kernel, docs/KERNEL_PROCDESC.md).
  */
 #ifndef Q9_PROCESS_H
 #define Q9_PROCESS_H
