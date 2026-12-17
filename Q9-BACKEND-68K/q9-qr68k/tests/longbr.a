@@ -1,0 +1,20 @@
+* longbr.a -- long branch forms of the 68020 and later (qr68 0.35, assembled with -m3):
+* bra.l/bsr.l/Bcc.l to local targets forwards and backwards and bsr.l/bra.l to an external
+* name (32-bit PC-relative reference), and the operand (expr,pc) with a 32-bit distance (full
+* extension word $0170). Checked byte for byte against the reference assembler with -m3.
+* Without -m2 and above both are rejected.
+        psect   longbr,0,0,0,0,0
+back:   rts
+start:  bsr.l   back
+        bra.l   fwd
+        beq.l   back
+        bne.l   fwd
+        bsr.l   extfn
+        bra.l   extfn
+        lea     (extfn,pc),a0
+        pea     (extfn,pc)
+        lea     (back,pc),a2
+        jsr     (extfn+4,pc)
+        move.l  (fwd,pc),d0
+fwd:    rts
+        ends

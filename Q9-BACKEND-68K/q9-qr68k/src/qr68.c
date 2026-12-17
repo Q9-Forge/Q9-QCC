@@ -5,7 +5,7 @@
  *              native assembler syntax and writes a relocatable object file in the ROF format.
  *              Usage: qr68 [options] <input.a> <output.r>
  * Owner:       afoe / cla
- * Version:     0.34
+ * Version:     0.35
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -22,6 +22,9 @@
  * 26-12-08| 0.33| Dynamic tables: name pool and entries, symbols, references, QCC lines    | ada
  * 26-12-17| 0.34| bsr to a local target beyond the word range: position-independent far   | cla
  *         |     | call sequence instead of an error (Q9-OS #111, q9sh)                     |
+ * 26-12-17| 0.35| -m2 and above: long branch forms bra.l/bsr.l/Bcc.l (32-bit distance),    | cla
+ *         |     | also to external names; too far word branches become .l; -m in usage    |
+ *         |     | operand "(expr,pc)" (32-bit PC distance, full extension word $0170)      |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /*
@@ -2444,6 +2447,10 @@ static int AM_ABSL = 8;
 static int AM_PCD = 9;
 static int AM_PCIDX = 10;
 static int AM_IMM = 11;
+/* "(expr,pc)" from -m2 on: PC-relative with a 32-bit base displacement, mode 7/3 with a full
+   extension word $0170 (index suppressed, base displacement long) and the displacement long
+   behind it. It reaches any distance, also to an external name (reference type $00b8). */
+static int AM_PCL = 12;
 
 static int oMode[2];
 static int oReg[2];
@@ -2825,6 +2832,20 @@ static void parseOperand(const char *s, int k)
 			oMode[k] = AM_DISP;
 			return;
 		}
+		/* "(expr,pc)": PC-relative with a 32-bit distance (68020 and later). */
+		if (lp == 0 && comma > 1 && !post && (ie - 1) - (comma + 1) == 2 &&
+		    lowerCh(s[comma + 1] & 255) == 'p' && lowerCh(s[comma + 2] & 255) == 'c') {
+			if (!(optMpuSet && optMpu >= 2))
+				fatal("(expr,pc) requires -m2 or higher: ", s);
+			subStr(s, 1, comma);
+			oVal[k] = evalExpr(exBuf);
+			oSect[k] = exSect;
+			oExt[k] = exExtern;
+			oOpen[k] = exOpen;
+			termCopy(k);
+			oMode[k] = AM_PCL;
+			return;
+		}
 		/* Otherwise the parentheses were part of the expression; fall through. */
 	}
 	if (post)
@@ -2900,7 +2921,7 @@ static int eaRegBits(int k)
 		return 1;
 	if (m == AM_PCD)
 		return 2;
-	if (m == AM_PCIDX)
+	if (m == AM_PCIDX || m == AM_PCL)
 		return 3;
 	return 4;                      /* AM_IMM */
 }
@@ -2935,6 +2956,31 @@ static void emitEa(int k, int size)
 	if (m == AM_DN || m == AM_AN || m == AM_IND || m == AM_POST ||
 	    m == AM_PRE)
 		return;
+	if (m == AM_PCL) {
+		/* Full extension word, then the 32-bit distance from the extension word. An external
+		   name gets a long PC-relative reference on the distance; its constant part counts
+		   from the extension word, two bytes before the reference site (hence + 2). */
+		int extAt;
+
+		extAt = curPC;
+		emitWord(0x0170);
+		if (oOpen[k]) {
+			emitLong(0);
+			return;
+		}
+		if (oExt[k] >= 0) {
+			refPcExtern(oExt[k], 4);
+			emitLong(oVal[k] + 2);
+			return;
+		}
+		if (oSect[k] != SECT_CODE && oSect[k] != SECT_ABS)
+			fatal("PC reference to another section: ", lnArg);
+		d = oVal[k];
+		if (termN[k] > 0)
+			d = d - extAt;
+		emitLong(d);
+		return;
+	}
 	if (oOpen[k]) {
 		/* First pass with an unknown name: count length only. Value, section,
 		   and range checks are performed on later passes. */
@@ -4298,7 +4344,7 @@ static void needAlterable(int k)
 	int m;
 
 	m = oMode[k];
-	if (m == AM_IMM || m == AM_PCD || m == AM_PCIDX)
+	if (m == AM_IMM || m == AM_PCD || m == AM_PCIDX || m == AM_PCL)
 		fatal("this operand cannot be a destination: ", lnArg);
 }
 
@@ -4362,6 +4408,49 @@ static void emitFarBsr(int v)
 	emitWord(0x4E75);
 }
 
+/* Long branch form of the 68020 and later (also CPU32): opcode $60FF | cond << 8 and a
+   32-bit distance, measured like the word form from the address of the distance field. It
+   reaches the whole address space, stays position-independent and changes no register. */
+/*-------------------------------------------------------------------------------------------------
+ * Function:    longBranchOk
+ * Description: Tell whether the target CPU (-m2 and above) has the long branch forms.
+ * Parameter:   none
+ * Return:      int                                   1 = bra.l/bsr.l/Bcc.l allowed
+ *-------------------------------------------------------------------------------------------------*/
+static int longBranchOk(void)
+{
+	return optMpuSet && optMpu >= 2;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    emitLongBranch
+ * Description: Emit a long branch (bra.l, bsr.l, Bcc.l) to a local or external target.
+ * Parameter:   int cond                              condition code
+ *              int v                                 target address (local target)
+ *              int ext                               external name index or -1
+ * Return:      void
+ *-------------------------------------------------------------------------------------------------*/
+static void emitLongBranch(int cond, int v, int ext)
+{
+	int d;
+
+	emitWord(0x60FF | (cond << 8));
+	if (exOpen) {
+		emitWord(0);
+		emitWord(0);
+		return;
+	}
+	if (ext >= 0) {
+		refPcExtern(ext, 4);
+		emitWord(0);
+		emitWord(0);
+		return;
+	}
+	d = v - curPC;
+	emitWord((d >> 16) & 0xFFFF);
+	emitWord(d & 0xFFFF);
+}
+
 /* Branch instructions. */
 /*-------------------------------------------------------------------------------------------------
  * Function:    doBranch
@@ -4388,15 +4477,27 @@ static void doBranch(int cond, int size)
 	if (ext >= 0 && (size == 's' || size == 'b'))
 		fatal("short branch to an external name is not allowed: ",
 		      lnArg);
-	if (size == 'l')
-		fatal("long branch form not supported: ",
-		      lnOp);
-	/* bsr to a local target out of the word range: far call sequence. */
-	if (cond == 1 && ext < 0 && !exOpen && size != 's' && size != 'b') {
+	if (size == 'l') {
+		if (!longBranchOk())
+			fatal("long branch form needs a 68020 or later (-m2 and above): ",
+			      lnOp);
+		emitLongBranch(cond, v, ext);
+		return;
+	}
+	/* Local target out of the word range: from -m2 on the long branch form (any branch),
+	   below that the far call sequence (bsr only). Code only grows from pass to pass, so a
+	   branch that once became long stays long. */
+	if (ext < 0 && !exOpen && size != 's' && size != 'b') {
 		d = v - (curPC + 2);
 		if (d < -32768 || d > 32767) {
-			emitFarBsr(v);
-			return;
+			if (longBranchOk()) {
+				emitLongBranch(cond, v, ext);
+				return;
+			}
+			if (cond == 1) {
+				emitFarBsr(v);
+				return;
+			}
 		}
 	}
 
@@ -7402,6 +7503,10 @@ static void usage(void)
 	printf("  -u=<dir>              search directory for \"use <file>\"\n");
 	printf("  -a<sym>[=<value>]     define a symbol (without value: 1)\n");
 	printf("  -b                    choose branch sizes automatically\n");
+	printf("  -m<n>                 target CPU: 0 = 68000, 1 = 68010, 2 = 68020/CPU32,\n");
+	printf("                        3 = 68030, 4 = 68040, 6 = 68060; from 2 on also\n");
+	printf("                        bra.l/bsr.l/Bcc.l, too far branches become long,\n");
+	printf("                        and the operand (expr,pc) with a 32-bit distance\n");
 	printf("  -q                    accepted and ignored (syntax compatibility)\n");
 	printf("  -fdate=Y,M,D,H,Mi,S   set the timestamp in the ROF header\n");
 	printf("                        (Y = year-1900; for reproducible output)\n");

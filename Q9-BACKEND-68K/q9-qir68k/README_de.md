@@ -48,12 +48,35 @@ Interne Symbole des Backends behalten ihr Präfix: Laufzeithelfer
 (`tc_mul_i32`, `tc_div_i32`, ...), Globale (`tc_g_<name>`) und der Einsprung
 einer Treiberfunktion (`tc_drv_<name>`).
 
+## Ziel-CPU
+
+`-cpu=<cpu>` wählt die Ziel-CPU: `68000` (Standard), `68010`, `68020`,
+`68030`, `68040`, `68060` oder `cpu32`. Ab dem 68020 (und bei CPU32) benutzt
+jeder Bezug auf einen Namen außerhalb der Datei die 32-Bit-Formen, damit ein
+Programm oder Modul beliebiger Größe ohne Sprungtabelle linkt:
+
+- Aufrufe von Funktionen anderer Dateien, von Laufzeithelfern eines anderen
+  Teils (`-part` ohne `-runtime`), von externen Namen (`CALLEXT`) und von
+  `main` eines anderen Teils werden zu `bsr.l`;
+- Adressen solcher Funktionen und von Globalen anderer Dateien werden zu
+  `(name,pc)` statt `name(pc)`.
+
+Aufrufe und Adressen innerhalb der Datei behalten die kurzen Formen; `qr68k`
+ab `-m2` macht einen zu weiten lokalen Sprung von selbst lang. Die Ausgabe wird
+mit `qr68k -m<n>` assembliert (`-m3` für den 68030). Unterhalb des 68020
+bleibt die Ausgabe unverändert. Das braucht der 68k-Kernel: rund 200 KB Code
+als Systemmodul, ohne Datenbereich für die Sprungtabelle von `ql68k -a`.
+
 ## Tests
 
 - `tests/test_regabi.sh`: C-Programme auf einem emulierten 68040 (Musashi),
   auch mit `-largedata` und `-peephole`; läuft in `Q9-PARSEC/runtests.sh` mit.
 - `tests/test_regabi_interop.sh`: QCC- und Referenzobjekte zusammen gelinkt,
   Aufrufe in beide Richtungen auf dem 68030 des Q9-Flux-Emulators.
+- `tests/test_cpu.sh`: `-cpu`: Ein Systemmodul aus drei Teilen mit 48 KB
+  zwischen den Aufrufen und ihren Zielen linkt mit `-cpu=68030`
+  (`qr68k -m3`) und scheitert mit `-cpu=68000`; die Standardausgabe bleibt
+  unverändert.
 - `tests/test_streaming.sh`: Ausgabe des streamenden Funktionslesers gegen
   einen Vergleichs-`qir68k`.
 
