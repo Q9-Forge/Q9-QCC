@@ -77,6 +77,9 @@ als Systemmodul, ohne Datenbereich für die Sprungtabelle von `ql68k -a`.
   zwischen den Aufrufen und ihren Zielen linkt mit `-cpu=68030`
   (`qr68k -m3`) und scheitert mit `-cpu=68000`; die Standardausgabe bleibt
   unverändert.
+- `tests/test_callwindow.sh`: Stack-Argumente externer und signierter Aufrufe
+  liegen auf dem Maschinenstack, nie im statischen Puffer `tc_extcall_tmp`
+  (Reentranz).
 - `tests/test_streaming.sh`: Ausgabe des streamenden Funktionslesers gegen
   einen Vergleichs-`qir68k`.
 

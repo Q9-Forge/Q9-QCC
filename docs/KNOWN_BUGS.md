@@ -49,6 +49,13 @@ the name.
 
 ## Fixed
 
+- **Stack arguments through a static buffer** (2026-12-17, 68k kernel with QCC): calls with
+  stack arguments to external functions (`CALLEXT`) and calls with a type signature (`long
+  long`/`double` by value) took the arguments into the shared buffer `tc_extcall_tmp` and pushed
+  them back from there. That is not reentrant: a process preempted in between (the 68k kernel
+  is preemptive inside service calls) got the arguments of another one. qir68k 0.82 reorders
+  them on the machine stack itself. Tests: `tests/test_callwindow.sh`,
+  `tests/test_regabi_interop.sh` (39 cases in 2 modes).
 - **`--*p` and `++*p` without parentheses** (2026-12-17, Q9-OS #111): the prefix form through a
   pointer was a syntax error (`syntax error near '*p;'`); only `--(*p)` was accepted. It is now
   the same as `--(*p)` (same IR). Test: `make test` in `q9-qcir`. Found in `q9sh`.

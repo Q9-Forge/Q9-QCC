@@ -48,6 +48,13 @@ des Namens.
 
 ## Behoben
 
+- **Stack-Argumente über einen statischen Puffer** (17.12.2026, 68k-Kernel mit QCC): Aufrufe
+  mit Stack-Argumenten an externe Funktionen (`CALLEXT`) und Aufrufe mit Typsignatur
+  (`long long`/`double` als Wert) legten die Argumente im gemeinsamen Puffer `tc_extcall_tmp` ab
+  und legten sie von dort wieder auf den Stack. Das ist nicht reentrant: Ein dazwischen
+  unterbrochener Prozess (der 68k-Kernel ist auch in Systemaufrufen preemptiv) bekam die
+  Argumente eines anderen. qir68k 0.82 ordnet sie direkt auf dem Maschinenstack um. Tests:
+  `tests/test_callwindow.sh`, `tests/test_regabi_interop.sh` (39 Fälle in 2 Modi).
 - **`--*p` und `++*p` ohne Klammern** (17.12.2026, Q9-OS #111): Die Präfixform durch einen
   Zeiger war ein Syntaxfehler (`syntax error near '*p;'`); nur `--(*p)` wurde angenommen. Jetzt
   ist sie dasselbe wie `--(*p)` (gleiches IR). Test: `make test` in `q9-qcir`. Gefunden in `q9sh`.

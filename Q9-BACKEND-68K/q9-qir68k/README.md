@@ -72,6 +72,9 @@ without a data area for the jump table of `ql68k -a`.
 - `tests/test_cpu.sh`: `-cpu`: a three-part system module with 48 KB between
   the calls and their targets links with `-cpu=68030` (`qr68k -m3`) and fails
   with `-cpu=68000`; the default output is unchanged.
+- `tests/test_callwindow.sh`: stack arguments of external and signature calls are
+  placed on the machine stack, never through the static buffer `tc_extcall_tmp`
+  (reentrancy).
 - `tests/test_streaming.sh`: output of the streaming function reader against a
   baseline `qir68k`.
 
