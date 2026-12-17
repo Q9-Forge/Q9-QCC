@@ -260,7 +260,7 @@ cross-compiling configurations.
 | `M`  | Q9 ARM64                      |
 | `V`  | Q9 RV32 (RISC-V 32)           |
 | `Y`  | Q9 RV64 (RISC-V 64)           |
-| `E`  | Q9 ESP32 (Xtensa LX6)         |
+| `E`  | Q9 XTENSA (LX6, e.g. ESP32)   |
 
 `Y` and `E` have platform blocks only; their compiler blocks follow with the compiler wrappers
 that package a Q9 module.
