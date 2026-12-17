@@ -52,6 +52,11 @@ the name.
 - **`--*p` and `++*p` without parentheses** (2026-12-17, Q9-OS #111): the prefix form through a
   pointer was a syntax error (`syntax error near '*p;'`); only `--(*p)` was accepted. It is now
   the same as `--(*p)` (same IR). Test: `make test` in `q9-qcir`. Found in `q9sh`.
+- **qcir read at most 512 KB of input** (2026-12-17, regression of the fix above): the parser
+  was regenerated with an outdated Parsec build, whose `main` had a fixed input buffer and no
+  `--help`; the 68k build of qcir (`qcc_p.c`, 600 KB preprocessed) failed with `syntax error at
+  end of input`. Regenerated with Parsec built from the current source, `--help` restored (it is
+  not part of Parsec). Test: `make test` in `q9-qcir` parses a 600 KB input.
 - **`bsr` beyond 32 KB in qr68** (2026-12-17, Q9-OS #111): a call to a run-time helper in the
   same file (`tc_mod_i32` ...) more than 32 KB away ended with "branch too far for the word
   form". qr68 0.34 emits a position-independent 26-byte far call sequence instead (no `bsr.l`
