@@ -48,6 +48,14 @@ des Namens.
 
 ## Behoben
 
+- **`--*p` und `++*p` ohne Klammern** (17.12.2026, Q9-OS #111): Die Präfixform durch einen
+  Zeiger war ein Syntaxfehler (`syntax error near '*p;'`); nur `--(*p)` wurde angenommen. Jetzt
+  ist sie dasselbe wie `--(*p)` (gleiches IR). Test: `make test` in `q9-qcir`. Gefunden in `q9sh`.
+- **`bsr` über 32 KB in qr68** (17.12.2026, Q9-OS #111): Ein Aufruf einer Laufzeit-Hilfsroutine
+  in derselben Datei (`tc_mod_i32` …), die mehr als 32 KB entfernt liegt, endete mit „branch too
+  far for the word form“. qr68 0.34 erzeugt stattdessen eine positionsunabhängige 26-Byte-Folge
+  für den weiten Aufruf (der 68000 hat kein `bsr.l`). Test: `tests/golden.sh` (`farbsr`,
+  `farbsr_b`).
 - **19 und Zeiger auf Felder** (08.12.2026, Zweig `feature/qcc-dynamic-tables`): `T (*p)[N]`
   als globale Variable (vorher: `FAIL`); `p[i]` mit weniger Indizes als Dimensionen ist die
   Adresse der Zeile i (vorher: ein Ladebefehl für ein Element mit dem Elementtyp, das ist auch 19

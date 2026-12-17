@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.46
+# Version:     0.47
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -37,6 +37,7 @@
 #         |     | sizeof(const T)                                                          |
 # 26-12-08| 0.46| Float suffix and leading dot, long strings, u[i][j], run-time compound   | ada
 #         |     | literal items, unsigned int <-> double                                   |
+# 26-12-17| 0.47| Prefix ++/-- through a pointer without parentheses: --*p as --(*p)       | cla
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -263,6 +264,10 @@ test: $(TARGET)
 	@grep -q '^OK$$' $(BUILD)/struct-array.ir
 	@if $(TARGET) 'int main(){ int *p = (int[]){ }; return p[0]; }' > $(BUILD)/clit-empty.ir 2> $(BUILD)/clit-empty.err; then exit 1; fi
 	@grep -q '^SEMERR$$' $(BUILD)/clit-empty.ir
+	@$(TARGET) 'int f(int *p){ --*p; return ++*p; }' > $(BUILD)/preinc-deref.ir
+	@$(TARGET) 'int f(int *p){ --(*p); return ++(*p); }' > $(BUILD)/preinc-deref-paren.ir
+	@grep -q '^OK$$' $(BUILD)/preinc-deref.ir
+	@cmp -s $(BUILD)/preinc-deref.ir $(BUILD)/preinc-deref-paren.ir
 	@echo 'qcir smoke test: OK'
 
 clean:
