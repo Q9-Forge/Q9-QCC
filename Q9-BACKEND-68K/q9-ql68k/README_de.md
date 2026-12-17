@@ -23,5 +23,9 @@ Das nicht-remote Datenfenster ist auf 65536 Bytes begrenzt, weil
 `d16(a6)` nicht weiter reicht. Remote-Daten sind von dieser Grenze ausgenommen. Der Linker unterstützt bis zu 256 ROFs, 2048 Bibliotheksmodule,
 32768 Symbole und 16384 Zeiger pro Liste.
 
+Mit `-s=<datei>` schreibt der Linker eine Link-Map im Format des Referenz-Linkers (Psects mit
+ihren Basen, Globale als `name COD|MEM|DAT offset`); Q9-Flux (`Q9_SYMBOL_DIR`),
+`kernel_68k/tools/q9rof_lines.py` und `kernel_68k/build.sh` lesen sie unverändert.
+
 Weitere Details zum ROF-Format, Modulaufbau und den Linkeroptionen stehen in
 [README.md](README.md).
