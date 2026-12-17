@@ -7,7 +7,7 @@
 #              byte for byte with tests/expect/<case>. With --update the expected modules are
 #              regenerated from the current build.
 # Owner:       afoe / cla
-# Version:     0.11
+# Version:     0.12
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -18,6 +18,7 @@
 # 26-11-30| 0.10| Initial version (replaces the comparison runs against external tools)    | cla
 # 26-12-17| 0.11| Raw binaries also at FE000000 (CB030 ROM; a base of $80000000 or more    | cla
 #         |     | used to give a module)                                                   |
+# 26-12-17| 0.12| trap: trap library (type 11), name after the code                        | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -71,7 +72,7 @@ check() {
 }
 
 # Single objects.
-for b in dat ref tiny; do
+for b in dat ref tiny trap; do
 	check "$b" "$b.r"
 done
 
