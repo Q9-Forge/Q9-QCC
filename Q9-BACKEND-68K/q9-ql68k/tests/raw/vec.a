@@ -1,0 +1,8 @@
+* vec.a -- reset vectors of a ROM: absolute code addresses in the code (the base is added).
+* With -r=FE000000 the PC vector must read $FE000008 (CB030 ROM, Q9-OS #111 follow-up).
+         psect   vec,$0101,$8000,0,0,start
+vectors  dc.l    $01000000
+         dc.l    start
+start    tst.b   $FFFF8000
+         bra.s   start
+         ends

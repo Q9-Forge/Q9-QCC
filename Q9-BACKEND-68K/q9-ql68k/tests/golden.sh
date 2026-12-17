@@ -7,7 +7,7 @@
 #              byte for byte with tests/expect/<case>. With --update the expected modules are
 #              regenerated from the current build.
 # Owner:       afoe / cla
-# Version:     0.10
+# Version:     0.11
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -16,6 +16,8 @@
 # Date    | Ver.| Description                                                              | By
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-11-30| 0.10| Initial version (replaces the comparison runs against external tools)    | cla
+# 26-12-17| 0.11| Raw binaries also at FE000000 (CB030 ROM; a base of $80000000 or more    | cla
+#         |     | used to give a module)                                                   |
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -73,10 +75,10 @@ for b in dat ref tiny; do
 	check "$b" "$b.r"
 done
 
-# Raw binaries at two load bases.
+# Raw binaries at three load bases; FE000000 is the CB030 ROM at the top of the address space.
 for f in tests/raw/*.a; do
 	b="$(basename "$f" .a)"
-	for base in 0 1000; do
+	for base in 0 1000 FE000000; do
 		check "raw_$b$base" "-r=$base" "raw_$b.r"
 	done
 done

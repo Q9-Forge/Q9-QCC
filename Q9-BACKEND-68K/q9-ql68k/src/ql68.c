@@ -5,7 +5,7 @@
  *              a loadable 68k module (or a raw binary image).
  *              Usage: ql68 [options] <input.r> -O=<module>
  * Owner:       afoe / cla
- * Version:     0.24
+ * Version:     0.25
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -21,6 +21,8 @@
  * 26-12-05| 0.22| Bound debug-name scans and align block helpers                           | luc
  * 26-12-08| 0.23| Host QL_SYM 65536, QL_POOL 2 MB: self-compiling qcir needs more symbols  | ada
  * 26-12-08| 0.24| Dynamic tables: psects, pointer lists, symbols, jump table, library      | ada
+ * 26-12-17| 0.25| -r= with a base of $80000000 or more (CB030 ROM at $FE000000) gave a     | cla
+ *         |     | module instead of raw output: switch and base are separate now           |
  *         |     | index                                                                    |
  *---------+-----+--------------------------------------------------------------------------+------
  */
@@ -104,8 +106,9 @@ static int *bIDataMod;/* dc-data module offset. */
    A driver receives static storage directly in a2 and has no bias. */
 static int dataBias;         /* Data-pointer bias for program modules. */
 
-/* -r=<base>: raw binary output instead of a module. -1 disables it. */
-static int optRaw = -1;
+/* -r=<base>: raw binary output instead of a module (optRawOn), base in optRaw. */
+static int optRawOn;           /* 1 = -r / -r=: raw binary output */
+static unsigned long optRaw;   /* base address of the raw output (32 bits) */
 /* In raw output, add the base to code references in code, but not to data
    pointers in data; the startup code applies those through pointer lists. */
 static int rawCodeBias;
@@ -1629,9 +1632,9 @@ static void emit(void)
 	   beginning, followed by IData and IRefs. The $8000 data bias is omitted;
 	   in this mode the startup code sets up the data pointer, including any
 	   bias, itself. */
-	if (optRaw >= 0) {
+	if (optRawOn) {
 		dataBias = 0;
-		rawCodeBias = optRaw;
+		rawCodeBias = (int)optRaw;
 		for (k = 0; k < rofN; k++) {
 			alignTo(optAlign);
 			bCode[k] = outLen;
@@ -2303,29 +2306,38 @@ int main(int argc, char **argv)
 		}
 		k = argStarts(a, "-r=");
 		if (k > 0 && a[k] != 0) {
-			int v;
+			unsigned long v;
 			int c;
+			int n;
 
+			/* Unsigned and at most 8 digits: a ROM at the top of the
+			   address space ($FE000000 on the CB030) is a normal base. */
 			v = 0;
+			n = 0;
 			while (a[k] != 0) {
 				c = a[k];
 				if (c >= '0' && c <= '9')
-					v = v * 16 + (c - '0');
+					v = v * 16 + (unsigned long)(c - '0');
 				else if (c >= 'a' && c <= 'f')
-					v = v * 16 + (c - 'a' + 10);
+					v = v * 16 + (unsigned long)(c - 'a' + 10);
 				else if (c >= 'A' && c <= 'F')
-					v = v * 16 + (c - 'A' + 10);
+					v = v * 16 + (unsigned long)(c - 'A' + 10);
 				else
 					fatal("-r= expects a hex number: ", a);
+				n++;
+				if (n > 8)
+					fatal("-r= expects at most 8 hex digits: ", a);
 				k++;
 			}
 			optRaw = v;
+			optRawOn = 1;
 			continue;
 		}
 		if (a[0] == '-' && a[1] == 'r' && a[2] == 0) {
 			/* "-r[=<base>]" has a default base of 0; "-r" and "-r=0"
 			   produce the same output. */
 			optRaw = 0;
+			optRawOn = 1;
 			continue;
 		}
 		k = argStarts(a, "-e=");
