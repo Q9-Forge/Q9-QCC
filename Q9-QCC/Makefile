@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of the qcc compiler driver.
 # Owner:       afoe / cla
-# Version:     0.31
+# Version:     0.32
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -16,6 +16,7 @@
 # 26-12-04| 0.31| Error locations: syntax and semantic errors name the source file and    | ada
 #         |     | line, with one message each. Default module output.mod next to the C    |
 #         |     | file, and -o=FILE                                                        |
+# 26-12-17| 0.32| --cpu for the 68k: bsr.l from the 68020 on, unknown CPU rejected         | cla
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -68,6 +69,13 @@ test: $(TARGET)
 	@rm -f tests/output.mod
 	@$(TARGET) -o=build/qcc-test/equals.mod tests/smoke.c | grep -q '^build/qcc-test/equals.mod$$'
 	@test -s build/qcc-test/equals.mod
+	@$(TARGET) -S -o build/qcc-test/cpu000.s68k tests/cpu.c >/dev/null
+	@grep -q '	bsr	ext_fn' build/qcc-test/cpu000.s68k
+	@$(TARGET) --cpu 68030 -S -o build/qcc-test/cpu030.s68k tests/cpu.c >/dev/null
+	@grep -q '	bsr.l	ext_fn' build/qcc-test/cpu030.s68k
+	@$(TARGET) -mcpu=68020 -c -o build/qcc-test/cpu020.r tests/cpu.c >/dev/null
+	@test -s build/qcc-test/cpu020.r
+	@! $(TARGET) --cpu 68999 -S -o build/qcc-test/cpu999.s68k tests/cpu.c 2>/dev/null
 	@echo 'qcc smoke test: OK'
 
 clean:
