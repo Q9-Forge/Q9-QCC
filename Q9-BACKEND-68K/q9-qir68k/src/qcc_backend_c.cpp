@@ -6,7 +6,7 @@
  *              (-native), including the memory models -largedata/-remotedata, driver/manager
  *              modules and an optional peephole pass.
  * Owner:       afoe / cla
- * Version:     0.80
+ * Version:     0.81
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -63,6 +63,9 @@
  *         |     | 8-byte arguments in d0:d1 or on the stack, result in d0:d1               |
  * 26-12-08| 0.80| Dynamic tables: functions, globals (hash grows), initializers (no        | ada
  *         |     | MAX_ARRAY_LEN, no pool), address initializers, IR blocks, externs        |
+ * 26-12-17| 0.81| Option -cpu=<cpu>: from the 68020 on (and CPU32), calls to a function    | cla
+ *         |     | outside this file become bsr.l (32-bit distance, any size of program),   |
+ *         |     | addresses of functions and globals of other files "(name,pc)"           |
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stdint.h>
@@ -465,6 +468,50 @@ static int partMode = 0;
    anchor, while all others reference it as an undefined symbol resolved by
    the linker, like any other cross-file call. */
 static int runtimeMode = 0;
+/* -cpu=<cpu> (2026-12-17): target CPU. 0 = 68000 (default), 1 = 68010, 2 = 68020 and CPU32,
+   3 = 68030, 4 = 68040, 6 = 68060 -- the numbers of the assembler option -m<n>. From 2 on, a
+   call to a function that is NOT defined in this file (FUNCDECL, CALLEXT, the runtime helpers of
+   another part, main in another part) is written as "bsr.l": its distance is only known to the
+   linker, and the 32-bit form reaches any distance, position-independent and without a
+   register or a data area. Calls inside the file stay "bsr"; the assembler (with -m2 and above)
+   makes a too far one long by itself. Below 2 the output is unchanged. */
+static int cpuLevel = 0;
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    callInsn
+ * Description: Return the call instruction for a target: "bsr.l" for a target outside this file
+ *              from the 68020 on (native format), "bsr" otherwise.
+ * Parameter:   int targetLocal                       1 = the target is defined in this file
+ * Return:      const char*                           mnemonic
+ *-------------------------------------------------------------------------------------------------*/
+static const char* callInsn(int targetLocal) {
+	return (nativeMode && cpuLevel >= 2 && !targetLocal) ? "bsr.l" : "bsr";
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    helpersLocal
+ * Description: Tell whether the runtime helpers (tc_mul_i32 ...) are emitted into this file.
+ * Parameter:   none
+ * Return:      int                                   1 = helpers are local
+ *-------------------------------------------------------------------------------------------------*/
+static int helpersLocal(void) {
+	return !partMode || runtimeMode;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    pcOperand
+ * Description: Write the PC-relative operand of a name: "(name,pc)" with a 32-bit distance for a
+ *              name outside this file from the 68020 on (native format), "name(pc)" otherwise.
+ * Parameter:   char* buf                             result buffer (name length + 8)
+ *              const char* name                      assembler name
+ *              int targetLocal                       1 = the name is defined in this file
+ * Return:      const char*                           buf
+ *-------------------------------------------------------------------------------------------------*/
+static const char* pcOperand(char* buf, const char* name, int targetLocal) {
+	if (nativeMode && cpuLevel >= 2 && !targetLocal) sprintf(buf, "(%s,pc)", name);
+	else sprintf(buf, "%s(pc)", name);
+	return buf;
+}
 /* -largedata (2026-07-25, memory-model switch): see the detailed comment at
    emitLeaGlobal() below. The default model addresses every global exclusively
    PC-relatively (real 68000 limit: 16-bit displacement, +/-32 KB). This switch
@@ -722,7 +769,8 @@ static void emitLeaGlobal(FILE* out, int gidx, const char* reg) {
 	} else {
 		char gAsmName[NAME_LEN + 40];
 		mangledName(gAsmName, "tc_g_", globals[gidx].name, globals[gidx].isStatic);
-		fprintf(out, "\tlea\t%s(pc),%s\n", gAsmName, reg);
+		char op[NAME_LEN + 48];
+		fprintf(out, "\tlea\t%s,%s\n", pcOperand(op, gAsmName, !globals[gidx].declOnly), reg);
 	}
 }
 
@@ -929,9 +977,11 @@ static void emitTableBases(FILE* out, const char* anchor, const char* psect) {
  *              int tableOffset                       offset of the target in tc_functab
  *              int* serial                           label counter
  *              const char* psectName                 psect name of this file
+ *              int targetLocal                       1 = the target is defined in this file
  * Return:      void
  *-------------------------------------------------------------------------------------------------*/
-static void emitCall(FILE* out, const char* asmName, int tableOffset, int* serial, const char* psectName) {
+static void emitCall(FILE* out, const char* asmName, int tableOffset, int* serial, const char* psectName,
+                     int targetLocal) {
 	if (largeDataMode) {
 		int id = (*serial)++;
 		if (trampolineMode) fprintf(out, "\tbsr\t%s\n", asmName);
@@ -945,7 +995,7 @@ static void emitCall(FILE* out, const char* asmName, int tableOffset, int* seria
 			emitTableBases(out, anchor, psectName);
 		}
 	} else {
-		fprintf(out, "\tbsr\t%s\n", asmName);
+		fprintf(out, "\t%s\t%s\n", callInsn(targetLocal), asmName);
 	}
 }
 
@@ -2199,6 +2249,7 @@ static void emitM68kCore(FILE* out) {
  *-------------------------------------------------------------------------------------------------*/
 static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn, int* serial) {
 	char addrBuf[64];
+	char pcBuf[NAME_LEN + 48];
 	char msg[300];
 	if (strcmp(op, "PUSH") == 0 && insP->argc == 1) {
 		fprintf(out, "\tmove.l\t#%s,-(a7)\n", insP->args[0]);
@@ -2397,7 +2448,7 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		   the address from the indirection table, then dereference it (see the
 		   emitLeaGlobal() comment). */
 		if (largeDataMode || globalInDataArea(gidx)) { emitLeaGlobal(out, gidx, "a0"); fputs("\tmove.l\t(a0),-(a7)\n", out); }
-		else fprintf(out, "\tmove.l\t%s(pc),-(a7)\n", gAsmName);
+		else fprintf(out, "\tmove.l\t%s,-(a7)\n", pcOperand(pcBuf, gAsmName, !globals[gidx].declOnly));
 	} else if (strcmp(op, "STOREG") == 0 && insP->argc == 1) {
 		int gidx = findGlobal(insP->args[0]); char gAsmName[NAME_LEN + 40];
 		if (gidx < 0) { sprintf(msg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(msg); }
@@ -2410,7 +2461,7 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		if (gidx < 0) { sprintf(msg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(msg); }
 		mangledName(gAsmName, "tc_g_", insP->args[0], globals[gidx].isStatic);
 		if (largeDataMode || globalInDataArea(gidx)) { emitLeaGlobal(out, gidx, "a0"); fputs("\tmoveq\t#0,d0\n\tmove.b\t(a0),d0\n", out); }
-		else fprintf(out, "\tmoveq\t#0,d0\n\tmove.b\t%s(pc),d0\n", gAsmName);
+		else fprintf(out, "\tmoveq\t#0,d0\n\tmove.b\t%s,d0\n", pcOperand(pcBuf, gAsmName, !globals[gidx].declOnly));
 		if (strcmp(op, "LOADGCS") == 0) emitLoadSignExt(out, "C");
 		fputs("\tmove.l\td0,-(a7)\n", out);
 	} else if ((strcmp(op, "STOREGC") == 0 || strcmp(op, "STOREGCS") == 0) && insP->argc == 1) {
@@ -2425,7 +2476,7 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		if (gidx < 0) { sprintf(msg, "IR line %d: unknown global variable %s", insP->line, insP->args[0]); fatal(msg); }
 		mangledName(gAsmName, "tc_g_", insP->args[0], globals[gidx].isStatic);
 		if (largeDataMode || globalInDataArea(gidx)) { emitLeaGlobal(out, gidx, "a0"); fputs("\tmoveq\t#0,d0\n\tmove.w\t(a0),d0\n", out); }
-		else fprintf(out, "\tmoveq\t#0,d0\n\tmove.w\t%s(pc),d0\n", gAsmName);
+		else fprintf(out, "\tmoveq\t#0,d0\n\tmove.w\t%s,d0\n", pcOperand(pcBuf, gAsmName, !globals[gidx].declOnly));
 		if (strcmp(op, "LOADGH") == 0) emitLoadSignExt(out, "h");
 		fputs("\tmove.l\td0,-(a7)\n", out);
 	} else if ((strcmp(op, "STOREGH") == 0 || strcmp(op, "STOREGHU") == 0) && insP->argc == 1) {
@@ -2441,7 +2492,7 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		mangledName(gAsmName, "tc_g_", insP->args[0], globals[gidx].isStatic);
 		if (strcmp(op, "LOADGP") == 0) {
 			if (largeDataMode || globalInDataArea(gidx)) { emitLeaGlobal(out, gidx, "a0"); fputs("\tmove.l\t(a0),-(a7)\n", out); }
-			else fprintf(out, "\tmove.l\t%s(pc),-(a7)\n", gAsmName);
+			else fprintf(out, "\tmove.l\t%s,-(a7)\n", pcOperand(pcBuf, gAsmName, !globals[gidx].declOnly));
 		} else {
 			fputs("\tmove.l\t(a7)+,d0\n", out);
 			emitLeaGlobal(out, gidx, "a0");
@@ -2521,7 +2572,7 @@ static int emitDataOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		   emitM68kCore). a0 (the pointer) remains untouched across bsr because
 		   tc_mul_i32 uses only d0-d4. */
 		fprintf(out, "\tmove.l\t(a7)+,a0\n\tmove.l\t(a7)+,d0\n\tmove.l\t#%s,d1\n", insP->args[0]);
-		emitCall(out, "tc_mul_i32", helperTableOffset("tc_mul_i32"), serial, psectName);
+		emitCall(out, "tc_mul_i32", helperTableOffset("tc_mul_i32"), serial, psectName, helpersLocal());
 		fputs("\tadda.l\td0,a0\n\tmove.l\ta0,-(a7)\n", out);
 	} else if (strcmp(op, "BFLOAD") == 0 && insP->argc == 3) {
 		/* Read a bit field -- native 68020 instructions, matching the layout of
@@ -2740,7 +2791,10 @@ static void emitCallWindowPop(FILE* out, const CallWindow* w) {
 		/* 2026-07-26: the tc_gadata entry is a link-time offset, not an
 		   absolute pointer (see emitLeaGlobal()); adda.l is required as usual. */
 		if (largeDataMode) fprintf(out, "\tmove.l\t%d(a3),a0\n\tadda.l\ta3,a0\n", globalCount * 4);
-		else fputs("\tlea\ttc_extcall_tmp(pc),a0\n", out);
+		else {
+			char pcTmp[NAME_LEN + 48];
+			fprintf(out, "\tlea\t%s,a0\n", pcOperand(pcTmp, "tc_extcall_tmp", helpersLocal()));
+		}
 	}
 	/* On top of the IR operand stack lies the LAST argument (source
 	   order) -- so dismantle backwards. A double on the stack lies as
@@ -2968,7 +3022,7 @@ static int emitQuadOp(FILE* out, const char* op, Instr* insP, const Function* fn
 		   clearly as "value out of range" instead of computing silently
 		   wrong. */
 		fputs("\tmove.l\t(a7)+,d3\n\tmove.l\t(a7)+,d2\n\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
-		fprintf(out, "\tbsr\t%s\n", helperAsmName);
+		fprintf(out, "\t%s\t%s\n", callInsn(helpersLocal()), helperAsmName);
 		fputs("\tmove.l\td0,-(a7)\n\tmove.l\td1,-(a7)\n", out);
 	} else if (strcmp(op, "QSHL") == 0 || strcmp(op, "QSHR") == 0 || strcmp(op, "QUSHR") == 0) {
 		int id = (*serial)++;
@@ -3164,7 +3218,8 @@ static void emitSigCall68k(FILE* out, const Instr* insP, int* serial) {
 	retWide = planSigWindow(&win, nargsC, insP->args[2], insP->line);
 	emitCallWindowPop(out, &win);
 	emitCallWindowPush(out, &win);
-	emitCall(out, asmName, 8 * 4 + externCount * 4 + callee * 4, serial, psectName);
+	emitCall(out, asmName, 8 * 4 + externCount * 4 + callee * 4, serial, psectName,
+	         !funcs[callee].declOnly);
 	if (win.stackBytes) fprintf(out, "\tlea\t%d(a7),a7\n", win.stackBytes);
 	if (retWide) fputs("\tmove.l\td1,-(a7)\n\tmove.l\td0,-(a7)\n", out);
 	else fputs("\tmove.l\td0,-(a7)\n", out);
@@ -3287,9 +3342,10 @@ static void emitIR(FILE* out) {
 		if (mainIdx >= 0) {
 			char mainAsmName[NAME_LEN + 40];
 			mangledName(mainAsmName, FUNC_PREFIX, "main", funcs[mainIdx].isStatic);
-				emitCall(out, mainAsmName, 8 * 4 + externCount * 4 + mainIdx * 4, &serial, psectName);
+				emitCall(out, mainAsmName, 8 * 4 + externCount * 4 + mainIdx * 4, &serial, psectName,
+				         !funcs[mainIdx].declOnly);
 		} else {
-			fprintf(out, "\tbsr\t%smain\n", FUNC_PREFIX); /* main is in another file; see -part above */
+			fprintf(out, "\t%s\t%smain\n", callInsn(0), FUNC_PREFIX); /* main is in another file; see -part above */
 		}
 		fputs("\tbra\ttc_exit\n\n", out);
 	}
@@ -3406,7 +3462,7 @@ static void emitIR(FILE* out) {
 			fprintf(out, "\tlea\ttc_extret_sp__%s(pc),a2\n", psectName);
 			fprintf(out, "\tcmpi.l\t#%d,(a2)\n\tbcc\ttc_extret_full__%s\n", EXTRET_SLOTS * 4, psectName);
 			fprintf(out, "\tlea\ttc_extret_stk__%s(pc),a1\n\tadda.l\t(a2),a1\n\taddq.l\t#4,(a2)\n\tmove.l\t(a7)+,(a1)\n", psectName);
-			fprintf(out, "\t%s\t%s\n", nativeMode ? "bsr" : "jsr", externNames[fi]);
+			fprintf(out, "\t%s\t%s\n", nativeMode ? callInsn(0) : "jsr", externNames[fi]);
 			fprintf(out, "\tlea\ttc_functab__%s(pc),a4\n\tlea\ttc_gadata__%s(pc),a3\n", psectName, psectName);
 			fprintf(out, "\tlea\ttc_extret_sp__%s(pc),a2\n\tsubq.l\t#4,(a2)\n", psectName);
 			fprintf(out, "\tlea\ttc_extret_stk__%s(pc),a1\n\tadda.l\t(a2),a1\n\tmove.l\t(a1),-(a7)\n\trts\n", psectName);
@@ -3416,7 +3472,8 @@ static void emitIR(FILE* out) {
 			/* Full return-address stack: end the program; in native mode through exit() of
 			   the C library (tc_exit exists only for the simulator). */
 			fprintf(out, "tc_extret_full__%s:\n\tmove.l\t#%d,d0\n", psectName, EXTRET_FULL_STATUS);
-			fputs(nativeMode ? "\tbsr\texit\n" : "\tbra\ttc_exit\n", out);
+			if (nativeMode) fprintf(out, "\t%s\texit\n", callInsn(0));
+			else fputs("\tbra\ttc_exit\n", out);
 			emitAlign(out);
 			fprintf(out, "tc_extret_sp__%s:\tdc.l\t0\n", psectName);
 			if (nativeMode) {
@@ -3505,7 +3562,7 @@ static void emitIR(FILE* out) {
 		   tables, the "lea (pc)" here is itself always safely reachable. */
 		fputs("tc_io_write:\n\tlea\ttc_io_cnt(pc),a2\n\tmove.l\td1,(a2)\n\tmove.l\ta1,d1\n", out);
 		fputs("\tmove.l\ta2,-(a7)\n\tmoveq\t#1,d0\n", out);
-		fputs("\tbsr\t_os_write\n", out);
+		fprintf(out, "\t%s\t_os_write\n", callInsn(0));
 		fputs("\tlea\t4(a7),a7\n", out);
 		if (largeDataMode) fprintf(out, "\tlea\ttc_functab__%s(pc),a4\n\tlea\ttc_gadata__%s(pc),a3\n", psectName, psectName);
 		fputs("\trts\n\n", out);
@@ -3759,7 +3816,7 @@ static void emitIR(FILE* out) {
 				char helperAsmName[24];
 				sprintf(helperAsmName, "tc_%s", fn2);
 				fputs("\tmove.l\t(a7)+,d1\n\tmove.l\t(a7)+,d0\n", out);
-				emitCall(out, helperAsmName, helperTableOffset(helperAsmName), &serial, psectName);
+				emitCall(out, helperAsmName, helperTableOffset(helperAsmName), &serial, psectName, helpersLocal());
 				fputs("\tmove.l\td0,-(a7)\n", out);
 			/* --- Gleitkomma (2026-09-16) --- */
 			} else if (strcmp(op, "PUSHD") == 0 && insP->argc == 2) {
@@ -3867,7 +3924,8 @@ static void emitIR(FILE* out) {
 					if (callIsVariadic(k, fn, callee)) dropSlots = emitRegAbiVarArgs(out, nargsC, funcs[callee].nargs);
 					else dropSlots = emitRegAbiArgs(out, nargsC);
 				}
-				emitCall(out, asmName, 8 * 4 + externCount * 4 + callee * 4, &serial, psectName);
+				emitCall(out, asmName, 8 * 4 + externCount * 4 + callee * 4, &serial, psectName,
+				         !funcs[callee].declOnly);
 				if (dropSlots) fprintf(out, "\tlea\t%d(a7),a7\n", dropSlots * 4);
 				fputs("\tmove.l\td0,-(a7)\n", out);
 			} else if (strcmp(op, "PUSHFN") == 0 && insP->argc == 1) {
@@ -3895,7 +3953,8 @@ static void emitIR(FILE* out) {
 						fprintf(out, "\tmove.l\t%d(a4),d0\n\tadd.l\ta4,d0\n\tmove.l\td0,-(a7)\n", (8 + externCount + fnIdx) * 4);
 					}
 				} else {
-					fprintf(out, "\tlea\t%s(pc),a0\n\tmove.l\ta0,-(a7)\n", asmName);
+					char pcFn[NAME_LEN + 48];
+					fprintf(out, "\tlea\t%s,a0\n\tmove.l\ta0,-(a7)\n", pcOperand(pcFn, asmName, !funcs[fnIdx].declOnly));
 				}
 			} else if (strcmp(op, "PUSHFNEXT") == 0 && insP->argc == 1) {
 				/* 2026-09-27: address of an EXTERNAL (C library ABI) function as a
@@ -3914,7 +3973,8 @@ static void emitIR(FILE* out) {
 				   relocated, so "movea.l #name,a0" left the link-time offset (for example
 				   $df8) in a0, and a call through the pointer faulted. ql68k resolves
 				   "lea name(pc)" to targets that are too far through its jump table (-a). */
-				fprintf(out, "\tlea\t%s(pc),a0\n\tmove.l\ta0,-(a7)\n", insP->args[0]);
+				char pcExt[NAME_LEN + 48];
+				fprintf(out, "\tlea\t%s,a0\n\tmove.l\ta0,-(a7)\n", pcOperand(pcExt, insP->args[0], 0));
 			} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && insP->argc == 2 && strchr(insP->args[1], ':')) {
 				emitSigCallInd68k(out, insP, &serial);
 			} else if ((strcmp(op, "CALLIND") == 0 || strcmp(op, "CALLINDP") == 0) && insP->argc == 1) {
@@ -4029,7 +4089,7 @@ static void emitIR(FILE* out) {
 					}
 					else fprintf(out, "\tmove.l\t%d(a4),a2\n\tadda.l\ta4,a2\n\tjsr\t(a2)\n", externTableOffset(insP->args[0]));
 				} else {
-					fprintf(out, "\t%s\t%s\n", nativeMode ? "bsr" : "jsr", insP->args[0]);
+					fprintf(out, "\t%s\t%s\n", nativeMode ? callInsn(0) : "jsr", insP->args[0]);
 				}
 				if (win.stackBytes) fprintf(out, "\tlea\t%d(a7),a7\n", win.stackBytes);
 				if (strcmp(op, "CALLEXTD") == 0) {
@@ -4038,7 +4098,9 @@ static void emitIR(FILE* out) {
 					   "double" value on the operand stack means everywhere else (see
 					   the tc_extretd_tmp declaration comment). a0 is free scratch here,
 					   like everywhere else in this backend. */
-					fputs("\tlea\ttc_extretd_tmp(pc),a0\n\tmove.l\td0,(a0)\n\tmove.l\td1,4(a0)\n\tmove.l\ta0,-(a7)\n", out);
+					char pcRet[NAME_LEN + 48];
+					fprintf(out, "\tlea\t%s,a0\n", pcOperand(pcRet, "tc_extretd_tmp", helpersLocal()));
+					fputs("\tmove.l\td0,(a0)\n\tmove.l\td1,4(a0)\n\tmove.l\ta0,-(a7)\n", out);
 				} else {
 					fputs("\tmove.l\td0,-(a7)\n", out);
 				}
@@ -4058,13 +4120,13 @@ static void emitIR(FILE* out) {
 				fputs("\taddq.l\t#4,a7\n", out);
 			} else if (strcmp(op, "PRINT") == 0) {
 				fputs("\tmove.l\t(a7)+,d0\n", out);
-				emitCall(out, "tc_putint", helperTableOffset("tc_putint"), &serial, psectName);
+				emitCall(out, "tc_putint", helperTableOffset("tc_putint"), &serial, psectName, helpersLocal());
 			} else if (strcmp(op, "PRINTU") == 0) {
 				fputs("\tmove.l\t(a7)+,d0\n", out);
-				emitCall(out, "tc_putuint", helperTableOffset("tc_putuint"), &serial, psectName);
+				emitCall(out, "tc_putuint", helperTableOffset("tc_putuint"), &serial, psectName, helpersLocal());
 			} else if (strcmp(op, "PRINTC") == 0) {
 				fputs("\tmove.l\t(a7)+,d0\n", out);
-				emitCall(out, "tc_putchar", helperTableOffset("tc_putchar"), &serial, psectName);
+				emitCall(out, "tc_putchar", helperTableOffset("tc_putchar"), &serial, psectName, helpersLocal());
 			} else if (strcmp(op, "GLOBAL") == 0 || strcmp(op, "GARRAY") == 0 || strcmp(op, "GINIT") == 0 || strcmp(op, "GINITD") == 0 || strcmp(op, "GINITF") == 0 || strcmp(op, "GINITQ") == 0 || strcmp(op, "GINITAT") == 0 || strcmp(op, "GINITADDR") == 0 || strcmp(op, "GINITADDRAT") == 0) {
 				/* Static local variable: already processed by collectGlobals() (its address
 				   and initial value are emitted in the DATA/BSS section); this point in the
@@ -4271,7 +4333,7 @@ int main(int argc, char* argv[]) {
 	char tmpPath[300];
 	int i;
 	if (argc < 3) {
-		fprintf(stderr, "usage: %s <input.ir> <output.s68> [-native] [-part] [-runtime] [-largedata] [-trampolines] [-unit=name]\n", argv[0]);
+		fprintf(stderr, "usage: %s <input.ir> <output.s68> [-native] [-part] [-runtime] [-largedata] [-trampolines] [-unit=name] [-cpu=<cpu>]\n", argv[0]);
 		fprintf(stderr, "  -native:     native assembler format (nam/psect/ends, \"*\" instead of \";\"\n");
 		fprintf(stderr, "              for full comment lines) instead of the vasm-compatible format.\n");
 		fprintf(stderr, "  -part:      this file is ONE PART of a multi-file program (no main of\n");
@@ -4297,6 +4359,9 @@ int main(int argc, char* argv[]) {
 		fprintf(stderr, "  -unit=name: shared static name space for artificially split parts.\n");
 		fprintf(stderr, "                Use together with assembler -j and linker -a; creates a\n");
 		fprintf(stderr, "                relocatable jump table and a small data anchor.\n");
+		fprintf(stderr, "  -cpu=<cpu>: target CPU 68000 (default), 68010, 68020, 68030, 68040, 68060\n");
+		fprintf(stderr, "              or cpu32. From the 68020 on (and cpu32) calls to functions of\n");
+		fprintf(stderr, "              other files become bsr.l (any distance); assemble with qr68k -m<n>.\n");
 		fprintf(stderr, "  Every function is entered with the register convention of the library\n");
 		fprintf(stderr, "  (d0/d1, rest on the stack, callee keeps d1-d7/a0-a4), see docs/ABI_68K.md.\n");
 		return 2;
@@ -4309,6 +4374,16 @@ int main(int argc, char* argv[]) {
 		else if (strcmp(argv[i], "-remotedata") == 0) remoteDataMode = 1;
 		else if (strcmp(argv[i], "-peephole") == 0) peepholeMode = 1;
 		else if (strcmp(argv[i], "-trampolines") == 0) trampolineMode = 1;
+		else if (strncmp(argv[i], "-cpu=", 5) == 0) {
+			const char* c = argv[i] + 5;
+			if (strcmp(c, "68000") == 0) cpuLevel = 0;
+			else if (strcmp(c, "68010") == 0) cpuLevel = 1;
+			else if (strcmp(c, "68020") == 0 || strcmp(c, "cpu32") == 0 || strcmp(c, "CPU32") == 0) cpuLevel = 2;
+			else if (strcmp(c, "68030") == 0) cpuLevel = 3;
+			else if (strcmp(c, "68040") == 0) cpuLevel = 4;
+			else if (strcmp(c, "68060") == 0) cpuLevel = 6;
+			else { fprintf(stderr, "unknown CPU: %s (68000, 68010, 68020, 68030, 68040, 68060, cpu32)\n", c); return 2; }
+		}
 		else if (strncmp(argv[i], "-unit=", 6) == 0 && argv[i][6] != '\0') {
 			strncpy(staticUnit, argv[i] + 6, NAME_LEN - 1);
 			staticUnit[NAME_LEN - 1] = '\0';

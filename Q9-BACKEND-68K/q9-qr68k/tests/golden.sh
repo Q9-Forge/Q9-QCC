@@ -6,7 +6,7 @@
 #              object date and compares the ROF object byte for byte with tests/expect/<name>.r.
 #              With --update the expected objects are regenerated from the current build.
 # Owner:       afoe / cla
-# Version:     0.11
+# Version:     0.12
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -16,6 +16,7 @@
 #---------+-----+--------------------------------------------------------------------------+------
 # 26-11-30| 0.10| Initial version (replaces the comparison runs against external tools)    | cla
 # 26-12-17| 0.11| farbsr, farbsr_b: bsr beyond the word range (far call sequence)          | cla
+# 26-12-17| 0.12| longbr, farbsr_m3: long branch forms from -m2 on                         | cla
 #---------+-----+--------------------------------------------------------------------------+------
 set -uo pipefail
 
@@ -41,6 +42,8 @@ dir|dir.a|
 mac|mac.a|
 farbsr|farbsr.a|
 farbsr_b|farbsr.a|-b
+longbr|longbr.a|-m3
+farbsr_m3|farbsr.a|-m3
 "
 while IFS='|' read -r name src opts; do
 	[ -n "$name" ] || continue

@@ -24,7 +24,7 @@ QCC accepts, so `qr68k` can assemble its own compiled source on the target.
 | `-u=<dir>` | Search directory for `use <file>`; may be given several times. |
 | `-a<sym>[=<value>]`, `-a=<sym>[=<value>]` | Define a symbol before every pass; without a value it is 1. |
 | `-b` | Choose branch sizes automatically (see below). `-qb` and `-bq` are the same. |
-| `-m<n>` | Target CPU. Changes the output: padding word and scaled index (see below). |
+| `-m<n>` | Target CPU: 0 = 68000, 1 = 68010, 2 = 68020/CPU32, 3 = 68030, 4 = 68040, 6 = 68060. Changes the output: padding word, scaled index, long branches and `(expr,pc)` (see below). |
 | `-fdate=Y,M,D,H,Mi,S` | Timestamp in the ROF header; `Y` is year-1900. The default is a fixed timestamp, so the output is reproducible. |
 | `-v` | Report source paths, output sizes and the statistics of every pass. |
 | `-q` | Accepted and ignored (only errors are reported anyway); appended text is ignored as well. |
@@ -107,12 +107,28 @@ Without `-b` a branch without size letter is always the word form. With
 `-b` the size letter is ignored and the shortest fitting form is chosen; a
 target outside the module stays the word form.
 
+A `bsr` to a local target beyond the word range becomes a position-independent
+26-byte call sequence on the 68000/68010 (no register changed). From `-m2` on
+every branch to a local target beyond the word range becomes the long form
+instead (`bra.l`, `bsr.l`, `Bcc.l`, opcode `$60FF | cond << 8` and a 32-bit
+distance); the long forms can also be written explicitly, also to an external
+name (reference type `$00B8`, resolved by `ql68k`). Below `-m2` they are
+rejected.
+
 ### `-m<n>`
 
 Without `-m` and with `-m0`/`-m1`, code is padded with NOP (`$4E71`); from
 `-m2` on with TRAPF (`$51FC`). With `-m0`/`-m1` the code size is not padded to
 a multiple of four at all. The scaled index (`d0.l*4`) is accepted only from
 `-m2` on.
+
+From `-m2` on, the operand `(expr,pc)` is PC-relative with a 32-bit distance:
+mode 7/3 with the full extension word `$0170` (index suppressed, base
+displacement long) and the distance behind it, measured from the extension
+word. It reaches any distance and works with every instruction that takes a
+PC-relative source (`lea`, `pea`, `jsr`, `jmp`, `move`, ...), also with an
+external name. `expr(pc)` keeps the 16-bit form. Both forms are byte-identical
+with the reference assembler (`tests/longbr.a`).
 
 ## Passes
 
@@ -177,12 +193,13 @@ All counts are 32-bit.
 - Code and initialized data use 4 KiB blocks, with limits of 16 MiB and
   8 MiB respectively.
 - No memory-indirect 68020 addressing modes and no `(d,An,Xn)` parenthesized
-  form; use `d(An,Xn)`.
+  form; use `d(An,Xn)`. Of the parenthesized forms only `(expr,pc)` exists
+  (from `-m2` on).
 - Remote initialized data (`remoteidatsiz`) is not supported.
 - Floating-point immediates, the long `FBcc` form and `FBcc` to external
   names are not supported.
 - Deliberately rejected, because the native encoding would be wrong or
-  unstable: `bra.l`, a `-b` branch to the immediately following statement,
+  unstable: `bra.l`/`bsr.l`/`Bcc.l` below `-m2`, a `-b` branch to the immediately following statement,
   an unknown name in a condition, `ptest` with an addressing mode that needs
   extension words, and the switches `-bt`, `-y`, `-j`, `-p`.
 - Unsupported input always stops with a diagnostic instead of producing a

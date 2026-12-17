@@ -44,12 +44,34 @@ Internal symbols of the backend keep their prefix: runtime helpers
 (`tc_mul_i32`, `tc_div_i32`, ...), globals (`tc_g_<name>`) and the entry of a
 driver function (`tc_drv_<name>`).
 
+## Target CPU
+
+`-cpu=<cpu>` selects the target CPU: `68000` (default), `68010`, `68020`,
+`68030`, `68040`, `68060` or `cpu32`. From the 68020 on (and CPU32) every
+reference to a name outside this file uses the 32-bit forms, so a program or
+module of any size links without a jump table:
+
+- calls to functions of other files, to runtime helpers of another part
+  (`-part` without `-runtime`), to external names (`CALLEXT`) and to `main` of
+  another part become `bsr.l`;
+- addresses of such functions and of globals of other files become
+  `(name,pc)` instead of `name(pc)`.
+
+Calls and addresses inside the file keep the short forms; `qr68k -m2` and above
+makes a too far local branch long by itself. Assemble the output with
+`qr68k -m<n>` (`-m3` for the 68030). Below the 68020 the output is unchanged.
+This is what the 68k kernel needs: about 200 KB of code as a system module,
+without a data area for the jump table of `ql68k -a`.
+
 ## Tests
 
 - `tests/test_regabi.sh`: C programs on an emulated 68040 (Musashi), also
   with `-largedata` and `-peephole`; run by `Q9-PARSEC/runtests.sh`.
 - `tests/test_regabi_interop.sh`: QCC and reference objects linked together,
   calls in both directions on the 68030 of the Q9-Flux emulator.
+- `tests/test_cpu.sh`: `-cpu`: a three-part system module with 48 KB between
+  the calls and their targets links with `-cpu=68030` (`qr68k -m3`) and fails
+  with `-cpu=68000`; the default output is unchanged.
 - `tests/test_streaming.sh`: output of the streaming function reader against a
   baseline `qir68k`.
 
