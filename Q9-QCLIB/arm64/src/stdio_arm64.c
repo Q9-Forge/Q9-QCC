@@ -6,7 +6,7 @@
  *              Q9-OS ARM64 I/O system calls (Q9A_I_OPEN, Q9A_I_CREATE, Q9A_I_READ, Q9A_I_WRITE,
  *              Q9A_I_SEEK, Q9A_I_CLOSE).
  * Owner:       afoe / cla
- * Version:     0.18
+ * Version:     0.19
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -24,6 +24,7 @@
  * 26-12-07| 0.16| Add bounded snprintf and vsnprintf output                         | lucy
  * 26-12-07| 0.17| q9_va_copy for the C99 va_copy of stdarg.h                               | ada
  * 26-12-08| 0.18| va_copy blocks are taken from a free list and released by q9_va_end      | ada
+ * 26-12-30| 0.19| fwrite: \n returns to the left margin on a terminal (CR before LF)        | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
@@ -35,6 +36,7 @@ extern int q9a_svc2(int code, int a, int b);
 extern int q9a_svc2_pi(int code, const void *a, int b);
 extern int q9a_svc3_pii(int code, const void *a, int b, int c);
 extern int q9a_svc3_ipi(int code, int a, const void *b, int c);
+extern int q9a_svc4_iipi(int code, int a, int b, void *c, int d);
 
 #define Q9A_I_CREATE     0x83
 #define Q9A_I_OPEN       0x84
@@ -45,6 +47,9 @@ extern int q9a_svc3_ipi(int code, int a, const void *b, int c);
 #define Q9A_I_GETSTT     0x8D
 #define Q9A_I_CLOSE      0x8F
 #define Q9A_SS_SIZE      2
+#define Q9A_SS_PATHOPT   0     /* path options of a terminal; fails for files and pipes */
+#define Q9A_POPT_SIZE    560
+#define Q9A_POPT_ALF     529   /* offset of pd_alf: the terminal adds a line feed to a CR */
 #define Q9A_PERM_DEFAULT 0x113
 
 #define Q9A_MAX_FILES    16
@@ -57,6 +62,7 @@ struct q9a_file {
 	int err;
 	int ungot;
 	int has_ungot;
+	int after_cr;          /* the last byte written was a CR */
 	long pos;
 };
 
@@ -73,6 +79,7 @@ static void q9a_stdio_init(void) {
 		q9a_files[i].err = 0;
 		q9a_files[i].ungot = 0;
 		q9a_files[i].has_ungot = 0;
+		q9a_files[i].after_cr = 0;
 		q9a_files[i].pos = 0;
 	}
 	/* Standard paths 0 (stdin), 1 (stdout), 2 (stderr) */
@@ -133,6 +140,7 @@ FILE *fopen(const char *name, const char *mode) {
 	q9a_files[slot].err = 0;
 	q9a_files[slot].ungot = 0;
 	q9a_files[slot].has_ungot = 0;
+	q9a_files[slot].after_cr = 0;
 	q9a_files[slot].pos = 0;
 	return (FILE *)&q9a_files[slot];
 }
@@ -175,13 +183,31 @@ size_t fread(void *buf, size_t size, size_t count, FILE *fp) {
 	return size > 0 ? (done / size) : 0;
 }
 
-size_t fwrite(const void *buf, size_t size, size_t count, FILE *fp) {
-	struct q9a_file *f = (struct q9a_file *)fp;
-	size_t total = size * count;
-	const char *src = (const char *)buf;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_needs_cr
+ * Description: Check if a line feed needs a carriage return in front. Only a terminal does that
+ *              also adds line feeds itself (pd_alf). A program that controls the screen turns
+ *              pd_alf off and gets its bytes unchanged. Files and pipes always do.
+ * Parameter:   int path                              open path
+ * Return:      int                                   1 if the CR is needed
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_needs_cr(int path) {
+	static unsigned char options[Q9A_POPT_SIZE];
+	if (q9a_svc4_iipi(Q9A_I_GETSTT, path, Q9A_SS_PATHOPT, options, Q9A_POPT_SIZE) < 0) return 0;
+	return options[Q9A_POPT_ALF] != 0;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_put
+ * Description: Write bytes unchanged, in calls the kernel accepts. Sets the error flag.
+ * Parameter:   struct q9a_file *f                    open file
+ *              const char *src                       bytes
+ *              size_t total                          number of bytes
+ * Return:      size_t                                bytes written
+ *-------------------------------------------------------------------------------------------------*/
+static size_t q9a_put(struct q9a_file *f, const char *src, size_t total) {
 	size_t done = 0;
 	int n;
-	if (f == NULL || !f->used || total == 0) return 0;
 	while (done < total) {
 		size_t part = total - done > Q9A_IO_MAX ? Q9A_IO_MAX : total - done;
 		n = q9a_svc3_ipi(Q9A_I_WRITE, f->path, src + done, (int)part);
@@ -193,7 +219,41 @@ size_t fwrite(const void *buf, size_t size, size_t count, FILE *fp) {
 		f->pos += (long)n;
 		if ((size_t)n < part) break;
 	}
-	return size > 0 ? (done / size) : 0;
+	return done;
+}
+
+size_t fwrite(const void *buf, size_t size, size_t count, FILE *fp) {
+	struct q9a_file *f = (struct q9a_file *)fp;
+	size_t total = size * count;
+	const char *src = (const char *)buf;
+	size_t done = 0;
+	size_t end;
+	size_t n;
+	int after_cr;
+	if (f == NULL || !f->used || total == 0) return 0;
+	after_cr = f->after_cr;
+	f->after_cr = src[total - 1] == '\r';
+	if (memchr(src, '\n', total) == NULL || !q9a_needs_cr(f->path)) {
+		return q9a_put(f, src, total) / size;
+	}
+	while (done < total) {
+		end = done;
+		while (end < total && src[end] != '\n') end++;
+		if (end > done) {
+			after_cr = src[end - 1] == '\r';
+			n = q9a_put(f, src + done, end - done);
+			done += n;
+			if (done < end) break;
+		}
+		if (end < total) {
+			if (after_cr) n = q9a_put(f, "\n", 1);
+			else n = q9a_put(f, "\r\n", 2) / 2;
+			if (n == 0) break;
+			done++;
+			after_cr = 0;
+		}
+	}
+	return done / size;
 }
 
 int fgetc(FILE *fp) {
