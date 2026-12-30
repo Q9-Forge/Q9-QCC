@@ -49,6 +49,14 @@ the name.
 
 ## Fixed
 
+- **Umlauts and other UTF-8 text in string literals** (2026-12-30): `"ä"` was a syntax error,
+  because the grammar only read bytes up to `~`. Bytes from 0x80 on are now taken as they are,
+  so `sizeof("ä")` is 3. A character constant holds one byte, `'ä'` stays an error. Tests:
+  `make test` in `q9-qcir`, `runtests.sh`, `Q9-QCLIB/arm64/tests/utf8_string.c` on Q9.
+- **Local array without a size** (2026-12-30): `char a[] = "abc";` and `int n[] = { 1, 2 };` in
+  a function were reported as "array size must be positive"; only global and static arrays took
+  their size from the initializer. Tests as above. An open first dimension of a local array with
+  several dimensions (`int m[][2]`) is still reported.
 - **Stack arguments through a static buffer** (2026-12-17, 68k kernel with QCC): calls with
   stack arguments to external functions (`CALLEXT`) and calls with a type signature (`long
   long`/`double` by value) took the arguments into the shared buffer `tc_extcall_tmp` and pushed

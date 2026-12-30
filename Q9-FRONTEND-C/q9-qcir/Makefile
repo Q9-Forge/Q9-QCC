@@ -3,7 +3,7 @@
 #
 # Description: Host build and smoke test of qcir, the Q9 C-to-IR frontend.
 # Owner:       afoe / cla
-# Version:     0.48
+# Version:     0.49
 #
 # This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 #
@@ -39,6 +39,7 @@
 #         |     | literal items, unsigned int <-> double                                   |
 # 26-12-17| 0.47| Prefix ++/-- through a pointer without parentheses: --*p as --(*p)       | cla
 # 26-12-17| 0.48| Input file over 512 KB (growing buffer of Parsec) and --help             | cla
+# 26-12-30| 0.49| UTF-8 text in string literals, local arrays without a size                | cla
 #---------+-----+--------------------------------------------------------------------------+------
 CC      ?= cc
 CFLAGS  ?= -std=c89 -O2 -Wall -Wextra
@@ -273,6 +274,16 @@ test: $(TARGET)
 	@test `wc -c < $(BUILD)/big.i` -gt 600000
 	@$(TARGET) @$(BUILD)/big.i > $(BUILD)/big.ir
 	@grep -q '^FUNC main' $(BUILD)/big.ir
+	@$(TARGET) 'char g[] = "ä€"; int v; int main(){ const char a[ ] = "ö" "b"; int n[] = { 1, [4] = 2, }; int *t[] = { &v, &v }; char c[] = { 65, 0 }; return sizeof(a) + sizeof n + g[0]; }' > $(BUILD)/utf8-open.ir
+	@grep -q '^OK$$' $(BUILD)/utf8-open.ir
+	@grep -q '^GARRAY g c 6 0$$' $(BUILD)/utf8-open.ir
+	@grep -q '^GINIT g 0 195$$' $(BUILD)/utf8-open.ir
+	@grep -q '^LARRAY 0 c 4$$' $(BUILD)/utf8-open.ir
+	@grep -q '^LARRAY 1 i 5$$' $(BUILD)/utf8-open.ir
+	@grep -q '^LARRAY 2 p 2$$' $(BUILD)/utf8-open.ir
+	@grep -q '^LARRAY 3 c 2$$' $(BUILD)/utf8-open.ir
+	@if $(TARGET) 'int main(){ int n[]; return 0; }' > $(BUILD)/open-noinit.ir 2> $(BUILD)/open-noinit.err; then exit 1; fi
+	@grep -q 'array size must be positive' $(BUILD)/open-noinit.err
 	@$(TARGET) --help | grep -q '^Usage:'
 	@echo 'qcir smoke test: OK'
 

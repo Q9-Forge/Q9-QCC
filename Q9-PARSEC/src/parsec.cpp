@@ -3,7 +3,7 @@
 //
 // Description: Translate EBNF grammars into parser tables and generated code.
 // Owner:       afoe / cla
-// Version:     2.33
+// Version:     2.34
 //
 // This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
 //
@@ -23,6 +23,7 @@
 // 26-11-29| 2.31| Preserve workfile headers and use English output comments                | codex
 // 26-11-29| 2.32| Section names and messages in English, native psect keyword M68K NATIVE | cla
 // 26-12-01| 2.33| Parser table 2048 rows, overflow reported instead of a crash             | ada
+// 26-12-30| 2.34| Work file: bytes from 0x80 on as octal escapes, the file stays plain ASCII | cla
 //---------+-----+--------------------------------------------------------------------------+------
 
 //------------------------------------------------------------------------------------------------
@@ -1006,7 +1007,7 @@ void decodeEscapes(char* s) {
 	*w = EOS;
 }
 
-// Workfile counterpart: encode control characters and backslashes as \ooo so
+// Workfile counterpart: encode control characters, bytes from 0x7F on and backslashes as \ooo so
 // the line-based PARSER-TABELLE remains robust and case-B reload restores the
 // original content through decodeEscapes().
 //-------------------------------------------------------------------------------------------------
@@ -1022,7 +1023,7 @@ void encodeTSField(const char* in, char* out, int outMax) {
 
 	while (*in && n < outMax - 5) {
 		unsigned char c = (unsigned char)*in;
-		if (c < 32 || c == 127 || c == '\\') {
+		if (c < 32 || c >= 127 || c == '\\') {
 			n += snprintf(out + n, outMax - n, "\\%03o", c);
 		}
 		else {

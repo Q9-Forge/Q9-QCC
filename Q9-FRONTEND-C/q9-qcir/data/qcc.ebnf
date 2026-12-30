@@ -83,6 +83,8 @@
  *         |     | address of row i                                                         |
  * 26-12-13| 0.75| Pointer += / -= with a long long offset (size_t on LP64): Q2I as for p+n | cla
  * 26-12-17| 0.76| Prefix ++/-- through a pointer without parentheses (--*p, Q9-OS #111)   | cla
+ * 26-12-30| 0.77| Bytes 0x80 to 0xFF in string literals (UTF-8 text)                       | cla
+ *         |     | Local array without a size: "char a[] = \"x\";", "int n[] = { 1, 2 };"    | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 /* Declarations and functions in any order (the C rule). Previously these
@@ -1115,8 +1117,10 @@ charLitPlain  = " "~"&" | "("~"[" | "]"~"~" .
 /* strEscape comes FIRST so that a backslash together with the following
    character is consumed as a UNIT -- otherwise the "\\\"" ends the literal
    prematurely. tcDecodeStringLit has long been able to decode it; only the
-   grammar never got that far before. */
-character = strEscape | " "~"!" | "#"~"~" .
+   grammar never got that far before.
+   Bytes from 0x80 on belong to the text as they are (2026-12-30): umlauts
+   and every other UTF-8 character, one array element per byte. */
+character = strEscape | " "~"!" | "#"~"~" | "\200"~"\377" .
 strEscape = "\134" strEscChar .
 strEscChar = " "~"~" .
 negFactor = ( "-" | "!" | "~" ) factor .
