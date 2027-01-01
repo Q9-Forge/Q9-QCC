@@ -5,7 +5,7 @@
  *              handling, stack machine, left-recursion check), compiled by QCC itself. Together
  *              with codegen.tc it is the counterpart of the C++ pair parsec.cpp + codegen.cpp.
  * Owner:       afoe / cla
- * Version:     0.21
+ * Version:     0.22
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -18,6 +18,7 @@
  *         |     | work-file section names                                                  |
  * 26-12-08| 0.21| LEXTAB_LEN 2048 as in parsec.cpp (the qcc grammar needs 1250 rows; with  | ada
  *         |     | 1024 the rest was written behind lexTab), overflow reported in factor()  |
+ * 26-12-30| 0.22| Work file: bytes from 0x80 on as octal escapes, as in parsec.cpp 2.34    | cla
  *---------+-----+--------------------------------------------------------------------------+------
  *
  * Architecture: a file of its own, SEPARATE from codegen.tc (not appended) -- as in the C++
@@ -503,8 +504,8 @@ void encodeTSField(char* in, char* out, int outMax) {
 	n = 0;
 	i = 0;
 	while (in[i] != 0 && n < outMax - 5) {
-		c = in[i];
-		if (c < 32 || c == 127 || c == 92) {
+		c = in[i] & 255;
+		if (c < 32 || c >= 127 || c == 92) {
 			n = n + sprintf(&out[n], "\\%03o", c);
 		} else {
 			out[n] = in[i];

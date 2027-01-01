@@ -48,6 +48,14 @@ des Namens.
 
 ## Behoben
 
+- **Umlaute und anderer UTF-8-Text in Zeichenketten** (30.12.2026): `"ä"` war ein Syntaxfehler,
+  weil die Grammatik nur Bytes bis `~` las. Bytes ab 0x80 werden jetzt unverändert übernommen,
+  `sizeof("ä")` ist also 3. Eine Zeichenkonstante fasst ein Byte, `'ä'` bleibt ein Fehler. Tests:
+  `make test` in `q9-qcir`, `runtests.sh`, `Q9-QCLIB/arm64/tests/utf8_string.c` auf Q9.
+- **Lokales Feld ohne Größe** (30.12.2026): `char a[] = "abc";` und `int n[] = { 1, 2 };` in einer
+  Funktion wurden mit „array size must be positive“ abgelehnt; nur globale und statische Felder
+  übernahmen die Größe aus dem Initialisierer. Tests wie oben. Eine offene erste Dimension bei
+  einem lokalen Feld mit mehreren Dimensionen (`int m[][2]`) wird weiterhin gemeldet.
 - **Stack-Argumente über einen statischen Puffer** (17.12.2026, 68k-Kernel mit QCC): Aufrufe
   mit Stack-Argumenten an externe Funktionen (`CALLEXT`) und Aufrufe mit Typsignatur
   (`long long`/`double` als Wert) legten die Argumente im gemeinsamen Puffer `tc_extcall_tmp` ab

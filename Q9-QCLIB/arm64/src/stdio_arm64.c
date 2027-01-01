@@ -6,7 +6,7 @@
  *              Q9-OS ARM64 I/O system calls (Q9A_I_OPEN, Q9A_I_CREATE, Q9A_I_READ, Q9A_I_WRITE,
  *              Q9A_I_SEEK, Q9A_I_CLOSE).
  * Owner:       afoe / cla
- * Version:     0.18
+ * Version:     0.20
  *
  * This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
  *
@@ -24,6 +24,8 @@
  * 26-12-07| 0.16| Add bounded snprintf and vsnprintf output                         | lucy
  * 26-12-07| 0.17| q9_va_copy for the C99 va_copy of stdarg.h                               | ada
  * 26-12-08| 0.18| va_copy blocks are taken from a free list and released by q9_va_end      | ada
+ * 26-12-30| 0.19| fwrite: \n returns to the left margin on a terminal (CR before LF)        | cla
+ * 26-12-30| 0.20| fwrite: \t fills up to the next tab stop on a terminal                    | cla
  *---------+-----+--------------------------------------------------------------------------+------
  */
 #include <stddef.h>
@@ -35,6 +37,7 @@ extern int q9a_svc2(int code, int a, int b);
 extern int q9a_svc2_pi(int code, const void *a, int b);
 extern int q9a_svc3_pii(int code, const void *a, int b, int c);
 extern int q9a_svc3_ipi(int code, int a, const void *b, int c);
+extern int q9a_svc4_iipi(int code, int a, int b, void *c, int d);
 
 #define Q9A_I_CREATE     0x83
 #define Q9A_I_OPEN       0x84
@@ -45,6 +48,11 @@ extern int q9a_svc3_ipi(int code, int a, const void *b, int c);
 #define Q9A_I_GETSTT     0x8D
 #define Q9A_I_CLOSE      0x8F
 #define Q9A_SS_SIZE      2
+#define Q9A_SS_PATHOPT   0     /* path options of a terminal; fails for files and pipes */
+#define Q9A_POPT_SIZE    560
+#define Q9A_POPT_ALF     529   /* offset of pd_alf: the terminal adds a line feed to a CR */
+#define Q9A_POPT_TABCH   522   /* offset of pd_tabch: the tab character, 0 = shown by the device */
+#define Q9A_POPT_TABSIZ  534   /* offset of pd_tabsiz: distance of the tab stops */
 #define Q9A_PERM_DEFAULT 0x113
 
 #define Q9A_MAX_FILES    16
@@ -57,6 +65,8 @@ struct q9a_file {
 	int err;
 	int ungot;
 	int has_ungot;
+	int after_cr;          /* the last byte written was a CR */
+	int column;            /* column after the last byte written, for tab stops */
 	long pos;
 };
 
@@ -73,6 +83,8 @@ static void q9a_stdio_init(void) {
 		q9a_files[i].err = 0;
 		q9a_files[i].ungot = 0;
 		q9a_files[i].has_ungot = 0;
+		q9a_files[i].after_cr = 0;
+		q9a_files[i].column = 0;
 		q9a_files[i].pos = 0;
 	}
 	/* Standard paths 0 (stdin), 1 (stdout), 2 (stderr) */
@@ -133,6 +145,8 @@ FILE *fopen(const char *name, const char *mode) {
 	q9a_files[slot].err = 0;
 	q9a_files[slot].ungot = 0;
 	q9a_files[slot].has_ungot = 0;
+	q9a_files[slot].after_cr = 0;
+	q9a_files[slot].column = 0;
 	q9a_files[slot].pos = 0;
 	return (FILE *)&q9a_files[slot];
 }
@@ -155,6 +169,10 @@ size_t fread(void *buf, size_t size, size_t count, FILE *fp) {
 	int n;
 
 	if (f == NULL || !f->used || total == 0) return 0;
+	if (f == &q9a_files[0]) {              /* Enter was typed: output starts at the left margin */
+		q9a_files[1].column = 0;
+		q9a_files[2].column = 0;
+	}
 	if (f->has_ungot) {
 		dst[0] = (char)f->ungot;
 		f->has_ungot = 0;
@@ -175,13 +193,56 @@ size_t fread(void *buf, size_t size, size_t count, FILE *fp) {
 	return size > 0 ? (done / size) : 0;
 }
 
-size_t fwrite(const void *buf, size_t size, size_t count, FILE *fp) {
-	struct q9a_file *f = (struct q9a_file *)fp;
-	size_t total = size * count;
-	const char *src = (const char *)buf;
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_terminal
+ * Description: Check if the library prepares text for a terminal: a line feed needs a carriage
+ *              return in front, a tab becomes spaces. Only a terminal that also adds line feeds
+ *              itself (pd_alf) wants that. A program that controls the screen turns pd_alf off
+ *              and gets its bytes unchanged. Files and pipes always do.
+ * Parameter:   int path                              open path
+ *              int *tab_size                         distance of the tab stops, 0 = keep tabs
+ * Return:      int                                   1 for such a terminal
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_terminal(int path, int *tab_size) {
+	static unsigned char options[Q9A_POPT_SIZE];
+	*tab_size = 0;
+	if (q9a_svc4_iipi(Q9A_I_GETSTT, path, Q9A_SS_PATHOPT, options, Q9A_POPT_SIZE) < 0) return 0;
+	if (options[Q9A_POPT_ALF] == 0) return 0;
+	if (options[Q9A_POPT_TABCH] == '\t') *tab_size = options[Q9A_POPT_TABSIZ];
+	return 1;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_advance
+ * Description: Column after some text. A UTF-8 character takes one column.
+ * Parameter:   int column                            column before the text
+ *              const char *src                       text
+ *              size_t total                          number of bytes
+ * Return:      int                                   column after the text
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_advance(int column, const char *src, size_t total) {
+	size_t i;
+	for (i = 0; i < total; i++) {
+		if (src[i] == '\r' || src[i] == '\n') column = 0;
+		else if (src[i] == '\b') {
+			if (column > 0) column--;
+		}
+		else if ((src[i] & 0xC0) != 0x80) column++;
+	}
+	return column;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_put
+ * Description: Write bytes unchanged, in calls the kernel accepts. Sets the error flag.
+ * Parameter:   struct q9a_file *f                    open file
+ *              const char *src                       bytes
+ *              size_t total                          number of bytes
+ * Return:      size_t                                bytes written
+ *-------------------------------------------------------------------------------------------------*/
+static size_t q9a_put(struct q9a_file *f, const char *src, size_t total) {
 	size_t done = 0;
 	int n;
-	if (f == NULL || !f->used || total == 0) return 0;
 	while (done < total) {
 		size_t part = total - done > Q9A_IO_MAX ? Q9A_IO_MAX : total - done;
 		n = q9a_svc3_ipi(Q9A_I_WRITE, f->path, src + done, (int)part);
@@ -193,7 +254,64 @@ size_t fwrite(const void *buf, size_t size, size_t count, FILE *fp) {
 		f->pos += (long)n;
 		if ((size_t)n < part) break;
 	}
-	return size > 0 ? (done / size) : 0;
+	return done;
+}
+
+/*-------------------------------------------------------------------------------------------------
+ * Function:    q9a_put_tab
+ * Description: Write spaces up to the next tab stop.
+ * Parameter:   struct q9a_file *f                    open file
+ *              int tab_size                          distance of the tab stops, 1 to 255
+ * Return:      int                                   1 if all spaces were written
+ *-------------------------------------------------------------------------------------------------*/
+static int q9a_put_tab(struct q9a_file *f, int tab_size) {
+	char spaces[256];
+	int width = tab_size - f->column % tab_size;
+	memset(spaces, ' ', (size_t)width);
+	f->column += width;
+	return q9a_put(f, spaces, (size_t)width) == (size_t)width;
+}
+
+size_t fwrite(const void *buf, size_t size, size_t count, FILE *fp) {
+	struct q9a_file *f = (struct q9a_file *)fp;
+	size_t total = size * count;
+	const char *src = (const char *)buf;
+	size_t done = 0;
+	size_t end;
+	size_t n;
+	int after_cr;
+	int tab_size;
+	if (f == NULL || !f->used || total == 0) return 0;
+	after_cr = f->after_cr;
+	f->after_cr = src[total - 1] == '\r';
+	if ((memchr(src, '\n', total) == NULL && memchr(src, '\t', total) == NULL) ||
+	    !q9a_terminal(f->path, &tab_size)) {
+		f->column = q9a_advance(f->column, src, total);
+		return q9a_put(f, src, total) / size;
+	}
+	while (done < total) {
+		end = done;
+		while (end < total && src[end] != '\n' && (src[end] != '\t' || tab_size == 0)) end++;
+		if (end > done) {
+			after_cr = src[end - 1] == '\r';
+			f->column = q9a_advance(f->column, src + done, end - done);
+			n = q9a_put(f, src + done, end - done);
+			done += n;
+			if (done < end) break;
+		}
+		if (end < total) {
+			if (src[end] == '\t') n = (size_t)q9a_put_tab(f, tab_size);
+			else {
+				if (after_cr) n = q9a_put(f, "\n", 1);
+				else n = q9a_put(f, "\r\n", 2) / 2;
+				f->column = 0;
+			}
+			if (n == 0) break;
+			done++;
+			after_cr = 0;
+		}
+	}
+	return done / size;
 }
 
 int fgetc(FILE *fp) {

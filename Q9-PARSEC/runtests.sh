@@ -49,6 +49,7 @@
 #         |     | after the backend is built, no longer depending on an earlier run        |
 # 26-12-08| 0.61| Pointers to arrays: global declaration, partial index, rows of           | ada
 #         |     | structures, KNOWN_BUGS 19                                                |
+# 26-12-30| 0.62| UTF-8 text in string literals, local arrays without a size                | cla
 #---------+-----+--------------------------------------------------------------------------+------
 cd "$(dirname "$0")" || exit 1
 mkdir -p build
@@ -1299,6 +1300,9 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 		done
 		# what lies next to it must work unchanged
 		tc_check 'int main(){ long x; x=1; putint(x); }' '1'
+		# UTF-8 text and local arrays without a size (2026-12-30)
+		tc_check 'int main(){ char a[] = "ä€"; putint(sizeof(a)); putint((a[1] & 255) + a[5]); }' '6\n164'
+		tc_check 'int main(){ int n[] = {3,4,5}; int k; k = 7; putint(sizeof(n)/sizeof(n[0])); putint(n[2]+k); }' '3\n12'
 		tc_check 'struct S { unsigned a; int b; }; int main(){ struct S s; s.b=7; putint(s.b); }' '7'
 		# DIAGNOSTIC TEXTS (2026-09-15): the local initializer path reported three
 		# different causes with the same sentence ("bad or oversized array
@@ -1308,7 +1312,7 @@ struct P{void *hdr; int vals[];}; int main(){ putint(sizeof(struct P)); }' '8'
 		for q in 'int main(){ char *t[2]={"ab","cd"}; return 0; }|string literal in an initializer list' \
 		         'int main(){ int m[4]={{1,2},{3,4}}; return 0; }|nested initializer list' \
 		         'int main(){ int a[2]={1,2,3}; return 0; }|too many values in array initializer' \
-		         'int main(){ int x={1,2}; return 0; }|a local array needs a declared size'; do
+		         'int main(){ int x={1,2}; return 0; }|scalar cannot use array initializer'; do
 			src="${q%%|*}"; want="${q#*|}"
 			if build/qcc_p "$src" 2>&1 | grep -qF "$want"; then
 				echo "ok    qcc: diagnostic names the cause ($want)"
